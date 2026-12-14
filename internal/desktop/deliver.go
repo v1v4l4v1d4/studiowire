@@ -26,11 +26,15 @@ func (l *Local) Deliver(to, id, from, body string) studio.Receipt {
 	if !valid(id) {
 		return failed("无效的会话 ID")
 	}
+	// Only the delivered copy carries a source label. Keep the timeline and
+	// idempotency checks on the original text.
+	sender := map[string]string{studio.User: "User", studio.Codex: "Codex", studio.Agy: "Antigravity"}[from]
+	if sender == "" || (to != studio.Codex && to != studio.Agy) || from == to {
+		return failed("无效的桌面消息路由")
+	}
+	body = "message from [" + sender + "] over **StudioWire**\n\n" + body
 	if to == studio.Agy {
 		return l.inbox(id, from, body, 30*time.Second)
-	}
-	if from != studio.User {
-		body = "【StudioWire · Antigravity】\n" + body
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()

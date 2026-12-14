@@ -91,17 +91,18 @@ func run(home, dir string) error {
 		return nil
 	}
 	peers := &cobra.Command{Use: "peers", Short: "查看当前 Codex 会话所在的工作室及成员", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		out, err := client.CLI(cmd.Context(), "peers", "", "")
+		out, err := client.CLI(cmd.Context(), "peers", agent.Request{})
 		fmt.Print(out)
 		return err
 	}}
-	send := &cobra.Command{Use: "send [--id key] -- '正文'", Short: "从当前 Codex 会话发送给配对的 Antigravity", Args: cobra.ExactArgs(1)}
+	send := &cobra.Command{Use: "send [--to user|antigravity] [--id key] -- '正文'", Short: "通过 --to user 回复 StudioWire 网页用户，默认发给 Antigravity", Args: cobra.ExactArgs(1)}
+	to := send.Flags().String("to", "antigravity", "收件人，user 对应网页用户 [User]，antigravity 对应搭档")
 	key := send.Flags().String("id", "", "同一消息重试时复用的请求 ID")
 	send.RunE = func(cmd *cobra.Command, args []string) error {
 		if *key == "" {
 			*key = uuid.NewString()
 		}
-		out, err := client.CLI(cmd.Context(), "send", *key, args[0])
+		out, err := client.CLI(cmd.Context(), "send", agent.Request{To: *to, Key: *key, Message: args[0]})
 		fmt.Print(out)
 		return err
 	}

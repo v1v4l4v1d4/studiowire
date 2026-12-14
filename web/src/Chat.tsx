@@ -31,6 +31,7 @@ import {
 } from './shared'
 
 const status = {
+  posted: '已发到工作室',
   sending: '发送中',
   queued: '已入队',
   accepted: '已提交',

@@ -78,10 +78,8 @@ func TestQueue(t *testing.T) {
 			t.Fatal(receipt)
 		}
 		got, _ := os.ReadFile(filepath.Join(dir, "payload"))
-		if sender == "antigravity" {
-			body = "【StudioWire · Antigravity】\n" + body
-		}
-		if string(got) != "--message="+body {
+		name := map[string]string{"antigravity": "Antigravity", "user": "User"}[sender]
+		if string(got) != "--message=message from ["+name+"] over **StudioWire**\n\n"+body {
 			t.Fatal(string(got))
 		}
 	}
@@ -173,7 +171,7 @@ func TestBundledWorker(t *testing.T) {
 	}
 	id := uuid.NewString()
 	for _, sender := range []string{"user", "codex"} {
-		r := l.inbox(id, sender, "原样传入 ' $HOME", 3*time.Second)
+		r := l.Deliver("antigravity", id, sender, "原样传入 ' $HOME")
 		if r.Status != "accepted" {
 			t.Fatal(r)
 		}
@@ -185,7 +183,8 @@ func TestBundledWorker(t *testing.T) {
 		if sender == "codex" {
 			option = "--title=StudioWire · Codex"
 		}
-		if string(args) != "send-message\n"+option+"\n"+id+"\n原样传入 ' $HOME\n" {
+		name := map[string]string{"codex": "Codex", "user": "User"}[sender]
+		if string(args) != "send-message\n"+option+"\n"+id+"\nmessage from ["+name+"] over **StudioWire**\n\n原样传入 ' $HOME\n" {
 			t.Fatal(string(args))
 		}
 	}

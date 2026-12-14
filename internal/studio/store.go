@@ -242,14 +242,22 @@ func (s *Service) History(id string, before int64) ([]Message, error) {
 	return ms, rows.Err()
 }
 
-func (s *Service) FromAgent(provider, id, key, body string) (Message, error) {
+func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error) {
 	room, err := s.Peer(provider, id)
 	if err != nil {
 		return Message{}, err
 	}
-	to := Codex
+	peer := Codex
 	if provider == Codex {
-		to = Agy
+		peer = Agy
+	}
+	switch strings.ToLower(strings.TrimSpace(to)) {
+	case User:
+		to = User
+	case "", "peer", peer:
+		to = peer
+	default:
+		return Message{}, errors.New("收件人只能是 user 或当前工作室的搭档")
 	}
 	return s.send(room, provider, to, key, body)
 }
@@ -269,10 +277,16 @@ func (s *Service) send(room Room, from, to, key, body string) (Message, error) {
 	if !keyPattern.MatchString(key) || strings.TrimSpace(body) == "" || utf8.RuneCountInString(body) > 12000 || strings.ContainsRune(body, 0) {
 		return Message{}, ErrBody
 	}
+	// The Web timeline is the user's inbox. Commit these messages in one step,
+	// without handing them to either desktop client.
+	status := "sending"
+	if to == User {
+		status = "posted"
+	}
 	// Reserve exactly once while both sessions still belong to this room.
 	res, err := s.db.Exec(`INSERT INTO messages(room,sender,recipient,request_key,body,status,sent)
- SELECT id,?,?,?,?,'sending',? FROM rooms WHERE id=? AND archived=0
- ON CONFLICT(room,sender,request_key) DO NOTHING`, from, to, key, body, time.Now().UnixMilli(), room.ID)
+ SELECT id,?,?,?,?,?,? FROM rooms WHERE id=? AND archived=0
+ ON CONFLICT(room,sender,request_key) DO NOTHING`, from, to, key, body, status, time.Now().UnixMilli(), room.ID)
 	if err != nil {
 		return Message{}, err
 	}
@@ -289,7 +303,13 @@ func (s *Service) send(room Room, from, to, key, body string) (Message, error) {
 		}
 		return m, nil
 	}
-	msgID, _ := res.LastInsertId()
+	msgID, err := res.LastInsertId()
+	if err != nil {
+		return Message{}, err
+	}
+	if to == User {
+		return readMessage(s.db.QueryRow(messageSQL+" WHERE id=?", msgID))
+	}
 	target := room.Codex.ID
 	if to == Agy {
 		target = room.Agy.ID

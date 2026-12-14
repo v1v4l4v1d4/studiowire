@@ -23,6 +23,7 @@ type Request struct {
 	Source   string `json:"source"`
 	Key      string `json:"key,omitempty"`
 	Message  string `json:"message,omitempty"`
+	To       string `json:"to,omitempty"`
 }
 
 func Serve(listener net.Listener, s *studio.Service) error {
@@ -38,9 +39,18 @@ func Serve(listener net.Listener, s *studio.Service) error {
 		var err error
 		switch r.URL.Path {
 		case "/peers":
-			data, err = s.Peer(q.Provider, q.Source)
+			var room studio.Room
+			room, err = s.Peer(q.Provider, q.Source)
+			peer := studio.Codex
+			if q.Provider == studio.Codex {
+				peer = studio.Agy
+			}
+			data = struct {
+				studio.Room
+				Recipients []string `json:"recipients"`
+			}{room, []string{studio.User, peer}}
 		case "/send":
-			data, err = s.FromAgent(q.Provider, q.Source, q.Key, q.Message)
+			data, err = s.FromAgent(q.Provider, q.Source, q.To, q.Key, q.Message)
 		default:
 			http.NotFound(w, r)
 			return
@@ -89,38 +99,41 @@ func (c Client) call(ctx context.Context, operation string, q Request) (string, 
 		if err = json.Unmarshal(raw, &msg); err != nil {
 			return "", err
 		}
-		if msg.Status != "queued" && msg.Status != "accepted" {
+		if msg.Status != "queued" && msg.Status != "accepted" && msg.Status != "posted" {
 			return "", fmt.Errorf("消息 #%d %s %s", msg.ID, msg.Status, msg.Detail)
 		}
 	}
 	return string(raw), nil
 }
-func (c Client) CLI(ctx context.Context, operation, key, body string) (string, error) {
-	return c.call(ctx, operation, Request{studio.Codex, os.Getenv("CODEX_THREAD_ID"), key, body})
+func (c Client) CLI(ctx context.Context, operation string, req Request) (string, error) {
+	req.Provider, req.Source = studio.Codex, os.Getenv("CODEX_THREAD_ID")
+	return c.call(ctx, operation, req)
 }
 
 type sendInput struct {
-	Message string `json:"message" jsonschema:"要发给本工作室 Codex 的消息正文"`
+	To      string `json:"to,omitempty" jsonschema:"回复 [User] 时填 user，发给搭档填 codex。省略时发给 Codex。"`
+	Message string `json:"message" jsonschema:"消息正文"`
 	Key     string `json:"request_id" jsonschema:"每条新消息的唯一 ID，1 到 80 个英文数字下划线或连字符，重试沿用相同 ID"`
 }
 
 func (c Client) MCP(ctx context.Context) error {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "studiowire", Version: "1.0.0"}, nil)
-	run := func(ctx context.Context, r *mcp.CallToolRequest, op string, in sendInput) (*mcp.CallToolResult, any, error) {
+	run := func(ctx context.Context, r *mcp.CallToolRequest, op string, req Request) (*mcp.CallToolResult, any, error) {
 		id, _ := r.Params.Meta["antigravity.google/conversation_id"].(string)
-		text, err := c.call(ctx, op, Request{studio.Agy, id, in.Key, in.Message})
+		req.Provider, req.Source = studio.Agy, id
+		text, err := c.call(ctx, op, req)
 		if err != nil {
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	}
-	mcp.AddTool(srv, &mcp.Tool{Name: "studio_peers", Description: "查询本 Antigravity 对话所在工作室和配对的 Codex 对话。"},
+	mcp.AddTool(srv, &mcp.Tool{Name: "studio_peers", Description: "查询当前工作室成员和可用收件人（user、codex）。"},
 		func(ctx context.Context, r *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			return run(ctx, r, "peers", sendInput{})
+			return run(ctx, r, "peers", Request{})
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", Description: "向工作室中配对的 Codex 会话发送消息。按用户委托使用，普通对话无需自动转发。"},
+	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", Description: "通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页。回复 [Codex] 用 to=codex。"},
 		func(ctx context.Context, r *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, any, error) {
-			return run(ctx, r, "send", in)
+			return run(ctx, r, "send", Request{To: in.To, Key: in.Key, Message: in.Message})
 		})
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }

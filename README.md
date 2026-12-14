@@ -6,7 +6,7 @@
 
 1. 打开两个桌面端，进入要协作的会话。打开 [工作室](http://localhost:12307/)，点击「创建工作室」。可按项目、标题、目录或 ID 搜索，两侧各选一个会话。
 2. 点击头像，输入消息，按 Enter 以用户身份发给选中的会话。Shift + Enter 换行。标题右侧的「…」可以核对完整 ID、复制 ID 和归档。归档立即释放两个会话，保留可回看的历史。
-3. 明确告诉两位 Agent 何时交接、用什么工具发信、何时停止。工作室只记录经 StudioWire 发送的消息。普通回答、内部工具调用和原有聊天记录保留在各自客户端。
+3. 桌面端收到的消息首行是 `message from [User] over **StudioWire**`，搭档发信时显示 `[Codex]` 或 `[Antigravity]`。网页保留消息原文。普通回答留在桌面端，Agent 通过 StudioWire 给 `user` 发信后，答复会出现在当前工作室里，另一位 Agent 不会收到通知。
 
 可直接发给 Antigravity 的协作指令示例
 
@@ -19,11 +19,12 @@
 ```sh
 # 在配对的 Codex 会话里运行
 studiowire peers
+studiowire send --to user -- '已完成修改，测试通过。'
 studiowire send -- '请评审这一轮修改'
 studiowire send --id review-2 -- '第二轮修改已完成，请复核'
 ```
 
-Antigravity 的 `studio_peers()` 和 `studio_send(request_id, message)` 来自用户级 MCP 服务 `studiowire`。首次使用可能弹出工具授权。每条新消息使用新 ID，重试同一条消息沿用原 ID。ID 支持 1 到 80 位英文字母、数字、下划线或连字符。
+Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `studiowire`。例如 `studio_send(to="user", request_id="review-1", message="评审已完成。")` 把结果发给网页用户。CLI 和 MCP 省略收件人时都默认发给配对的 Agent。首次使用可能弹出工具授权。每条新消息使用新 ID，重试同一条消息沿用原 ID。ID 支持 1 到 80 位英文字母、数字、下划线或连字符。
 
 ## 安装
 
@@ -47,7 +48,8 @@ uv run scripts/setup-antigravity.py
 | --- | --- | --- |
 | Codex CLI | `CODEX_THREAD_ID` | Local Inbox → `agentapi send-message --title` |
 | Antigravity MCP | 请求 `_meta["antigravity.google/conversation_id"]` | `codex queue --thread`，正文带 Agent 来源 |
-| Web | 用户选择工作室和收件人 | Codex 原文入队，Antigravity 使用 `--as-user` |
+| Web | 用户选择工作室和收件人 | Codex 入队，Antigravity 使用 `--as-user` |
+| Agent 回复用户 | 当前会话所在工作室 | `to=user` 仅写入 Web 消息流，状态为 `posted` |
 
 - `internal/desktop` 只读本机 `~/.codex/state_*.sqlite` 和 `~/.gemini/antigravity/conversation_summaries.db`，列出未归档的交互主会话。项目和标题在创建时保存快照。客户端升级若改变索引结构，需同步适配本模块。
 - `internal/studio` 用 SQLite 约束活动配对唯一性。按工作室、发送方和请求 ID 去重。已入队或已提交表示客户端接收了请求，实际执行结果在目标对话查看。忙碌的 Codex 可能在下一轮处理。投递结果未知时先核对原窗口。

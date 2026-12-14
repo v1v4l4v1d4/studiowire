@@ -157,7 +157,8 @@ func TestTwoRoomsCLIAndMCP(t *testing.T) {
 		}
 	}
 	peers, err := cmd("c1", "peers").CombinedOutput()
-	if err != nil || !strings.Contains(string(peers), "a1") || strings.Contains(string(peers), "a2") {
+	var got studio.Room
+	if err != nil || json.Unmarshal(peers, &got) != nil || got.ID != r.ID || got.Agy.ID != "a1" || !strings.Contains(string(peers), `"recipients":["user","antigravity"]`) {
 		t.Fatal(err, string(peers))
 	}
 	for range 2 {
@@ -188,7 +189,7 @@ func TestTwoRoomsCLIAndMCP(t *testing.T) {
 		}
 		return result.Content[0].(*mcp.TextContent).Text
 	}
-	if p := call("a2", "studio_peers", map[string]any{}, true); !strings.Contains(p, "c2") || strings.Contains(p, "c1") {
+	if p := call("a2", "studio_peers", map[string]any{}, true); json.Unmarshal([]byte(p), &got) != nil || got.ID != r2.ID || got.Codex.ID != "c2" || !strings.Contains(p, `"recipients":["user","codex"]`) {
 		t.Fatal(p)
 	}
 	args := map[string]any{"request_id": "same", "message": "world"}
@@ -197,6 +198,25 @@ func TestTwoRoomsCLIAndMCP(t *testing.T) {
 	call("a2", "studio_send", map[string]any{"message": "oops", "request_id": "fake", "to": "c1"}, false)
 	call("a2", "studio_send", args, true)
 	call("a2", "studio_send", args, true)
+	// The same request key may be retried. Web replies should never
+	// produce a second desktop delivery or show up in the other room.
+	for range 2 {
+		if out, err := cmd("c1", "send", "--to", "user", "--id", "web", "--", "CLI to Web").CombinedOutput(); err != nil || !strings.Contains(string(out), `"status":"posted"`) {
+			t.Fatal(err, string(out))
+		}
+		out := call("a2", "studio_send", map[string]any{"to": "user", "request_id": "web", "message": "MCP to Web"}, true)
+		if !strings.Contains(out, `"status":"posted"`) {
+			t.Fatal(out)
+		}
+	}
+	if cmd("c1", "send", "--id", "web", "--", "CLI to Web").Run() == nil {
+		t.Fatal("same request key accepted for a different recipient")
+	}
+	if cmd("missing", "send", "--to", "user", "x").Run() == nil {
+		t.Fatal("unpaired caller reached user")
+	}
+	call("a2", "studio_send", map[string]any{"to": "antigravity", "request_id": "self", "message": "self"}, false)
+	call("unknown", "studio_send", map[string]any{"to": "user", "request_id": "unpaired", "message": "x"}, false)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.sent) != 2 || d.sent[0].id != "a1" || d.sent[1].id != "c2" {
@@ -204,7 +224,7 @@ func TestTwoRoomsCLIAndMCP(t *testing.T) {
 	}
 	for i, id := range []string{r.ID, r2.ID} {
 		ms, err := s.History(id, 0)
-		if err != nil || len(ms) != 1 || ms[0].Body != d.sent[i].body {
+		if err != nil || len(ms) != 2 || ms[0].Body != d.sent[i].body || ms[1].From != ms[0].From || ms[1].To != "user" || ms[1].Status != "posted" || ms[1].Body != []string{"CLI to Web", "MCP to Web"}[i] {
 			t.Fatalf("history %s %+v %v", id, ms, err)
 		}
 	}
@@ -228,7 +248,7 @@ func TestConcurrentPairAndSend(t *testing.T) {
 	}
 	for range 20 {
 		wg.Go(func() {
-			_, err := s.FromAgent("codex", "c1", "same", "body")
+			_, err := s.FromAgent("codex", "c1", "", "same", "body")
 			if err != nil {
 				t.Error(err)
 			}
@@ -239,7 +259,7 @@ func TestConcurrentPairAndSend(t *testing.T) {
 		t.Fatal(len(d.sent))
 	}
 	for i := 1; i <= 70; i++ {
-		if _, err = s.FromAgent("antigravity", "a1", fmt.Sprint(i), "test"); err != nil {
+		if _, err = s.FromAgent("antigravity", "a1", "", fmt.Sprint(i), "test"); err != nil {
 			t.Fatal(err)
 		}
 	}

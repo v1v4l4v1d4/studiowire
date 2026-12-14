@@ -17,8 +17,12 @@ function Guide({ close }: { close: () => void }) {
           <Avatar who="codex" />
           Codex
         </h3>
-        <p>让 Codex 在会话中运行以下命令，查看成员并向 Antigravity 发信。</p>
-        {['studiowire peers', "studiowire send -- '请审阅这次修改'"].map((s) => (
+        <p>Codex 可以查看成员、回复你或向 Antigravity 发信。</p>
+        {[
+          'studiowire peers',
+          "studiowire send --to user -- '已完成修改'",
+          "studiowire send -- '请审阅这次修改'",
+        ].map((s) => (
           <div key={s} className="snippet">
             <code>{s}</code>
             <CopyText text={s} />
@@ -30,7 +34,8 @@ function Guide({ close }: { close: () => void }) {
         </h3>
         <p>
           让 Antigravity 使用 StudioWire 的 MCP 工具 <code>studio_peers</code> 查看成员，用{' '}
-          <code>studio_send</code> 发给 Codex。每条新消息使用独立的 <code>request_id</code>。
+          <code>studio_send</code> 发信。填写 <code>to="user"</code> 回复你，省略收件人则发给
+          Codex。每条新消息使用独立的 <code>request_id</code>。
         </p>
         <p>
           “已入队”和“已提交”仅记录投递回执。若会话正忙，请等待本轮结束。归档工作室后可以重新配对。

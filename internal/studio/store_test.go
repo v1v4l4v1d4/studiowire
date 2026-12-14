@@ -29,7 +29,7 @@ func TestArchiveAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, e := s.FromAgent(Codex, "c", "request", "text"); done <- e }()
+	go func() { _, e := s.FromAgent(Codex, "c", "", "request", "text"); done <- e }()
 	<-d.started
 	if err = s.Archive(room.ID); err != ErrConflict {
 		t.Errorf("archive while sending: %v", err)
@@ -50,7 +50,7 @@ func TestArchiveAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	msg, err := s.FromAgent(Codex, "c", "request", "text")
+	msg, err := s.FromAgent(Codex, "c", "", "request", "text")
 	if err != nil || msg.Status != "unknown" {
 		t.Fatal(msg, err)
 	}

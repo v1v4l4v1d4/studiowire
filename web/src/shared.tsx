@@ -17,10 +17,10 @@ export type Room = Record<Agent, Session> & {
 export type Message = {
   id: number
   from: Actor
-  to: Agent
+  to: Actor
   body: string
   detail?: string
-  status: 'sending' | 'accepted' | 'queued' | 'failed' | 'unknown'
+  status: 'posted' | 'sending' | 'accepted' | 'queued' | 'failed' | 'unknown'
   time: number
 }
 export type State = { rooms: Room[]; sidecar: boolean }
