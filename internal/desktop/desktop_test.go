@@ -1,0 +1,192 @@
+package desktop
+
+import (
+	"database/sql"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestCatalog(t *testing.T) {
+	home := t.TempDir()
+	local := New(home, filepath.Join(home, "codex"), "")
+	if len(local.Sessions().Errors) != 2 {
+		t.Fatal("missing indexes should be reported")
+	}
+	create := func(path, sqlText string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err = db.Exec(sqlText); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(filepath.Join(local.CodexHome, "state_5.sqlite"), `CREATE TABLE projects(id,name);
+ INSERT INTO projects VALUES('p','Project name');
+ CREATE TABLE threads(id,project_id,cwd,name,title,archived,attached_thread_parent_id,source,preview,has_user_event,updated_at_ms);
+ INSERT INTO threads VALUES
+ ('00000000-0000-4000-8000-000000000001','p','/a','Chosen name','prompt',0,NULL,'vscode','preview',1,3),
+ ('00000000-0000-4000-8000-000000000002',NULL,'/a',NULL,'cli chat',0,NULL,'cli','preview',1,1),
+ ('00000000-0000-4000-8000-000000000003',NULL,'/a',NULL,'archived',1,NULL,'vscode','preview',1,1),
+ ('00000000-0000-4000-8000-000000000004',NULL,'/a',NULL,'exec',0,NULL,'exec','preview',1,1),
+ ('00000000-0000-4000-8000-000000000005',NULL,'/a',NULL,'child',0,'parent','vscode','preview',1,1);`)
+	create(filepath.Join(home, ".gemini/antigravity/conversation_summaries.db"), `CREATE TABLE conversation_summaries(conversation_id,title,workspace_uris,project_id,parent_conversation_id,nesting_depth,killed,last_modified_time);
+ CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED,archived UNINDEXED,title);
+ INSERT INTO conversation_summaries VALUES
+ ('00000000-0000-4000-8000-000000000009','Agy','["file:///work/one%20folder"]','outside-of-project','',0,0,20),
+ ('00000000-0000-4000-8000-000000000008','child','[]','','parent',1,0,10),
+ ('00000000-0000-4000-8000-000000000007','archived','[]','','',0,0,1);
+ INSERT INTO conversations_fts VALUES('00000000-0000-4000-8000-000000000007',1,'old');`)
+	dir := filepath.Join(home, ".gemini/config/projects")
+	os.MkdirAll(dir, 0700)
+	if err := os.WriteFile(filepath.Join(dir, "outside-of-project.json"), []byte(`{"name":"Shared"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := local.Sessions()
+	if len(c.Errors) != 0 || len(c.Codex) != 2 || c.Codex[0].Title != "Chosen name" || c.Codex[0].Project != "Project name" || c.Codex[1].Project != "a" || len(c.Agy) != 1 || c.Agy[0].Path != "/work/one folder" || c.Agy[0].Project != "Shared" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestQueue(t *testing.T) {
+	dir := t.TempDir()
+	l := New(dir, dir, filepath.Join(dir, "codex"))
+	id := uuid.NewString()
+	stub := func(src string) {
+		if err := os.WriteFile(l.CodexBin, []byte("#!/bin/sh\n"+src), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub(`[ "$#" = 4 ] && [ "$1" = queue ] && [ "$2" = --thread ] || exit 1
+ printf %s "$4" > payload
+ echo "Queued message 00000000-0000-4000-8000-000000000007 for thread $3"`)
+	for _, sender := range []string{"user", "antigravity"} {
+		body := "--test 'quoted'\n$HOME"
+		receipt := l.Deliver("codex", id, sender, body)
+		if receipt.Status != "queued" {
+			t.Fatal(receipt)
+		}
+		got, _ := os.ReadFile(filepath.Join(dir, "payload"))
+		if sender == "antigravity" {
+			body = "【StudioWire · Antigravity】\n" + body
+		}
+		if string(got) != "--message="+body {
+			t.Fatal(string(got))
+		}
+	}
+	stub("echo Queued message " + id + " for thread " + uuid.NewString())
+	if l.Deliver("codex", id, "user", "hi").Status != "unknown" {
+		t.Fatal("accepted a mismatched queue id")
+	}
+	stub("exit 1")
+	if l.Deliver("codex", id, "user", "hi").Status != "failed" {
+		t.Fatal("ignored CLI failure")
+	}
+}
+
+func TestInbox(t *testing.T) {
+	dir := t.TempDir()
+	l := New(dir, dir, "")
+	id := uuid.NewString()
+	if l.Deliver("antigravity", id, "user", "hi").Status != "failed" {
+		t.Fatal("sidecar should be offline")
+	}
+	if err := os.MkdirAll(l.Inbox, 0700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(l.Inbox, "alive"), nil, 0600)
+	for _, from := range []string{"user", "codex"} {
+		ch := make(chan string, 1)
+		go func() {
+			for range 100 {
+				jobs, _ := filepath.Glob(filepath.Join(l.Inbox, "request-*", "ready"))
+				if len(jobs) == 0 {
+					time.Sleep(5 * time.Millisecond)
+					continue
+				}
+				job := filepath.Dir(jobs[0])
+				p := func(name string) string { return filepath.Join(job, name) }
+				if os.Rename(jobs[0], p("claimed")) != nil {
+					break
+				}
+				read := func(n string) string { raw, _ := os.ReadFile(p(n)); return string(raw) }
+				if read("id") != id || read("claimed") != "hi" {
+					break
+				}
+				_, userErr := os.Stat(p("as-user"))
+				if (userErr == nil) != (from == "user") || strings.Contains(read("title"), "Codex") != (from == "codex") {
+					break
+				}
+				os.WriteFile(p("result"), []byte("{}"), 0600)
+				os.WriteFile(p("done"), []byte("0\n"), 0600)
+				os.Rename(p("done"), p("status"))
+				ch <- "ok"
+				return
+			}
+			ch <- "invalid request"
+		}()
+		r := l.inbox(id, from, "hi", time.Second)
+		if result := <-ch; result != "ok" || r.Status != "accepted" {
+			t.Fatal(result, r)
+		}
+	}
+	if r := l.inbox(id, "user", "hi", 0); r.Status != "failed" {
+		t.Fatal(r)
+	}
+	entries, _ := os.ReadDir(l.Inbox)
+	if len(entries) != 1 {
+		t.Fatal("abandoned jobs", entries)
+	}
+}
+
+func TestBundledWorker(t *testing.T) {
+	dir := t.TempDir()
+	l := New(dir, dir, "")
+	if err := os.MkdirAll(l.Inbox, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agentapi"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > args\necho '{}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "../../scripts/inbox.sh")
+	cmd.Env = []string{"PATH=" + dir + ":/bin:/usr/bin", "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + l.Inbox}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	for range 100 {
+		if l.Ready() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	id := uuid.NewString()
+	for _, sender := range []string{"user", "codex"} {
+		r := l.inbox(id, sender, "原样传入 ' $HOME", 3*time.Second)
+		if r.Status != "accepted" {
+			t.Fatal(r)
+		}
+		args, err := os.ReadFile(filepath.Join(l.Inbox, "args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		option := "--as-user"
+		if sender == "codex" {
+			option = "--title=StudioWire · Codex"
+		}
+		if string(args) != "send-message\n"+option+"\n"+id+"\n原样传入 ' $HOME\n" {
+			t.Fatal(string(args))
+		}
+	}
+}
