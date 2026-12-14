@@ -114,6 +114,30 @@ test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByText('历史消息 63')).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  await expect(page.locator('.duo')).toBeHidden()
+  await expect(page.locator('.title')).toHaveCSS('position', 'sticky')
+  expect((await page.locator('.title').boundingBox())!.height).toBeLessThanOrEqual(50)
+  expect((await page.locator('.dock').boundingBox())!.height).toBeLessThan(80)
+  await page.evaluate(() => window.scrollBy(0, -700))
+  await expect(button('回到最新')).toBeInViewport()
+  expect((await page.locator('.title').boundingBox())!.y).toBe(0)
+  await expect(input).toBeInViewport()
+  const scroll = await page.evaluate(() => scrollY)
+  await send(64)
+  await expect(page.getByText('历史消息 64')).toHaveCount(1)
+  expect(await page.evaluate(() => scrollY)).toBe(scroll)
+  await button('进入全屏').click()
+  await expect(button('退出全屏')).toBeVisible()
+  expect(await page.evaluate(() => !!document.fullscreenElement)).toBe(true)
+  await button('退出全屏').click()
+  await expect(button('进入全屏')).toBeVisible()
+  await button('回到最新').click()
+  await expect(page.getByText('历史消息 64')).toBeInViewport()
+  await input.fill('Codex 草稿')
+  await page.getByLabel('收件人').selectOption('antigravity')
+  await expect(input).toHaveValue('')
+  await page.getByLabel('收件人').selectOption('codex')
+  await expect(input).toHaveValue('Codex 草稿')
   await button('工作室菜单').click()
   await button('创建工作室').click()
   await expect(page.getByRole('heading', { name: /Antigravity 选择一个会话/ })).toBeVisible()
@@ -127,5 +151,72 @@ test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({
   await button('创建工作室').click()
   await expect(button('会话 c2 same c2')).toBeEnabled()
   await expect(button('会话 a1 same a1')).toBeEnabled()
+  expect(errors).toEqual([])
+})
+
+test('工作室消息中的行内、块级公式、金额与代码在手机和桌面正常显示', async ({ page, request }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (e) => {
+    if (e.type() === 'error') errors.push(e.text())
+  })
+  const headers = { 'X-StudioWire': '1' }
+  const room = await (
+    await request.post('/api/rooms', {
+      headers,
+      data: { name: '公式排版', codex: 'c1', antigravity: 'a2' },
+    })
+  ).json()
+  expect(room.id).toBeTruthy()
+  const message = [
+    String.raw`行内 $E=mc^2$ 和 \(\sqrt{a^2+b^2}\)，价格 $5 到 $10。计算 $2 x + 1$。`,
+    '',
+    String.raw`$$\frac{1}{2}+\frac{1}{3}=\frac{5}{6}$$`,
+    '',
+    '$$',
+    String.raw`\int_0^1 x^2\,dx=\frac13`,
+    '$$',
+    String.raw`\[\sum_{k=1}^{n} k=\frac{n(n+1)}{2}\]`,
+    '\\[',
+    String.raw`\begin{aligned}a &= b+c \\ d &= e-f\end{aligned}`,
+    '\\]',
+    '$$' + Array(12).fill('a_{i}').join(' + ') + '$$',
+    '',
+    '示例 ' + '\x60$$a+b$$\x60',
+    '\x60\x60\x60js',
+    String.raw`const text = "$x$ 或 \[a+b\]"`,
+    '\x60\x60\x60',
+  ].join('\n')
+  const response = await request.post('/api/rooms/' + room.id + '/messages', {
+    headers,
+    data: { to: 'codex', key: 'math', body: message },
+  })
+  expect((await response.json()).body).toBe(message)
+  await page.setViewportSize({ width: 360, height: 720 })
+  await page.goto('/')
+  const md = page.locator('.markdown')
+  await expect(md.locator('.katex')).toHaveCount(8)
+  await expect(md.locator('p > .katex')).toHaveCount(3)
+  await expect(md.locator('p > .katex annotation').last()).toHaveText('2 x + 1')
+  await expect(md.locator('.katex-display')).toHaveCount(5)
+  await expect(md.locator('.katex-error')).toHaveCount(0)
+  await expect(md.locator('.katex-display .mfrac').first()).toBeVisible()
+  await expect(md).toContainText('价格 $5 到 $10。')
+  await expect(md.locator('p code')).toHaveText('$$a+b$$')
+  await expect(md.locator('pre code')).toContainText(String.raw`$x$ 或 \[a+b\]`)
+  await page.evaluate(() => document.fonts.ready)
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY))
+    .toBeLessThan(2)
+  expect(
+    await md
+      .locator('.katex-display')
+      .last()
+      .evaluate((el) => el.scrollWidth > el.clientWidth),
+  ).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(page.locator('.duo')).toBeVisible()
+  await expect(md.locator('.katex-display')).toHaveCount(5)
   expect(errors).toEqual([])
 })

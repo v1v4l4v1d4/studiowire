@@ -51,7 +51,7 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(100000), server.WithWriteTimeout(40*time.Second))
 	h.Use(func(ctx context.Context, c *app.RequestContext) {
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		c.Header("Content-Security-Policy", "default-src 'self'; font-src 'self' data:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("Cache-Control", "no-store")
 		c.Next(ctx)

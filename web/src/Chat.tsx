@@ -1,6 +1,5 @@
-import { useState, useRef, useEffect, useLayoutEffect } from 'react'
-import Markdown from 'react-markdown'
-import gfm from 'remark-gfm'
+import { useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { MessageBody } from './MessageBody'
 import {
   Archive,
   ArrowDown,
@@ -13,7 +12,9 @@ import {
   Clock3,
   Ellipsis,
   Folder,
+  Maximize,
   Menu,
+  Minimize,
   Send,
   TriangleAlert,
 } from 'lucide-react'
@@ -29,6 +30,46 @@ import {
   type Message,
   type Room,
 } from './shared'
+
+const compact = window.matchMedia('(max-width: 760px), (max-height: 550px) and (pointer: coarse)')
+function watchLayout(change: () => void) {
+  compact.addEventListener('change', change)
+  return () => compact.removeEventListener('change', change)
+}
+
+function FullscreenButton({
+  mobile,
+  onError,
+}: {
+  mobile: boolean
+  onError: (message: string) => void
+}) {
+  const [active, setActive] = useState(!!document.fullscreenElement)
+  useEffect(() => {
+    const sync = () => setActive(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', sync)
+    return () => document.removeEventListener('fullscreenchange', sync)
+  }, [])
+  if (!document.fullscreenEnabled || (!mobile && !active)) return null
+  const name = active ? '退出全屏' : '进入全屏'
+  return (
+    <button
+      className="icon"
+      title={name}
+      aria-label={name}
+      onClick={async () => {
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen()
+          else await document.documentElement.requestFullscreen({ navigationUI: 'hide' })
+        } catch {
+          onError('浏览器未能切换全屏，请重试')
+        }
+      }}
+    >
+      {active ? <Minimize /> : <Maximize />}
+    </button>
+  )
+}
 
 const status = {
   posted: '已发到工作室',
@@ -76,20 +117,7 @@ function Bubble({
         </div>
         <div className="bubble">
           <div className={'markdown ' + (long && !expand ? 'short' : '')}>
-            <Markdown
-              remarkPlugins={[gfm]}
-              skipHtml
-              components={{
-                img: ({ alt }) => <span>{alt}</span>,
-                a: ({ href, children }) => (
-                  <a target="_blank" rel="noreferrer" href={href}>
-                    {children}
-                  </a>
-                ),
-              }}
-            >
-              {m.body}
-            </Markdown>
+            <MessageBody text={m.body} />
           </div>
           {long && (
             <button className="bare more" onClick={() => setExpand(!expand)}>
@@ -135,19 +163,26 @@ export function Chat({
   const feed = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const sticky = useRef(true)
+  const pinnedTop = useRef(0)
   const preserve = useRef(0)
   const request = useRef({ key: '', body: '', to: '' })
+  const mobile = useSyncExternalStore(watchLayout, () => compact.matches)
   const endpoint = 'rooms/' + room.id
   const text = drafts[to]
   function select(a: Agent) {
     setError('')
     setTo(a)
-    input.current?.focus()
+    input.current?.focus({ preventScroll: true })
+  }
+  // Mobile uses document scrolling so Chrome can move its own toolbars.
+  function scroller() {
+    return mobile ? document.documentElement : feed.current!
   }
   function bottom() {
-    const el = feed.current
-    if (!el) return
+    if (!feed.current) return
+    const el = scroller()
     el.scrollTop = el.scrollHeight
+    pinnedTop.current = el.scrollTop
     sticky.current = true
     setJump(false)
   }
@@ -181,19 +216,39 @@ export function Chat({
     }
   }, [room.revision, endpoint])
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(() => {
+    const el = scroller()
+    const target = mobile ? window : el
+    const onScroll = () => {
+      // Formula fonts can change the document height between bottom() and
+      // the scroll event it schedules. Only unpin if the reader moved.
+      if (sticky.current && el.scrollTop === pinnedTop.current) return
+      sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 52
+      pinnedTop.current = el.scrollTop
+      setJump(!sticky.current)
+    }
+    const resize = () => {
       if (sticky.current) bottom()
-    })
-    observer.observe(feed.current!)
-    return () => observer.disconnect()
-  }, [])
+    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(feed.current!.firstElementChild!)
+    if (!mobile) observer.observe(el)
+    target.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', resize)
+    resize()
+    return () => {
+      observer.disconnect()
+      target.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', resize)
+    }
+  }, [mobile])
   async function loadEarlier() {
     setLoading(true)
     try {
       const page = await api<Message[]>(endpoint + '/messages?before=' + messages[0].id)
       if (!feed.current) return
       setHistoryError('')
-      preserve.current = feed.current.scrollHeight - feed.current.scrollTop
+      const el = scroller()
+      preserve.current = el.scrollHeight - el.scrollTop
       setOlder(page.length === 50)
       setMessages((old) => [...page, ...old])
     } catch (e) {
@@ -204,7 +259,8 @@ export function Chat({
   }
   useLayoutEffect(() => {
     if (preserve.current) {
-      feed.current!.scrollTop = feed.current!.scrollHeight - preserve.current
+      const el = scroller()
+      el.scrollTop = el.scrollHeight - preserve.current
       preserve.current = 0
     } else if (sticky.current) bottom()
   }, [messages])
@@ -214,7 +270,7 @@ export function Chat({
     el.style.height = 'auto'
     el.style.height = Math.min(145, el.scrollHeight) + 'px'
     if (sticky.current) bottom()
-  }, [text])
+  }, [text, mobile, to])
   async function send() {
     if (posting || !text.trim() || room.archived) return
     setError('')
@@ -246,13 +302,14 @@ export function Chat({
     }
   }
   return (
-    <main>
+    <main className="chat">
       <header className="title">
         <button aria-label="工作室菜单" className="icon mobile" onClick={openMenu}>
           <Menu />
         </button>
         <h1>{room.name}</h1>
         <span className="badge">{room.archived ? '已归档' : '双人工作室'}</span>
+        <FullscreenButton mobile={mobile} onError={setError} />
         <button
           className="icon"
           onClick={() => {
@@ -297,15 +354,7 @@ export function Chat({
         </span>
       </div>
       <div className="timeline">
-        <div
-          className="feed"
-          ref={feed}
-          onScroll={(e) => {
-            const el = e.currentTarget
-            sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 52
-            setJump(!sticky.current)
-          }}
-        >
+        <div className="feed" ref={feed}>
           <div className="stream">
             {older && (
               <button className="bare earlier" onClick={loadEarlier} disabled={loading}>
@@ -321,7 +370,13 @@ export function Chat({
                   <Avatar who="antigravity" />
                 </div>
                 <h2>{room.archived ? '没有历史消息' : '会话已配对'}</h2>
-                {!room.archived && <p>点击上方头像，给其中一位发送第一条消息。</p>}
+                {!room.archived && (
+                  <p>
+                    {mobile
+                      ? '在下方选择收件人，发送第一条消息。'
+                      : '点击上方头像，给其中一位发送第一条消息。'}
+                  </p>
+                )}
               </div>
             )}
             {messages.map((m, i) => (
@@ -335,72 +390,74 @@ export function Chat({
             {historyError && <p role="alert">{historyError}</p>}
           </div>
         </div>
+      </div>
+      <div className="dock">
         {jump && (
           <button className="jump primary" onClick={bottom}>
             <ArrowDown size={16} />
             回到最新
           </button>
         )}
-      </div>
-      {error && (
-        <div role="alert" className="sendError" onClick={() => setError('')}>
-          {error}
-        </div>
-      )}
-      {room.archived ? (
-        <div className="archived">已归档 · 两个会话均已释放</div>
-      ) : (
-        <div className="bottom">
-          <div className="composer">
-            <textarea
-              ref={input}
-              aria-label="消息正文"
-              placeholder={'以用户身份发给 ' + label[to] + '…'}
-              rows={1}
-              value={text}
-              maxLength={12000}
-              onChange={(e) => setDrafts({ ...drafts, [to]: e.target.value })}
-              onKeyDown={(e) => {
-                if (!e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  void send()
-                }
-              }}
-            />
-            <div className="controls">
-              <label className={'recipient ' + to}>
-                <Avatar who={to} />
-                发给 {label[to]}
-                <ChevronDown size={14} />
-                <select
-                  aria-label="收件人"
-                  value={to}
-                  onChange={(e) => select(e.target.value as Agent)}
+        {error && (
+          <div role="alert" className="sendError" onClick={() => setError('')}>
+            {error}
+          </div>
+        )}
+        {room.archived ? (
+          <div className="archived">已归档 · 两个会话均已释放</div>
+        ) : (
+          <div className="bottom">
+            <div className="composer">
+              <textarea
+                ref={input}
+                aria-label="消息正文"
+                placeholder={mobile ? '输入消息…' : '以用户身份发给 ' + label[to] + '…'}
+                rows={1}
+                value={text}
+                maxLength={12000}
+                onChange={(e) => setDrafts({ ...drafts, [to]: e.target.value })}
+                onKeyDown={(e) => {
+                  if (!e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void send()
+                  }
+                }}
+              />
+              <div className="controls">
+                <label className={'recipient ' + to}>
+                  <Avatar who={to} />
+                  {mobile ? label[to] : '发给 ' + label[to]}
+                  <ChevronDown size={14} />
+                  <select
+                    aria-label="收件人"
+                    value={to}
+                    onChange={(e) => select(e.target.value as Agent)}
+                  >
+                    {agents.map((a) => (
+                      <option key={a} value={a}>
+                        {label[a]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="hint">
+                  {to === 'antigravity' && !sidecar
+                    ? 'StudioWire Sidecar 离线'
+                    : 'Enter 发送 · Shift + Enter 换行'}
+                </span>
+                <button
+                  aria-label="发送消息"
+                  disabled={posting || !text.trim() || (to === 'antigravity' && !sidecar)}
+                  className="send"
+                  onClick={send}
                 >
-                  {agents.map((a) => (
-                    <option key={a} value={a}>
-                      {label[a]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <span className="hint">
-                {to === 'antigravity' && !sidecar
-                  ? 'StudioWire Sidecar 离线'
-                  : 'Enter 发送 · Shift + Enter 换行'}
-              </span>
-              <button
-                aria-label="发送消息"
-                disabled={posting || !text.trim() || (to === 'antigravity' && !sidecar)}
-                className="send"
-                onClick={send}
-              >
-                <ArrowUp size={21} strokeWidth={2.6} />
-              </button>
+                  <ArrowUp size={21} strokeWidth={2.6} />
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
       {info && (
         <Modal title="工作室详情" close={() => setInfo(false)}>
           {agents.map((a) => (

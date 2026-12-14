@@ -497,6 +497,28 @@ h1 {
 .markdown p {
   white-space: pre-wrap;
 }
+.markdown .katex-display,
+.markdown .katex:not(.katex-display > .katex) {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2em 0;
+}
+.markdown .katex:not(.katex-display > .katex) {
+  display: inline-block;
+  vertical-align: middle;
+  margin-block: -0.2em;
+  scrollbar-width: none;
+}
+.markdown .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
+.markdown .katex {
+  font-size: 1.1em;
+  white-space: normal;
+  overflow-wrap: normal;
+}
 .markdown > * {
   margin: 0 0 8px;
 }
@@ -569,10 +591,13 @@ h1 {
 [role='alert'] {
   color: #b0442a;
 }
+.dock {
+  position: relative;
+}
 .jump {
   position: absolute;
   right: 34px;
-  bottom: 12px;
+  bottom: calc(100% + 12px);
   font-size: 12px;
   padding: 7px 12px;
   z-index: 2;
@@ -976,14 +1001,18 @@ footer {
     font-size: 21px;
   }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 550px) and (pointer: coarse) {
   .desk {
     display: flex;
-    padding: 9px;
+    padding: 0;
   }
   main {
     flex: 1;
     min-width: 0;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   }
   aside {
     display: none;
@@ -991,9 +1020,9 @@ footer {
   aside.open {
     display: flex;
     position: fixed;
-    top: 8px;
-    bottom: 10px;
-    left: 8px;
+    top: calc(8px + env(safe-area-inset-top));
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    left: calc(8px + env(safe-area-inset-left));
     width: min(285px, 90vw);
     z-index: 5;
   }
@@ -1009,86 +1038,121 @@ footer {
   .brand button {
     margin-left: auto;
   }
+  html:has(.chat) {
+    overflow-anchor: none;
+    scroll-padding-block: calc(54px + env(safe-area-inset-top))
+      calc(78px + env(safe-area-inset-bottom));
+  }
+  html:has(.scrim, dialog[open]) {
+    overflow: hidden;
+  }
+  .desk:has(.chat),
+  .chat,
+  .feed {
+    height: auto;
+    overflow: visible;
+  }
+  .chat {
+    min-height: 100dvh;
+  }
+  .timeline {
+    flex: 1 0 auto;
+  }
   .title {
-    padding: 15px;
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    gap: 0;
+    padding: calc(2px + env(safe-area-inset-top)) 4px 2px;
   }
-  .duo {
-    padding: 0 15px 15px;
+  .title::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 -13px;
+    pointer-events: none;
+    background: linear-gradient(#fffffff5, #ffffffc4 62%, #ffffff4a);
+    backdrop-filter: blur(3px);
+    mask-image: linear-gradient(black 58%, transparent);
   }
-  .bottom {
-    padding: 8px 15px 16px;
-  }
-}
-@media (max-width: 650px) {
-  .desk {
-    padding: 0;
-    height: 100dvh;
-  }
-  main {
-    border-radius: 0;
-    border: none;
-    box-shadow: none;
-  }
-  .title {
-    gap: 8px;
-    padding: 10px 9px;
+  .title button.icon {
+    flex: 0 0 44px;
+    height: 44px;
+    margin-left: 0;
   }
   .title h1 {
-    font-size: 18px;
+    margin: 0 auto 0 3px;
+    font-size: 17px;
+    text-shadow: 0 1px 3px white;
   }
   .badge,
   .hint,
-  .link,
-  .meta small {
+  .duo {
     display: none;
   }
-  .duo {
-    gap: 8px;
-    padding: 0 11px 12px;
-  }
-  .member.codex,
-  .member.antigravity {
-    padding: 9px;
-    gap: 6px;
-    border-radius: 12px;
-  }
-  .member .avatar {
-    width: 34px;
-  }
-  .meta strong {
-    font-size: 13px;
-  }
-  .meta > span {
-    font-size: 11px;
-  }
   .stream {
-    padding: 9px 13px;
+    padding: 8px 11px 0;
   }
   .line {
-    gap: 7px;
+    gap: 6px;
+    margin-bottom: 11px;
   }
   .face .avatar {
     width: 31px;
   }
-  .post {
-    max-width: 88%;
+  .line:not(.user) .post {
+    max-width: calc(100% - 37px);
+  }
+  .user .post {
+    max-width: 91%;
   }
   .bubble {
     font-size: 14px;
-    padding: 10px 12px;
+    padding: 9px 11px;
+  }
+  .dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    background: #fff;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .jump {
+    right: 13px;
+    bottom: calc(100% + 6px);
   }
   .bottom {
-    padding: 7px 11px 14px;
+    padding: 5px 10px 11px;
   }
   .composer {
-    padding: 11px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 7px;
   }
   .composer textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 25px;
+    max-height: 30dvh;
     font-size: 16px;
+    overscroll-behavior: contain;
+  }
+  .controls {
+    display: contents;
+  }
+  .recipient {
+    order: -1;
+    min-height: 39px;
+    gap: 4px;
+    padding: 4px 7px;
   }
   .send {
-    margin-left: auto;
+    width: 39px;
+    height: 39px;
   }
+}
+@media (max-width: 650px) {
   .modal {
     padding: 15px;
   }

@@ -137,6 +137,7 @@ function App() {
     return false
   }
   function lock() {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
     seq.current++
     setState(undefined)
     setLocked(true)
