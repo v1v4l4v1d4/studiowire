@@ -1,6 +1,16 @@
 import { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Archive, ChevronDown, CircleHelp, Menu, Plus, Radio, Waypoints, X } from 'lucide-react'
+import {
+  Archive,
+  ChevronDown,
+  CircleHelp,
+  LogOut,
+  Menu,
+  Plus,
+  Radio,
+  Waypoints,
+  X,
+} from 'lucide-react'
 import { api, Avatar, CopyText, Mark, Modal, type Room, type State } from './shared'
 import { Chat } from './Chat'
 import { Create } from './Create'
@@ -44,11 +54,66 @@ function Guide({ close }: { close: () => void }) {
     </Modal>
   )
 }
+function Login({ refresh }: { refresh: () => Promise<boolean> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <div className="login">
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault()
+          const form = new FormData(e.currentTarget)
+          setBusy(true)
+          setError('')
+          try {
+            await api(
+              'login',
+              { remember: form.has('remember') },
+              String(form.get('access')).trim(),
+            )
+            if (!(await refresh())) setError('登录未生效，请检查网络并允许此站点使用 Cookie')
+          } catch (err) {
+            setError(
+              err instanceof Error && !(err instanceof TypeError)
+                ? err.message
+                : '连接失败，请重试',
+            )
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        <Mark />
+        <h1>StudioWire</h1>
+        <p>请输入服务端的访问密钥</p>
+        <code>~/.local/share/studiowire/access-key</code>
+        <input
+          name="access"
+          aria-label="访问密钥"
+          type="password"
+          autoComplete="off"
+          placeholder="访问密钥"
+          required
+        />
+        <label className="remember">
+          <input type="checkbox" name="remember" defaultChecked />
+          记住此设备
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <button className="primary" disabled={busy}>
+          {busy ? '正在登录…' : '进入工作室'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
 function App() {
   const [state, setState] = useState<State>()
   const [selected, setSelected] = useState(localStorage.room || '')
   const [locked, setLocked] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [logoutError, setLogoutError] = useState(false)
   const [showCreate, setCreate] = useState(false)
   const [guide, setGuide] = useState(false)
   const [menu, setMenu] = useState(false)
@@ -64,15 +129,33 @@ function App() {
         setState(data)
         setFailed(false)
         setLocked(false)
+        return true
       }
     } catch {
       if (n === seq.current) setFailed(true)
     }
+    return false
+  }
+  function lock() {
+    seq.current++
+    setState(undefined)
+    setLocked(true)
+    setCreate(false)
+    setGuide(false)
+    setMenu(false)
+    setLogoutError(false)
+  }
+  async function logout() {
+    try {
+      await api('logout', {})
+      lock()
+    } catch {
+      setLogoutError(true)
+    }
   }
   useEffect(() => {
-    const lock = () => setLocked(true)
     window.addEventListener('locked', lock)
-    void refresh()
+    if (!locked) void refresh()
     const timer = setInterval(() => {
       if (!document.hidden && !locked) void refresh()
     }, 1500)
@@ -121,32 +204,7 @@ function App() {
     )
   }
   const archived = rooms.filter((r) => r.archived)
-  if (locked)
-    return (
-      <div className="login">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            sessionStorage.keySW = new FormData(e.currentTarget).get('access')
-            void refresh()
-          }}
-        >
-          <Mark />
-          <h1>StudioWire</h1>
-          <p>远程访问需要本机密钥</p>
-          <code>~/.local/share/studiowire/access-key</code>
-          <input
-            name="access"
-            aria-label="访问密钥"
-            type="password"
-            placeholder="访问密钥"
-            required
-          />
-          {failed && sessionStorage.keySW && <p role="alert">请核对密钥和连接状态</p>}
-          <button className="primary">进入工作室</button>
-        </form>
-      </div>
-    )
+  if (locked) return <Login refresh={refresh} />
   return (
     <div className="desk">
       {menu && <button className="scrim" aria-label="关闭菜单" onClick={() => setMenu(false)} />}
@@ -194,6 +252,13 @@ function App() {
             <CircleHelp size={17} />
             使用说明
           </button>
+          {state?.session && (
+            <button className="bare logout" onClick={logout}>
+              <LogOut size={17} />
+              {state.session === 'remembered' ? '忘记此设备' : '退出登录'}
+            </button>
+          )}
+          {logoutError && <p role="alert">退出失败，请检查连接后重试</p>}
           <div className="status">
             <span className={failed || !state ? 'off' : ''}>
               <Radio size={16} />
@@ -255,6 +320,7 @@ function App() {
             setState((old) => ({
               rooms: [r, ...(old?.rooms || []).filter((x) => x.id !== r.id)],
               sidecar: !!old?.sidecar,
+              session: old?.session || '',
             }))
             void refresh()
           }}
@@ -264,4 +330,6 @@ function App() {
     </div>
   )
 }
+// Drop keys stored by older builds, including on a tab restored by the browser.
+sessionStorage.removeItem('keySW')
 createRoot(document.getElementById('root')!).render(<App />)

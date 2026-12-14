@@ -1,9 +1,61 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, chromium } from '@playwright/test'
+
+test('远程登录能跨标签页和浏览器重启，忘记设备后凭证立即失效', async ({}, info) => {
+  // Use a non-loopback host name so requests must pass remote authentication.
+  const url = 'http://studio.localhost:22307/'
+  const profile = info.outputPath('profile')
+  const launch = () => chromium.launchPersistentContext(profile)
+  let context = await launch()
+  try {
+    const login = context.pages()[0]
+    await login.goto(url)
+    const remember = login.getByLabel('记住此设备')
+    await expect(remember).toBeChecked()
+    await login.getByLabel('访问密钥').fill('incorrect')
+    await login.getByText('进入工作室').click()
+    await expect(login.getByRole('alert')).toContainText('访问密钥不正确')
+    expect(await context.cookies()).toHaveLength(0)
+    await login.getByLabel('访问密钥').fill(' fixture-only ')
+    await login.getByText('进入工作室').click()
+    await expect(login.getByText('忘记此设备')).toBeVisible()
+    const [cookie] = await context.cookies()
+    expect(cookie.httpOnly).toBe(true)
+    expect(cookie.value).not.toContain('fixture-only')
+    expect(cookie.expires).toBeGreaterThan(Date.now() / 1000 + 360 * 86400)
+    expect(
+      await login.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+    ).not.toContain('fixture-only')
+
+    const next = await context.newPage()
+    await login.close()
+    await next.goto(url)
+    await expect(next.getByText('忘记此设备')).toBeVisible()
+    await context.close()
+    context = await launch()
+    const reopened = context.pages()[0]
+    await reopened.goto(url)
+    await reopened.getByText('忘记此设备').click()
+    await expect(reopened.getByLabel('访问密钥')).toBeVisible()
+    expect(await context.cookies()).toHaveLength(0)
+    await reopened.reload()
+    await expect(reopened.getByLabel('访问密钥')).toBeVisible()
+    await reopened.getByLabel('记住此设备').uncheck()
+    await reopened.getByLabel('访问密钥').fill('fixture-only')
+    await reopened.getByText('进入工作室').click()
+    await expect(reopened.getByText('退出登录')).toBeVisible()
+    expect((await context.cookies())[0].expires).toBe(-1)
+    await reopened.getByText('退出登录').click()
+    await expect(reopened.getByLabel('访问密钥')).toBeVisible()
+  } finally {
+    await context.close()
+  }
+})
 
 test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({ page, request }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto('/')
+  await expect(page.getByText('忘记此设备')).toHaveCount(0)
   const mark = page.locator('.brand img')
   await expect(mark).toHaveAttribute('src', '/assets/studiowire.svg')
   await expect(mark).toHaveJSProperty('complete', true)

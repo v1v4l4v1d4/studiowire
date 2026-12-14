@@ -23,18 +23,21 @@ export type Message = {
   status: 'posted' | 'sending' | 'accepted' | 'queued' | 'failed' | 'unknown'
   time: number
 }
-export type State = { rooms: Room[]; sidecar: boolean }
-export async function api<T>(path: string, data?: unknown): Promise<T> {
-  const res = await fetch('/api/' + path, {
+export type State = { rooms: Room[]; sidecar: boolean; session: '' | 'remembered' | 'temporary' }
+export async function api<T>(path: string, data?: unknown, accessKey?: string): Promise<T> {
+  const res = await fetch('/api/studiowire/' + path, {
     method: data ? 'POST' : 'GET',
     headers: {
       'X-StudioWire': '1',
       'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + (sessionStorage.keySW || ''),
+      ...(accessKey ? { Authorization: 'Bearer ' + accessKey } : {}),
     },
     body: data ? JSON.stringify(data) : undefined,
   })
-  if (res.status === 401) window.dispatchEvent(new Event('locked'))
+  if (res.status === 401) {
+    if (path === 'login') throw Error('访问密钥不正确，请重新输入')
+    window.dispatchEvent(new Event('locked'))
+  }
   const v = await res.json()
   if (!res.ok) throw Error(v.error || '连接失败')
   return v

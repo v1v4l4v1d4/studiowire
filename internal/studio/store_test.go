@@ -3,6 +3,7 @@ package studio
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type blocked struct{ started, resume chan struct{} }
@@ -15,6 +16,46 @@ func (d blocked) Deliver(to, id, from, body string) Receipt {
 	close(d.started)
 	<-d.resume
 	return Receipt{Status: "unknown"}
+}
+
+func TestWebSessionLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	open := func() *Service {
+		s, err := Open(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	start := time.Now()
+	s := open()
+	for _, remember := range []bool{true, false} {
+		id := []byte{0}
+		if remember {
+			id[0] = 1
+		}
+		if err := s.NewWebSession(id, remember, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	check := func(id byte, after time.Duration, want WebSession) {
+		t.Helper()
+		if got, err := s.WebSession([]byte{id}, start.Add(after)); err != nil || got != want {
+			t.Fatalf("at %v: got %+v, %v, want %+v", after, got, err, want)
+		}
+	}
+	check(0, time.Hour, WebSession{Valid: true})
+	check(0, day, WebSession{})
+	check(1, time.Hour, WebSession{Valid: true, Remembered: true})
+	check(1, RememberFor-day, WebSession{Valid: true, Remembered: true, Renewed: true})
+	check(1, RememberFor-day+time.Second, WebSession{Valid: true, Remembered: true})
+	check(1, RememberFor+day, WebSession{Valid: true, Remembered: true, Renewed: true})
+	check(1, RememberFor*2+day, WebSession{})
 }
 
 func TestArchiveAndRestart(t *testing.T) {

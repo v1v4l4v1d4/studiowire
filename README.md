@@ -56,7 +56,8 @@ uv run scripts/setup-antigravity.py
 - `internal/desktop` 只读本机 `~/.codex/state_*.sqlite` 和 `~/.gemini/antigravity/conversation_summaries.db`，列出未归档的交互主会话。项目和标题在创建时保存快照。客户端升级若改变索引结构，需同步适配本模块。
 - `internal/studio` 用 SQLite 约束活动配对唯一性。按工作室、发送方和请求 ID 去重。已入队或已提交表示客户端接收了请求，实际执行结果在目标对话查看。忙碌的 Codex 可能在下一轮处理。投递结果未知时先核对原窗口。
 - `internal/agent` 的 CLI 和 MCP 通过当前用户私有的 Unix socket 访问服务。它们从上下文解析身份，目标由服务端决定。信任边界是本机操作系统用户，同一用户可控制进程环境。配对数据与项目目录无关。
-- `internal/console` 用 Hertz 托管 React 与 Web API，监听 `0.0.0.0:12307`。本机访问用 `localhost`。NetBird 访问使用本机地址和 `~/.local/share/studiowire/access-key` 中的密钥。密钥按浏览器标签页保存，持有者可管理工作室和发送用户消息。HTTP 适用于可信网络。
+- `internal/console` 用 Hertz 托管 React 与 Web API，监听 `0.0.0.0:12307`。本机用 `localhost` 免密访问。通过局域网或 NetBird 远程访问时，输入服务端 `~/.local/share/studiowire/access-key` 中的密钥。HTTP 适用于可信网络。
+- 默认勾选「记住此设备」。同一浏览器再次打开相同地址会自动登录，有效期 365 天，使用时按天续期。侧栏「忘记此设备」可单独撤销登录。取消勾选时使用临时会话，最长 24 小时。浏览器通过 HttpOnly Cookie 保存随机凭证，`studio.db` 的 `web_sessions` 表只存凭证摘要、期限和记住选项。更换访问密钥并重启服务会使旧凭证失效。
 - 数据、日志、密钥和 socket 默认在 `~/.local/share/studiowire/`。手工指定 `STUDIOWIRE_HOME` 时，服务、CLI 和 MCP 需指向同一个权限为 0700 的目录。服务使用的 `CODEX_HOME` 需与桌面端一致。
 
 ## 测试

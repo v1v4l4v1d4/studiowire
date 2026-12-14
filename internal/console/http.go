@@ -3,13 +3,11 @@ package console
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
 	"io"
 	"mime"
-	"net"
 	"path"
 	"strconv"
 	"strings"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
 
@@ -48,18 +47,6 @@ func body(c *app.RequestContext, v any) bool {
 	return true
 }
 
-func authorized(host, remote, origin, header, key string) bool {
-	if origin != "" && origin != "http://"+host && origin != "https://"+host {
-		return false
-	}
-	local, _, _ := net.SplitHostPort(host)
-	ip, _, _ := net.SplitHostPort(remote)
-	if net.ParseIP(ip).IsLoopback() && (local == "localhost" || net.ParseIP(local).IsLoopback()) {
-		return true
-	}
-	return key != "" && subtle.ConstantTimeCompare([]byte(header), []byte("Bearer "+key)) == 1
-}
-
 func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(100000), server.WithWriteTimeout(40*time.Second))
 	h.Use(func(ctx context.Context, c *app.RequestContext) {
@@ -69,18 +56,24 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 		c.Header("Cache-Control", "no-store")
 		c.Next(ctx)
 	})
-	api := h.Group("/api", func(ctx context.Context, c *app.RequestContext) {
-		get := func(name string) string { return string(c.GetHeader(name)) }
-		if get("X-StudioWire") != "1" || !authorized(string(c.Host()), c.RemoteAddr().String(), get("Origin"), get("Authorization"), key) {
-			c.AbortWithStatusJSON(401, map[string]string{"error": "需要本机访问密钥"})
-			return
-		}
-		c.Next(ctx)
-	})
+	auth := webAuth{key: key, store: s}
+	// Keep the existing API for local and bearer clients. Scope the browser
+	// cookie to a StudioWire-specific path on hosts serving multiple apps.
+	registerAPI(h.Group("/api", checkOrigin, auth.requireKey), s)
+	browser := h.Group(browserPath, checkOrigin)
+	browser.POST("/login", auth.login)
+	browser.POST("/logout", auth.logout)
+	registerAPI(browser.Group("", auth.requireSession), s)
+	h.GET("/", static)
+	h.GET("/assets/*file", static)
+	return h
+}
+
+func registerAPI(api *route.RouterGroup, s *studio.Service) {
 	api.GET("/sessions", func(_ context.Context, c *app.RequestContext) { c.JSON(200, s.Desktop.Sessions()) })
 	api.GET("/rooms", func(_ context.Context, c *app.RequestContext) {
 		rooms, e := s.Rooms()
-		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready()}, e)
+		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready(), "session": c.GetString("session")}, e)
 	})
 	api.POST("/rooms", func(_ context.Context, c *app.RequestContext) {
 		var q struct{ Name, Codex, Antigravity string }
@@ -114,23 +107,21 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 		msg, e := s.FromUser(c.Param("id"), q.To, q.Key, q.Body)
 		reply(c, msg, e)
 	})
-	static := func(_ context.Context, c *app.RequestContext) {
-		p := string(c.Path())
-		if p == "/" {
-			p = "/index.html"
-		}
-		if strings.Contains(p, "..") {
-			c.AbortWithStatus(404)
-			return
-		}
-		data, err := web.ReadFile("static/dist" + p)
-		if err != nil {
-			c.AbortWithStatus(404)
-			return
-		}
-		c.Data(200, mime.TypeByExtension(path.Ext(p)), data)
+}
+
+func static(_ context.Context, c *app.RequestContext) {
+	p := string(c.Path())
+	if p == "/" {
+		p = "/index.html"
 	}
-	h.GET("/", static)
-	h.GET("/assets/*file", static)
-	return h
+	if strings.Contains(p, "..") {
+		c.AbortWithStatus(404)
+		return
+	}
+	data, err := web.ReadFile("static/dist" + p)
+	if err != nil {
+		c.AbortWithStatus(404)
+		return
+	}
+	c.Data(200, mime.TypeByExtension(path.Ext(p)), data)
 }

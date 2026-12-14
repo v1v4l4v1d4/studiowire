@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,6 +113,81 @@ func TestWebAPI(t *testing.T) {
 	}
 	call("POST", "rooms", `{"codex":"c1","antigravity":"a1"}`, 200)
 	call("POST", "send", `{}`, 404)
+}
+
+func TestBrowserSessions(t *testing.T) {
+	s, _ := fixture(t)
+	h := console.HTTP("0.0.0.0:0", "fixture-only", s)
+	const host = "studio.example:12307"
+	const base = "/api/studiowire/"
+	do := func(method, path, payload, key, cookie, origin string, status int) *ut.ResponseRecorder {
+		t.Helper()
+		headers := []ut.Header{{Key: "X-StudioWire", Value: "1"}}
+		if key != "" {
+			headers = append(headers, ut.Header{Key: "Authorization", Value: "Bearer " + key})
+		}
+		if origin != "" {
+			headers = append(headers, ut.Header{Key: "Origin", Value: origin})
+		}
+		if cookie != "" {
+			headers = append(headers, ut.Header{Key: "Cookie", Value: cookie})
+		}
+		r := ut.PerformRequest(h.Engine, method, "http://"+host+path, &ut.Body{Body: strings.NewReader(payload), Len: len(payload)}, headers...)
+		if r.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, r.Code, status, r.Body.String())
+		}
+		if status != 200 && len(r.Header().Peek("Set-Cookie")) != 0 {
+			t.Fatal("failed request modified the session")
+		}
+		return r
+	}
+	login := func(remember, secure bool) string {
+		t.Helper()
+		origin := "http://" + host
+		if secure {
+			origin = "https://" + host
+		}
+		r := do("POST", base+"login", fmt.Sprintf(`{"remember":%t}`, remember), "fixture-only", "", origin, 200)
+		c, err := http.ParseSetCookie(string(r.Header().Peek("Set-Cookie")))
+		if err != nil || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Secure != secure ||
+			c.Path != "/api/studiowire" || c.Domain != "" || c.Value == "" || c.Value == "fixture-only" ||
+			(remember && c.MaxAge != 365*86400) || (!remember && c.MaxAge != 0) {
+			t.Fatalf("unexpected session cookie: %v, %v", c, err)
+		}
+		return c.Name + "=" + c.Value
+	}
+	do("GET", base+"rooms", "", "", "", "", 401)
+	do("GET", "/api/rooms", "", "wrong", "", "", 401)
+	do("POST", base+"login", "{}", "wrong", "", "", 401)
+	do("POST", base+"login", "{}", "fixture-only", "", "https://other.example", 401)
+	do("POST", base+"login", `{"remember":"yes"}`, "fixture-only", "", "", 400)
+	a, b := login(true, false), login(false, true)
+	if a == b {
+		t.Fatal("two browsers received the same credential")
+	}
+	do("GET", base+"rooms", "", "", a+"x", "", 401)
+	do("GET", "/api/rooms", "", "", a, "", 401)
+	do("POST", base+"login", "{}", "", a, "", 401)
+	do("GET", base+"rooms", "", "", a, "https://other.example", 401)
+	do("POST", base+"logout", "{}", "", a, "https://other.example", 401)
+	r := do("GET", base+"rooms", "", "", a, "", 200)
+	if !strings.Contains(r.Body.String(), `"session":"remembered"`) || len(r.Header().Peek("Set-Cookie")) != 0 {
+		t.Fatal("remembered session was not reused")
+	}
+	if r := ut.PerformRequest(h.Engine, "GET", "http://"+host+base+"rooms", nil, ut.Header{Key: "Cookie", Value: a}); r.Code != 401 {
+		t.Fatal("accepted cookie without StudioWire header")
+	}
+	r = do("POST", base+"logout", "{}", "", a, "http://"+host, 200)
+	if c, err := http.ParseSetCookie(string(r.Header().Peek("Set-Cookie"))); err != nil || c.MaxAge >= 0 || c.Value != "" {
+		t.Fatal("logout did not clear cookie")
+	}
+	do("GET", base+"rooms", "", "", a, "", 401)
+	r = do("GET", base+"rooms", "", "", b, "", 200)
+	if !strings.Contains(r.Body.String(), `"session":"temporary"`) {
+		t.Fatal("logout affected another device")
+	}
+	h = console.HTTP("0.0.0.0:0", "changed", s)
+	do("GET", base+"rooms", "", "", b, "", 401)
 }
 
 // Run the real Cobra binary inside the test executable, including stdio MCP.
@@ -279,5 +355,5 @@ func TestBrowserFixture(t *testing.T) {
 		t.Skip("Playwright only")
 	}
 	s, _ := fixture(t)
-	console.HTTP("0.0.0.0:22307", "", s).Spin()
+	console.HTTP("0.0.0.0:22307", "fixture-only", s).Spin()
 }

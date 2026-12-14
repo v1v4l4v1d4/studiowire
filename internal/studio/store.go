@@ -80,6 +80,9 @@ func Open(path string, d Desktop) (*Service, error) {
 	_, err = db.Exec(`PRAGMA foreign_keys=ON;
  PRAGMA busy_timeout=5000;
  PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS web_sessions (
+   digest BLOB PRIMARY KEY, expires INTEGER NOT NULL, remembered INTEGER NOT NULL
+ );
  CREATE TABLE IF NOT EXISTS rooms (
    id TEXT PRIMARY KEY, name TEXT NOT NULL, c TEXT NOT NULL, a TEXT NOT NULL,
    snapshots TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0
