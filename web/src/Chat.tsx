@@ -386,7 +386,7 @@ export function Chat({
               </label>
               <span className="hint">
                 {to === 'antigravity' && !sidecar
-                  ? 'Local Inbox 离线'
+                  ? 'StudioWire Sidecar 离线'
                   : 'Enter 发送 · Shift + Enter 换行'}
               </span>
               <button

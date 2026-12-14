@@ -200,7 +200,7 @@ function App() {
               {failed ? '服务断开' : state ? '本地服务' : '连接中'}
             </span>
             <span
-              title="Antigravity Local Inbox"
+              title="Antigravity 中的 StudioWire Sidecar"
               className={state?.sidecar && !failed ? '' : 'off'}
             >
               <Waypoints size={16} />

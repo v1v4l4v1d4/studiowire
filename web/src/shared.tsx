@@ -45,23 +45,7 @@ export function nonce() {
   ).join('')
 }
 export function Mark() {
-  return (
-    <svg
-      width="40"
-      height="40"
-      viewBox="0 0 42 42"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.6"
-    >
-      <g transform="rotate(-36 21 21)">
-        <rect x="2" y="11" width="24" height="19" rx="9.5" fill="#b59cff" />
-        <rect x="16" y="11" width="24" height="19" rx="9.5" fill="#7de5c3" />
-        <path d="M12 20.5H30" strokeLinecap="round" />
-      </g>
-    </svg>
-  )
+  return <img src="/assets/studiowire.svg" width="40" height="40" alt="" />
 }
 export function Avatar({ who }: { who: Actor }) {
   return (

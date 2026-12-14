@@ -1,4 +1,4 @@
-"""Reuse Local Inbox or install it, and register the user-level MCP server."""
+"""Install the StudioWire sidecar and MCP server for Antigravity."""
 import json
 import os
 import shutil
@@ -31,42 +31,51 @@ def install():
     root = home / ".gemini/config"
     settings = root / "config.json"
     servers = root / "mcp_config.json"
-    side = root / "sidecars/local-inbox"
+    side = root / "sidecars/studiowire"
     agy = shutil.which("agy")
-    if not (agy and os.access(binary, os.X_OK) and settings.exists()
+    if not (agy and os.access(binary, os.X_OK)
             and (home / ".gemini/antigravity/bin/agentapi").is_file()):
         raise SystemExit("请先安装 StudioWire、Antigravity 和 agy，并运行一次桌面端。")
 
-    original = settings.read_bytes()
+    original = settings.read_bytes() if settings.exists() else b"{}"
     config = json.loads(original)
     sidecars = config.setdefault("sidecars", {})
     mcp_raw = servers.read_bytes() if servers.exists() else b"{}"
     server = json.loads(mcp_raw).get("mcpServers", {}).get("studiowire")
     if server is not None and (server.get("command") != str(binary) or server.get("args") != ["mcp"]):
         raise SystemExit("已存在不同的 studiowire MCP 配置，未覆盖。")
-    if not side.exists() and "local-inbox" not in sidecars:
-        side.mkdir(parents=True)
-        write(side / "inbox.sh", Path(__file__).with_name("inbox.sh").read_bytes())
-        write(side / "sidecar.json", encode({
-            "command": "/bin/sh",
-            "args": ["inbox.sh"],
-            "restart_policy": "on-failure",
-            "display_name": "Local Inbox",
-            "description": "Forward StudioWire messages to Antigravity",
-        }))
-    elif not (side / "sidecar.json").exists() or not (side / "inbox.sh").exists():
-        raise SystemExit("已有 Local Inbox 安装不完整，未覆盖。")
-    entry = sidecars.setdefault("local-inbox", {})
+    manifest = side / "sidecar.json"
+    worker = side / "inbox.sh"
+    spec = {
+        "command": "/bin/sh",
+        "args": [worker.name],
+        "restart_policy": "on-failure",
+        "display_name": "StudioWire",
+        "description": "Forward StudioWire messages to Antigravity",
+    }
+    if manifest.exists() and json.loads(manifest.read_bytes()) != spec:
+        raise SystemExit("已存在不同的 studiowire Sidecar 配置，未覆盖。")
+    source = Path(__file__).with_name(worker.name).read_bytes()
+    side.mkdir(parents=True, exist_ok=True)
+    if not worker.exists() or worker.read_bytes() != source:
+        if worker.exists():
+            backup(worker, worker.read_bytes())
+        write(worker, source)
+    if not manifest.exists():
+        write(manifest, encode(spec))
+    entry = sidecars.setdefault("studiowire", {})
     if not entry.get("enabled"):
         entry["enabled"] = True
-        backup(settings, original)
+        if settings.exists():
+            backup(settings, original)
         write(settings, encode(config))
 
-    if not server or server.get("disabled"):
+    if server is None or server.get("disabled"):
         if servers.exists():
             backup(servers, mcp_raw)
-        subprocess.run([agy, "mcp", "add", "studiowire", str(binary), "mcp"], check=True)
-    print("Local Inbox 与 studiowire 已配置。首次安装后重新打开 Antigravity。")
+        args = ["add", "studiowire", str(binary), "mcp"] if server is None else ["enable", "studiowire"]
+        subprocess.run([agy, "mcp", *args], check=True)
+    print("StudioWire Sidecar 和 MCP 服务已配置。首次安装后重新打开 Antigravity。")
 
 
 if __name__ == "__main__":

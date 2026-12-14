@@ -4,6 +4,11 @@ test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto('/')
+  const mark = page.locator('.brand img')
+  await expect(mark).toHaveAttribute('src', '/assets/studiowire.svg')
+  await expect(mark).toHaveJSProperty('complete', true)
+  expect(await mark.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/assets/studiowire.svg')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   await button('创建工作室').click()
   await page.getByLabel('工作室名称').fill('双端联调')

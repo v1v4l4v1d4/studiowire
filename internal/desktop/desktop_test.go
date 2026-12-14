@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -151,14 +152,60 @@ func TestInbox(t *testing.T) {
 func TestBundledWorker(t *testing.T) {
 	dir := t.TempDir()
 	l := New(dir, dir, "")
-	if err := os.MkdirAll(l.Inbox, 0700); err != nil {
+	bin := filepath.Join(dir, ".gemini/antigravity/bin")
+	config := filepath.Join(dir, ".gemini/config")
+	side := filepath.Join(config, "sidecars/studiowire")
+	for _, path := range []string{bin, filepath.Join(dir, ".local/bin")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, script := range map[string]string{
+		filepath.Join(dir, ".local/bin/studiowire"): "exit 1",
+		filepath.Join(bin, "agentapi"):              `printf '%s\n' "$@" > args; echo '{}'`,
+		filepath.Join(bin, "agy"): `set -eu
+test "$*" = "mcp add studiowire $HOME/.local/bin/studiowire mcp"
+file="$HOME/.gemini/config/mcp_config.json"
+test ! -e "$file"
+printf '{"mcpServers":{"studiowire":{"command":"%s","args":["mcp"]}}}' "$4" > "$file"`,
+	} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Start without any user configuration, then check a second install.
+	for range 2 {
+		setup := exec.Command("python3", "../../scripts/setup-antigravity.py")
+		setup.Env = []string{"HOME=" + dir, "PATH=" + bin + ":/bin:/usr/bin"}
+		if out, err := setup.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+	}
+	var settings struct {
+		Sidecars map[string]struct{ Enabled bool }
+	}
+	data, err := os.ReadFile(filepath.Join(config, "config.json"))
+	if err != nil || json.Unmarshal(data, &settings) != nil || !settings.Sidecars["studiowire"].Enabled {
+		t.Fatalf("sidecar not enabled: %s %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(config, "mcp_config.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "agentapi"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > args\necho '{}'\n"), 0700); err != nil {
+	var spec struct {
+		Command string
+		Args    []string
+	}
+	data, err = os.ReadFile(filepath.Join(side, "sidecar.json"))
+	if err != nil || json.Unmarshal(data, &spec) != nil || spec.Command != "/bin/sh" {
+		t.Fatalf("invalid sidecar: %s %v", data, err)
+	}
+	inbox := filepath.Join(dir, ".gemini/antigravity/sidecar_data", filepath.Base(side), "data")
+	if err := os.MkdirAll(inbox, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("/bin/sh", "../../scripts/inbox.sh")
-	cmd.Env = []string{"PATH=" + dir + ":/bin:/usr/bin", "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + l.Inbox}
+	cmd := exec.Command(spec.Command, spec.Args...)
+	cmd.Dir = side
+	cmd.Env = []string{"PATH=" + bin + ":/bin:/usr/bin", "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + inbox}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

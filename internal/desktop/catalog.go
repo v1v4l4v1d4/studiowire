@@ -19,7 +19,7 @@ type Local struct {
 }
 
 func New(home, codexHome, bin string) *Local {
-	return &Local{home, codexHome, bin, filepath.Join(home, ".gemini/antigravity/sidecar_data/local-inbox/data")}
+	return &Local{home, codexHome, bin, filepath.Join(home, ".gemini/antigravity/sidecar_data/studiowire/data")}
 }
 
 func (l *Local) Sessions() studio.Catalog {

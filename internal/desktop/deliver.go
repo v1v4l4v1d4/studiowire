@@ -62,7 +62,7 @@ var queuePattern = regexp.MustCompile(`Queued message ([a-f0-9-]+) for thread ([
 
 func (l *Local) inbox(id, from, body string, timeout time.Duration) studio.Receipt {
 	if !l.Ready() {
-		return failed("Local Inbox 离线，请打开 Antigravity 并启用 Sidecar")
+		return failed("请打开 Antigravity 并启用 StudioWire Sidecar")
 	}
 	job, err := os.MkdirTemp(l.Inbox, "request-")
 	if err != nil {

@@ -1,6 +1,6 @@
-# StudioWire
+# <img src="web/public/assets/studiowire.svg" width="40" height="40" align="absmiddle" alt=""> StudioWire
 
-在 macOS 上将一个 ChatGPT 桌面端的 Codex 会话与一个 Antigravity 对话配成工作室。支持同目录或跨项目协作。Web 界面借鉴 [ChanWire](https://github.com/juex-ai/chanwire) 的头像发信和消息流。
+在 macOS 上将一个 ChatGPT 桌面端的 Codex 会话与一个 Antigravity 对话配成工作室。支持同目录或跨项目协作。
 
 ## 使用
 
@@ -38,7 +38,9 @@ uv run scripts/setup-antigravity.py
 ./scripts/start-local.sh
 ```
 
-首次配置后重新打开 Antigravity，检查 Plugins → Installed → MCP Servers 中的 `studiowire` 有两个工具，网页左下角的 Sidecar 指示为绿色。配置脚本复用已有的 `local-inbox`，缺失时安装 [Sidecar](https://antigravity.google/docs/sidecars/)，并注册 [MCP 服务](https://antigravity.google/docs/mcp/)。配置修改前在 `~/.gemini/config` 留备份。换工作室只需在网页重新配对。
+配置脚本会自动为 Antigravity 安装并启用 StudioWire 的 [Sidecar](https://antigravity.google/docs/sidecars/) 和 [MCP 服务](https://antigravity.google/docs/mcp/)。Sidecar 负责接收消息，MCP 提供查看成员和发信的工具。修改已有配置前会在 `~/.gemini/config` 下备份。
+
+首次安装后重新打开 Antigravity，确认网页左下角的 Sidecar 指示为绿色，Antigravity 的 Plugins → Installed → MCP Servers 中可以看到 `studiowire` 的两个工具。
 
 `scripts/start-local.sh` 通过 launchctl 在当前登录会话中启动或重启服务。停止用 `launchctl remove com.studiowire.local`，手动前台运行用 `studiowire serve --port 12307`。安装新版本后重启服务，若 MCP 工具有改动，在 Antigravity 中重启对应 MCP 服务。
 
@@ -46,7 +48,7 @@ uv run scripts/setup-antigravity.py
 
 | 入口 | 身份来源 | 投递 |
 | --- | --- | --- |
-| Codex CLI | `CODEX_THREAD_ID` | Local Inbox → `agentapi send-message --title` |
+| Codex CLI | `CODEX_THREAD_ID` | StudioWire Sidecar → `agentapi send-message --title` |
 | Antigravity MCP | 请求 `_meta["antigravity.google/conversation_id"]` | `codex queue --thread`，正文带 Agent 来源 |
 | Web | 用户选择工作室和收件人 | Codex 入队，Antigravity 使用 `--as-user` |
 | Agent 回复用户 | 当前会话所在工作室 | `to=user` 仅写入 Web 消息流，状态为 `posted` |
