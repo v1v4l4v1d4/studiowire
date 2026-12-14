@@ -827,13 +827,13 @@ h2 {
   overflow: hidden;
   min-width: 0;
 }
-h3 {
+.modal h3 {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 16px;
 }
-h3 .avatar {
+.modal h3 .avatar {
   width: 33px;
 }
 .picker h3 {
@@ -844,7 +844,7 @@ h3 .avatar {
 .picker.antigravity h3 {
   background: #d3f6e9;
 }
-h3 small {
+.picker h3 small {
   margin-left: auto;
   font-weight: 500;
   font-size: 12px;

@@ -154,7 +154,10 @@ test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({
   expect(errors).toEqual([])
 })
 
-test('工作室消息中的行内、块级公式、金额与代码在手机和桌面正常显示', async ({ page, request }) => {
+test('消息中的长标题、行内和块级公式、金额与代码在手机和桌面正常显示', async ({
+  page,
+  request,
+}) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (e) => {
@@ -169,6 +172,8 @@ test('工作室消息中的行内、块级公式、金额与代码在手机和�
   ).json()
   expect(room.id).toBeTruthy()
   const message = [
+    '### 测试 `0420` 在 `200ms` 下的 `process_events` 处理时间过长，当前 `18.6%`，目标 `8%`，最低 `5%`',
+    '',
     String.raw`行内 $E=mc^2$ 和 \(\sqrt{a^2+b^2}\)，价格 $5 到 $10。计算 $2 x + 1$。`,
     '',
     String.raw`$$\frac{1}{2}+\frac{1}{3}=\frac{5}{6}$$`,
@@ -195,6 +200,15 @@ test('工作室消息中的行内、块级公式、金额与代码在手机和�
   await page.setViewportSize({ width: 360, height: 720 })
   await page.goto('/')
   const md = page.locator('.markdown')
+  const heading = md.locator('h3')
+  await expect(heading.locator('code')).toHaveCount(6)
+  await expect(heading).toHaveCSS('display', 'block')
+  const lines = await heading.evaluate(
+    (el) => el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight),
+  )
+  expect(lines).toBeGreaterThan(1)
+  expect(lines).toBeLessThan(6)
+  expect(await heading.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   await expect(md.locator('.katex')).toHaveCount(8)
   await expect(md.locator('p > .katex')).toHaveCount(3)
   await expect(md.locator('p > .katex annotation').last()).toHaveText('2 x + 1')
