@@ -137,6 +137,10 @@ while IFS= read -r line; do
       echo '{"jsonrpc":"2.0","id":3,"result":{}}'
       echo '{"jsonrpc":"2.0","method":"turn/started","params":{}}'
       echo '{"jsonrpc":"2.0","method":"turn/completed","params":{}}'
+      sleep 0.05
+      echo '{"jsonrpc":"2.0","method":"turn/started","params":{}}'
+      printf 'auto-popped-turn-2\n' >> "` + filepath.Join(dir, "rpc.log") + `"
+      echo '{"jsonrpc":"2.0","method":"turn/completed","params":{}}'
       ;;
     *'"method":"thread/resume"'*)
       printf '%s\n' "$line" >> "` + filepath.Join(dir, "rpc.log") + `"
@@ -180,9 +184,10 @@ done`)
 	}
 	rpcLog, _ := os.ReadFile(filepath.Join(dir, "rpc.log"))
 	if !strings.Contains(string(rpcLog), `"turn/start"`) ||
+		!strings.Contains(string(rpcLog), `auto-popped-turn-2`) ||
 		!strings.Contains(string(rpcLog), `"thread/resume"`) ||
 		strings.Count(string(rpcLog), `"thread/unsubscribe"`) < 2 {
-		t.Fatalf("expected turn/start, thread/resume, and 2x thread/unsubscribe in rpc.log:\n%s", rpcLog)
+		t.Fatalf("expected turn/start, auto-popped-turn-2, thread/resume, and 2x thread/unsubscribe in rpc.log:\n%s", rpcLog)
 	}
 }
 

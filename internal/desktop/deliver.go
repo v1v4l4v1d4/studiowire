@@ -211,11 +211,12 @@ func (l *Local) hasQueuedCodexItems(threadID string) bool {
 }
 
 func (l *Local) waitTurnAndRelease(c *codexConn, threadID string, expectImmediate bool) {
+	ranTurn := false
 	defer func() {
 		_, _ = c.call(99, "thread/unsubscribe", map[string]any{"threadId": threadID}, 1500*time.Millisecond)
 		c.closeGracefully()
 		time.Sleep(1200 * time.Millisecond)
-		if l.hasQueuedCodexItems(threadID) {
+		if ranTurn && l.hasQueuedCodexItems(threadID) {
 			go l.wakeCodexIfCold(threadID, 100*time.Millisecond)
 		}
 	}()
@@ -224,10 +225,26 @@ func (l *Local) waitTurnAndRelease(c *codexConn, threadID string, expectImmediat
 	defer maxWait.Stop()
 	var idleTimer *time.Timer
 	var idleCh <-chan time.Time
-	if !expectImmediate {
-		idleTimer = time.NewTimer(8 * time.Second)
-		defer idleTimer.Stop()
+	stopIdle := func() {
+		if idleTimer != nil {
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleCh = nil
+		}
+	}
+	setIdle := func(d time.Duration) {
+		stopIdle()
+		idleTimer = time.NewTimer(d)
 		idleCh = idleTimer.C
+	}
+	defer stopIdle()
+
+	if !expectImmediate {
+		setIdle(8 * time.Second)
 	}
 	for {
 		select {
@@ -245,12 +262,18 @@ func (l *Local) waitTurnAndRelease(c *codexConn, threadID string, expectImmediat
 			}
 			switch m.Method {
 			case "turn/started":
-				if idleTimer != nil {
-					idleTimer.Stop()
-					idleCh = nil
-				}
+				ranTurn = true
+				stopIdle()
 			case "turn/completed":
-				return
+				ranTurn = true
+				// codex app-server automatically pops the next queued item ~10ms after
+				// emitting turn/completed; wait for a quiet window so closing stdin
+				// never aborts a newly popped follow-up turn.
+				quiet := 450 * time.Millisecond
+				if l.hasQueuedCodexItems(threadID) {
+					quiet = 1500 * time.Millisecond
+				}
+				setIdle(quiet)
 			}
 		case <-idleCh:
 			return
