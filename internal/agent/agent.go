@@ -41,14 +41,16 @@ func Serve(listener net.Listener, s *studio.Service) error {
 		case "/peers":
 			var room studio.Room
 			room, err = s.Peer(q.Provider, q.Source)
-			peer := studio.Codex
-			if q.Provider == studio.Codex {
-				peer = studio.Agy
+			recipients := []string{studio.User}
+			if q.Provider == studio.Codex && room.Agy.ID != "" {
+				recipients = append(recipients, studio.Agy)
+			} else if q.Provider == studio.Agy && room.Codex.ID != "" {
+				recipients = append(recipients, studio.Codex)
 			}
 			data = struct {
 				studio.Room
 				Recipients []string `json:"recipients"`
-			}{room, []string{studio.User, peer}}
+			}{room, recipients}
 		case "/send":
 			data, err = s.FromAgent(q.Provider, q.Source, q.To, q.Key, q.Message)
 		default:

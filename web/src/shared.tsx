@@ -11,8 +11,24 @@ export const label: Record<Recipient, string> = {
   user: '我',
   all: '所有人',
 }
-export type Session = { id: string; title: string; path: string; project: string }
-export type Catalog = Record<Agent, Session[] | null> & { errors: Partial<Record<Agent, string>> }
+export type Session = {
+  id: string
+  project_id?: string
+  title: string
+  path: string
+  project: string
+}
+export type Project = {
+  id: string
+  name: string
+  path: string
+  sessions: Session[]
+}
+export type Catalog = Record<Agent, Session[] | null> & {
+  codex_projects?: Project[]
+  antigravity_projects?: Project[]
+  errors: Partial<Record<Agent, string>>
+}
 export type Room = Record<Agent, Session> & {
   name: string
   id: string
@@ -162,6 +178,17 @@ export async function probeBackend(target: Pick<Backend, 'url' | 'key'>): Promis
   } finally {
     clearTimeout(timer)
   }
+}
+
+export function roomAgents(room: Room): Agent[] {
+  return agents.filter((a) => !!room[a]?.id)
+}
+
+export function roomSubtitle(room: Room): string {
+  const c = room.codex?.id ? room.codex.project : ''
+  const a = room.antigravity?.id ? room.antigravity.project : ''
+  if (c && a) return c !== a ? `${c} × ${a}` : c
+  return c || a || '未关联项目'
 }
 
 export function nonce() {

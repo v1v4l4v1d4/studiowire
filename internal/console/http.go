@@ -90,11 +90,51 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready()}, e)
 	})
 	api.POST("/rooms", func(_ context.Context, c *app.RequestContext) {
-		var q struct{ Name, Codex, Antigravity string }
+		var q struct {
+			Name          string `json:"name"`
+			Codex         string `json:"codex"`
+			Antigravity   string `json:"antigravity"`
+			CodexProject  string `json:"codex_project"`
+			AgyProject    string `json:"antigravity_project"`
+			InitialPrompt string `json:"initial_prompt"`
+		}
 		if !body(c, &q) {
 			return
 		}
-		room, e := s.Create(q.Name, q.Codex, q.Antigravity)
+		room, e := s.CreateRoom(
+			q.Name,
+			studio.MemberSpec{SessionID: q.Codex, ProjectID: q.CodexProject},
+			studio.MemberSpec{SessionID: q.Antigravity, ProjectID: q.AgyProject},
+			q.InitialPrompt,
+		)
+		reply(c, room, e)
+	})
+	api.POST("/rooms/:id/members", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			Side          string `json:"side"`
+			SessionID     string `json:"session_id"`
+			ProjectID     string `json:"project_id"`
+			InitialPrompt string `json:"initial_prompt"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		room, e := s.AddMember(
+			c.Param("id"),
+			q.Side,
+			studio.MemberSpec{SessionID: q.SessionID, ProjectID: q.ProjectID},
+			q.InitialPrompt,
+		)
+		reply(c, room, e)
+	})
+	api.POST("/rooms/:id/name", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			Name string `json:"name"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		room, e := s.Rename(c.Param("id"), q.Name)
 		reply(c, room, e)
 	})
 	api.POST("/rooms/:id/archive", func(_ context.Context, c *app.RequestContext) {

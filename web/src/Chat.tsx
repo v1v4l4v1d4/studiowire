@@ -13,13 +13,13 @@ import {
   ChevronUp,
   Clock3,
   Ellipsis,
-  Folder,
   ListFilter,
   Maximize,
   Menu,
   Minimize,
-  Send,
+  Plus,
   TriangleAlert,
+  UserPlus,
 } from 'lucide-react'
 import {
   agents,
@@ -30,6 +30,7 @@ import {
   Modal,
   CopyText,
   nonce,
+  roomAgents,
   type Agent,
   type Backend,
   type Delivery,
@@ -376,6 +377,7 @@ function Bubble({
           className="face"
           disabled={closed}
           onClick={() => choose(who)}
+          aria-label={'@ ' + label[who]}
           title={'@ ' + label[who]}
         >
           <Avatar who={who} />
@@ -434,16 +436,21 @@ export function Chat({
   backend,
   room,
   openMenu,
+  onAddMember,
+  onRoomUpdated,
   refresh,
   sidecar,
 }: {
   backend: Backend
   room: Room
   openMenu: () => void
+  onAddMember: () => void
+  onRoomUpdated: (room: Room) => void
   refresh: () => void
   sidecar: boolean
 }) {
-  const [targetHint, setTargetHint] = useState<MentionTarget>('all')
+  const present = roomAgents(room)
+  const missingSide = agents.find((a) => !room[a]?.id)
   const [filter, setFilter] = useState<MessageFilter>('all')
   const [filterOpen, setFilterOpen] = useState(false)
   const [preview, setPreview] = useState<{ src: string; name: string } | null>(null)
@@ -453,6 +460,11 @@ export function Chat({
   const [historyError, setHistoryError] = useState('')
   const [info, setInfo] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState(room.name)
+  const [infoName, setInfoName] = useState(room.name)
+  const [infoError, setInfoError] = useState('')
+  const [savingTitle, setSavingTitle] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [older, setOlder] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -461,6 +473,8 @@ export function Chat({
   const newest = useRef(0)
   const feed = useRef<HTMLDivElement>(null)
   const filterRef = useRef<HTMLDivElement>(null)
+  const titleInputRef = useRef<HTMLInputElement>(null)
+  const committingTitleRef = useRef(false)
   const composerRef = useRef<ComposerHandle>(null)
   const sticky = useRef(true)
   const pinnedTop = useRef(0)
@@ -477,6 +491,65 @@ export function Chat({
   function mentionAgent(a: Agent) {
     setError('')
     composerRef.current?.insertMention(a)
+  }
+
+  useLayoutEffect(() => {
+    if (editingTitle && titleInputRef.current) {
+      titleInputRef.current.focus()
+      titleInputRef.current.select()
+    }
+  }, [editingTitle])
+
+  async function renameRoom(rawName: string, onFail: (msg: string) => void): Promise<Room | null> {
+    const next = rawName.trim()
+    if (!next) {
+      onFail('工作室名称不能为空')
+      return null
+    }
+    if (next === room.name) return room
+    setSavingTitle(true)
+    try {
+      const updated = await api<Room>(backend, endpoint + '/name', { name: next })
+      onRoomUpdated(updated)
+      refresh()
+      return updated
+    } catch (e) {
+      onFail((e as Error).message)
+      return null
+    } finally {
+      setSavingTitle(false)
+    }
+  }
+
+  function startEditTitle() {
+    setError('')
+    setTitleDraft(room.name)
+    committingTitleRef.current = false
+    setEditingTitle(true)
+  }
+
+  function cancelEditTitle() {
+    committingTitleRef.current = true
+    setTitleDraft(room.name)
+    setEditingTitle(false)
+  }
+
+  async function commitInlineTitle() {
+    if (committingTitleRef.current) return
+    const next = titleDraft.trim()
+    if (!next || next === room.name) {
+      committingTitleRef.current = true
+      setTitleDraft(room.name)
+      setEditingTitle(false)
+      return
+    }
+    committingTitleRef.current = true
+    const updated = await renameRoom(next, setError)
+    if (updated) {
+      setEditingTitle(false)
+    } else {
+      committingTitleRef.current = false
+    }
   }
 
   function scroller() {
@@ -601,36 +674,43 @@ export function Chat({
     } else if (sticky.current) bottom()
   }, [messages, pending])
 
-  async function send(body: string, to: MentionTarget, draftImages: DraftImage[]) {
-    if (posting || (!body.trim() && draftImages.length === 0) || room.archived) return
+  async function send(
+    body: string,
+    to: MentionTarget,
+    draftImages: DraftImage[],
+    explicitSingle: Agent | null,
+  ) {
+    if (posting || (!body.trim() && draftImages.length === 0) || room.archived || !present.length)
+      return
     setError('')
     setPosting(true)
+    const effectiveTo: MentionTarget = to === 'all' && present.length === 1 ? present[0] : to
     const uploads: ImageUpload[] = draftImages.map((img) => ({ name: img.name, data: img.dataUrl }))
     const sameImages =
       request.current.images.length === uploads.length &&
       request.current.images.every((x, i) => x.data === uploads[i].data)
-    if (request.current.body !== body || request.current.to !== to || !sameImages) {
-      request.current = { to, body, key: nonce(), images: uploads }
+    if (request.current.body !== body || request.current.to !== effectiveTo || !sameImages) {
+      request.current = { to: effectiveTo, body, key: nonce(), images: uploads }
     }
     const req = {
-      to,
+      to: effectiveTo,
       body,
       key: request.current.key,
       ...(uploads.length ? { images: uploads } : {}),
     }
-    const targets: Agent[] = to === 'all' ? ['codex', 'antigravity'] : [to]
+    const targets: Agent[] = effectiveTo === 'all' ? present : [effectiveTo]
     const startedAt = Date.now()
     setPending({
       id: -startedAt,
       from: 'user',
-      to,
+      to: effectiveTo,
       body,
       images: draftImages.map((img) => ({ id: img.id, name: img.name, preview: img.dataUrl })),
       status: 'sending',
       deliveries: targets.map((t) => ({ to: t, status: 'sending' })),
       time: startedAt,
     })
-    composerRef.current?.clear()
+    composerRef.current?.clear(explicitSingle)
     try {
       const m = await api<Message>(backend, endpoint + '/messages', req)
       request.current = { key: '', body: '', to: '', images: [] }
@@ -642,7 +722,7 @@ export function Chat({
       refresh()
     } catch (e) {
       setPending(undefined)
-      composerRef.current?.restore(body, to, draftImages)
+      composerRef.current?.restore(body, effectiveTo, draftImages)
       setError((e as Error).message)
     } finally {
       setPosting(false)
@@ -680,9 +760,56 @@ export function Chat({
         <button aria-label="工作室菜单" className="icon mobile" onClick={openMenu}>
           <Menu />
         </button>
-        <h1>{room.name}</h1>
-        <span className="badge">{room.archived ? '已归档' : '双人工作室'}</span>
+        {editingTitle ? (
+          <input
+            ref={titleInputRef}
+            aria-label="编辑工作室名称"
+            className="titleEditInput"
+            value={titleDraft}
+            maxLength={100}
+            disabled={savingTitle}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void commitInlineTitle()
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                cancelEditTitle()
+              }
+            }}
+            onBlur={() => void commitInlineTitle()}
+          />
+        ) : (
+          <>
+            <h1
+              className="editableTitle"
+              title={mobile ? '点击修改工作室名称' : '双击修改工作室名称'}
+              onClick={mobile ? startEditTitle : undefined}
+              onDoubleClick={startEditTitle}
+            >
+              {room.name}
+            </h1>
+            <span className="memberCount" aria-label={`成员人数 ${1 + present.length}`}>
+              （{1 + present.length}）
+            </span>
+          </>
+        )}
+        {room.archived && <span className="badge">已归档</span>}
         <div className="titleTools">
+          {!room.archived && missingSide && (
+            <button
+              type="button"
+              className="bare addTopBtn"
+              aria-label={'添加 ' + label[missingSide]}
+              title={'添加 ' + label[missingSide]}
+              onClick={onAddMember}
+            >
+              <UserPlus size={16} />
+              <span className="addTopText">添加 {label[missingSide]}</span>
+            </button>
+          )}
           <div className="filterWrap" ref={filterRef}>
             <button
               type="button"
@@ -736,6 +863,8 @@ export function Chat({
           <button
             className="icon"
             onClick={() => {
+              setInfoName(room.name)
+              setInfoError('')
               setInfo(true)
               setConfirm(false)
             }}
@@ -746,38 +875,6 @@ export function Chat({
           </button>
         </div>
       </header>
-      <div className="duo">
-        {agents.map((a) => {
-          const s = room[a]
-          const targeted = targetHint === a
-          return (
-            <button
-              key={a}
-              className={'member ' + a + (targeted && !room.archived ? ' chosen' : '')}
-              disabled={room.archived}
-              onClick={() => mentionAgent(a)}
-              aria-label={'@ ' + label[a]}
-              title={s.path + '\n' + s.title + '\n' + s.id}
-            >
-              <Avatar who={a} />
-              <span className="meta">
-                <strong>
-                  {label[a]}
-                  <small>
-                    <Folder size={13} />
-                    {s.project}
-                  </small>
-                </strong>
-                <span>{s.title}</span>
-              </span>
-              <Send className="hoverSend" size={17} />
-            </button>
-          )
-        })}
-        <span className="link">
-          <ArrowLeftRight size={19} />
-        </span>
-      </div>
       <div className="timeline">
         <div className="feed" ref={feed}>
           <div className="stream">
@@ -790,16 +887,18 @@ export function Chat({
             {!visibleMessages.length && loaded && (
               <div className="silence">
                 <div className="doodle">
-                  <Avatar who="codex" />
-                  <ArrowLeftRight />
-                  <Avatar who="antigravity" />
+                  {present.includes('codex') && <Avatar who="codex" />}
+                  {present.length === 2 && <ArrowLeftRight />}
+                  {present.includes('antigravity') && <Avatar who="antigravity" />}
                 </div>
                 <h2>
                   {filter === 'mine'
                     ? '暂无我参与的消息'
                     : room.archived
                       ? '没有历史消息'
-                      : '会话已配对'}
+                      : present.length === 1
+                        ? '工作室已创建'
+                        : '会话已配对'}
                 </h2>
                 {filter === 'mine' ? (
                   <button className="bare" onClick={() => setFilter('all')}>
@@ -808,9 +907,9 @@ export function Chat({
                 ) : (
                   !room.archived && (
                     <p>
-                      {mobile
-                        ? '直接输入可同时发给两位，输入 @ 可指定成员。'
-                        : '直接发送会同时投递给两位，输入 @ 或点击上方头像可指定成员。'}
+                      {present.length === 1
+                        ? `直接发送即可投递给 ${label[present[0]]}，也可从右上角添加另一位成员。`
+                        : '直接发送会同时投递给两位，输入 @ 可指定单个成员。'}
                     </p>
                   )
                 )}
@@ -847,21 +946,23 @@ export function Chat({
           </div>
         )}
         {room.archived ? (
-          <div className="archived">已归档 · 两个会话均已释放</div>
+          <div className="archived">
+            {present.length === 1 ? '已归档 · 会话已释放' : '已归档 · 两个会话均已释放'}
+          </div>
         ) : (
           <div className="bottom">
             <Composer
               ref={composerRef}
+              backendId={backend.id}
               room={room}
               mobile={mobile}
               sidecar={sidecar}
               posting={posting}
               onError={setError}
-              onTargetChange={setTargetHint}
               onLayoutChange={() => {
                 if (sticky.current) bottom()
               }}
-              onSend={(body, to, imgs) => void send(body, to, imgs)}
+              onSend={(body, to, imgs, explicitSingle) => void send(body, to, imgs, explicitSingle)}
             />
           </div>
         )}
@@ -875,28 +976,85 @@ export function Chat({
       )}
       {info && (
         <Modal title="工作室详情" close={() => setInfo(false)}>
-          {agents.map((a) => (
-            <div className="memberInfo" key={a}>
-              <h3>
-                <Avatar who={a} />
-                {label[a]}
-              </h3>
-              <p>{room[a].title}</p>
-              <span>
-                {room[a].project} · {room[a].path}
-              </span>
-              <small>{a === 'codex' ? 'Session ID' : 'Conversation ID'}</small>
-              <div className="snippet">
-                <code>{room[a].id}</code>
-                <CopyText text={room[a].id} />
-              </div>
+          <form
+            className="renameSection"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              setInfoError('')
+              const updated = await renameRoom(infoName, setInfoError)
+              if (updated) setInfoName(updated.name)
+            }}
+          >
+            <label htmlFor="detail-room-name">工作室名称</label>
+            <div className="renameRow">
+              <input
+                id="detail-room-name"
+                value={infoName}
+                maxLength={100}
+                disabled={savingTitle}
+                placeholder="输入工作室名称"
+                onChange={(e) => setInfoName(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="primary"
+                disabled={savingTitle || !infoName.trim() || infoName.trim() === room.name}
+              >
+                保存名称
+              </button>
             </div>
-          ))}
+            {infoError && <p role="alert">{infoError}</p>}
+          </form>
+          {agents.map((a) =>
+            room[a]?.id ? (
+              <div className="memberInfo" key={a}>
+                <h3>
+                  <Avatar who={a} />
+                  {label[a]}
+                </h3>
+                <p>{room[a].title}</p>
+                <span>
+                  {room[a].project} · {room[a].path}
+                </span>
+                <small>{a === 'codex' ? 'Session ID' : 'Conversation ID'}</small>
+                <div className="snippet">
+                  <code>{room[a].id}</code>
+                  <CopyText text={room[a].id} />
+                </div>
+              </div>
+            ) : (
+              <div className="memberInfo" key={a}>
+                <h3>
+                  <Avatar who={a} />
+                  {label[a]}
+                </h3>
+                {!room.archived ? (
+                  <button
+                    type="button"
+                    className="bare addMemberBtn"
+                    onClick={() => {
+                      setInfo(false)
+                      onAddMember()
+                    }}
+                  >
+                    <Plus size={16} />
+                    添加 {label[a]} 会话
+                  </button>
+                ) : (
+                  <span>未添加会话</span>
+                )}
+              </div>
+            ),
+          )}
           {!room.archived && (
             <footer>
               {confirm ? (
                 <>
-                  <span>释放两个会话，保留工作室历史。</span>
+                  <span>
+                    {present.length === 1
+                      ? '释放当前会话，保留工作室历史。'
+                      : '释放两个会话，保留工作室历史。'}
+                  </span>
                   <button className="primary" onClick={archive}>
                     确认归档
                   </button>

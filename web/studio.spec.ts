@@ -29,11 +29,11 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     await expect(switcher).toContainText('Mac Studio')
     await expect(page.locator('.sidecarTag')).not.toHaveClass(/off/)
 
-    // Create a room on backend 1 (22308, both Codex & Antigravity online).
+    // Create a room on backend 1 (22308, both Codex & Antigravity online) via Project -> Session tree.
     await page.getByRole('button', { name: '创建工作室' }).click()
     await page.getByLabel('工作室名称').fill('Alpha 工作室')
-    await page.getByRole('button', { name: '会话 n1-c1 alpha n1-c1', exact: true }).click()
-    await page.getByRole('button', { name: '会话 n1-a1 alpha n1-a1', exact: true }).click()
+    await page.getByRole('button', { name: '会话 n1-c1 n1-c1', exact: true }).click()
+    await page.getByRole('button', { name: '会话 n1-a1 n1-a1', exact: true }).click()
     await page.getByRole('button', { name: '完成创建' }).click()
     await expect(page.getByRole('heading', { name: 'Alpha 工作室' })).toBeVisible()
 
@@ -65,8 +65,8 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
 
     await page.getByRole('button', { name: '创建工作室' }).click()
     await page.getByLabel('工作室名称').fill('Beta 工作室')
-    await page.getByRole('button', { name: '会话 n2-c1 beta n2-c1', exact: true }).click()
-    await page.getByRole('button', { name: '会话 n2-a1 beta n2-a1', exact: true }).click()
+    await page.getByRole('button', { name: '会话 n2-c1 n2-c1', exact: true }).click()
+    await page.getByRole('button', { name: '会话 n2-a1 n2-a1', exact: true }).click()
     await page.getByRole('button', { name: '完成创建' }).click()
 
     // 2) Broadcast on 22309: Codex delivered (1), Antigravity failed (1) -> green 1/2 sector pie!
@@ -82,7 +82,7 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     await expect(card2).toContainText('1未发送')
     await expect(card2).toContainText('Sidecar 离线')
 
-    // 3) Rich-text @mention popup + image upload: type '@' -> select Codex -> attach image -> 1/1 green checkmark!
+    // 3) Rich-text @mention popup + image upload + sticky @mention after send!
     const png1x1 = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
       'base64',
@@ -106,6 +106,10 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     await expect(singleCheck).toBeVisible()
     await expect(singleCheck).toHaveAttribute('data-state', 'done')
     await expect(page.locator('.markdown .mentionText').last()).toHaveText('@Codex')
+    // Sticky @Codex remains in input box after send!
+    await expect(betaInput.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+    await expect(page.getByRole('button', { name: '发送消息' })).toBeDisabled()
+
     const msgImg = page.locator('.msgThumb img')
     await expect(msgImg).toBeVisible()
     await expect.poll(() => msgImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1)
@@ -113,7 +117,7 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     await expect(page.locator('.lightbox img')).toBeVisible()
     await page.locator('dialog[open]').getByRole('button', { name: '关闭' }).click()
 
-    // Persist across browser restart, edit and delete nodes.
+    // Persist sticky @Codex and nodes across browser restart, then manually clear sticky @Codex and verify reload stays empty!
     await context.close()
     context = await launch()
     const reopened = context.pages()[0]
@@ -121,6 +125,17 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     const reopenedSwitcher = reopened.getByRole('button', { name: '切换后端节点' })
     await expect(reopenedSwitcher).toContainText('MacBook')
     await expect(reopened.getByRole('heading', { name: 'Beta 工作室' })).toBeVisible()
+    const reopenedInput = reopened.getByLabel('消息正文')
+    await expect(reopenedInput.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+
+    // Clear sticky @Codex manually with Backspace -> reload -> verify input stays empty without @Codex!
+    await reopenedInput.click()
+    await reopenedInput.press('End')
+    await reopenedInput.press('Backspace')
+    await reopenedInput.press('Backspace')
+    await expect(reopenedInput.locator('.mentionToken')).toHaveCount(0)
+    await reopened.reload()
+    await expect(reopened.getByLabel('消息正文').locator('.mentionToken')).toHaveCount(0)
 
     await reopenedSwitcher.click()
     await reopened.getByRole('menuitemradio', { name: /Mac Studio/ }).click()
@@ -138,8 +153,11 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
   }
 })
 
-test('配对、@ 富文本、翻页、回看、新消息、归档与移动端兼容', async ({ page, request }) => {
+test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与移动端兼容', async ({ page, request }) => {
   const errors: string[] = []
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto('/')
   await page.getByRole('button', { name: '添加并连接' }).click()
@@ -150,77 +168,121 @@ test('配对、@ 富文本、翻页、回看、新消息、归档与移动端兼
   expect(await mark.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', './assets/studiowire.svg')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
+
+  // 1) Create a single-sided Codex room first!
   await button('创建工作室').click()
-  await page.getByLabel('工作室名称').fill('双端联调')
-  await button('会话 c1 same c1').click()
   await expect(button('完成创建')).toBeDisabled()
-  await button('会话 c2 same c2').click()
-  await button('会话 a1 same a1').click()
+  await page.getByLabel('工作室名称').fill('双端联调')
+  await button('会话 c2 c2').click()
+  await expect(button('完成创建')).toBeEnabled()
   await button('完成创建').click()
   await expect(page.getByRole('heading', { name: '双端联调' })).toBeVisible()
+  await expect(page.locator('.title .memberCount')).toHaveText('（2）')
+  await expect(page.locator('.duo')).toHaveCount(0)
+
+  // In single-person studio, sending without @ delivers only to Codex (1/1), and @ menu only has Codex.
+  const input = page.getByLabel('消息正文')
+  await input.click()
+  await input.pressSequentially('@')
+  const soloMenu = page.getByRole('listbox', { name: '选择提及对象' })
+  await expect(soloMenu).toBeVisible()
+  await expect(soloMenu.getByRole('option')).toHaveCount(1)
+  await input.press('Escape')
+  await input.press('Backspace')
+  await input.fill('单边首条消息')
+  await input.press('Enter')
+  await expect(page.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
+
+  // 2) Click "+ 添加 Antigravity" -> Codex is locked, pick "+ 在此项目新建对话" in emptyproj with initial prompt!
+  await button('添加 Antigravity').click()
+  const addDialog = page.locator('dialog[open]')
+  await expect(addDialog).toContainText('已绑定 · 不可修改')
+  await expect(addDialog).toContainText('会话 c2')
+  // Pick "+ 在此项目新建对话" under emptyproj (which has 0 existing sessions!)
+  await addDialog
+    .locator('.picker.antigravity .projectNode', { hasText: 'emptyproj' })
+    .getByRole('button', { name: /在此项目新建对话/ })
+    .click()
+  await expect(addDialog.getByLabel('初始 Prompt')).toBeVisible()
+  await addDialog.getByLabel('初始 Prompt').fill('请先阅读架构说明')
+  await addDialog.getByRole('button', { name: '确认添加' }).click()
+
+  // Room now has 3 participants (1 user + 2 agents), and the initial prompt appears in timeline delivered to Antigravity!
+  await expect(page.locator('.title .memberCount')).toHaveText('（3）')
+  await expect(page.getByText('请先阅读架构说明')).toBeVisible()
+
+  // Test double-click inline studio title rename AND modal rename in "工作室详情"!
+  await page.getByRole('heading', { name: '双端联调' }).dblclick()
+  const inlineTitle = page.getByLabel('编辑工作室名称')
+  await expect(inlineTitle).toHaveValue('双端联调')
+  await inlineTitle.fill('双端联调 Pro')
+  await inlineTitle.press('Enter')
+  await expect(page.getByRole('heading', { name: '双端联调 Pro' })).toBeVisible()
+  await expect(page.locator('nav .room b').first()).toHaveText('双端联调 Pro')
+
+  await button('工作室详情').click()
+  const detailDialog = page.locator('dialog[open]')
+  await detailDialog.getByLabel('工作室名称').fill('双端联调')
+  await detailDialog.getByRole('button', { name: '保存名称' }).click()
+  await detailDialog.getByRole('button', { name: '关闭' }).click()
+  await expect(page.getByRole('heading', { name: '双端联调' })).toBeVisible()
+  await expect(page.locator('nav .room b').first()).toHaveText('双端联调')
+
   await button('创建工作室').click()
-  await expect(page.getByRole('button', { name: /会话 c2 same · 已加入/ })).toBeDisabled()
-  await expect(page.getByRole('button', { name: /会话 a1 same · 已加入/ })).toBeDisabled()
-  await expect(button('会话 c1 same c1')).toBeEnabled()
+  await expect(page.getByRole('button', { name: /会话 c2 已加入/ })).toBeDisabled()
+  await expect(button('会话 c1 c1')).toBeEnabled()
   await button('关闭').click()
 
-  // Verify old recipient dropdown is gone; test avatar click @mention & atomic Backspace deletion.
-  await expect(page.getByLabel('收件人')).toHaveCount(0)
-  const input = page.getByLabel('消息正文')
-  await button('@ Antigravity').click()
+  // 3) Test @mention & sticky @Antigravity retention, then clear sticky & broadcast!
+  await input.click()
+  await input.pressSequentially('@')
+  await page
+    .getByRole('listbox', { name: '选择提及对象' })
+    .getByRole('option', { name: /Antigravity/ })
+    .click()
   await expect(input.locator('.mentionToken[data-mention="antigravity"]')).toHaveText(
     '@Antigravity',
   )
   await input.pressSequentially('hello agy')
   await button('发送消息').click()
-  await expect(page.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
-
-  // Keyboard navigation in @ popup: '@c' + Enter picks @Codex, Backspace twice deletes space + atomic token.
-  await input.click()
-  await input.pressSequentially('@c')
-  await expect(page.getByRole('listbox', { name: '选择提及对象' })).toBeVisible()
-  await input.press('Enter')
-  await expect(input.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+  await expect(input.locator('.mentionToken[data-mention="antigravity"]')).toHaveText(
+    '@Antigravity',
+  )
+  // Clear sticky @Antigravity via Backspace twice, then broadcast to both (2/2)!
   await input.press('Backspace')
   await input.press('Backspace')
   await expect(input.locator('.mentionToken')).toHaveCount(0)
-
-  // Default broadcast via Enter.
   await input.pressSequentially('双端同收消息')
+  await expect(button('发送消息')).toBeEnabled()
   await input.press('Enter')
   await expect(page.getByRole('button', { name: '全部已发送（2/2）' })).toBeVisible()
 
-  // Create a second room to verify recency reordering, unread green dot, and top-toolbar "我参与 / 全部" filter.
+  // 4) Create a second room to verify recency reordering, unread green dot, and top-toolbar "我参与 / 全部" filter.
   const headers = { 'X-StudioWire': '1' }
   const firstRooms = await (await request.get('/api/rooms', { headers })).json()
   const firstId = firstRooms.rooms[0].id
 
   await button('创建工作室').click()
   await page.getByLabel('工作室名称').fill('临时二号组')
-  await button('会话 c1 same c1').click()
-  await button('会话 a2 same a2').click()
+  await button('会话 c1 c1').click()
+  await button('会话 a2 a2').click()
   await button('完成创建').click()
   await expect(page.getByRole('heading', { name: '临时二号组' })).toBeVisible()
-  // Right now '临时二号组' is newer and sits first in sidebar.
   await expect(page.locator('nav .room b').first()).toHaveText('临时二号组')
 
-  // Trigger simulated agent-to-agent + agent-to-user activity in '双端联调' while viewing '临时二号组'.
   await request.post('/api/rooms/' + firstId + '/messages', {
     headers,
     data: { to: 'codex', key: 'trigger-sim', body: '[sim-reply] 触发后台回复' },
   })
-  // '双端联调' jumps to #1 in sidebar and lights up the green unread dot!
   await expect(page.locator('nav .room b').first()).toHaveText('双端联调')
   await expect(page.locator('nav .room').first().locator('.unreadDot')).toBeVisible()
 
-  // Archive '临时二号组' to release c1 & a2 for subsequent tests, then open '双端联调' and verify unread dot clears.
   await button('工作室详情').click()
   await button('归档工作室').click()
   await button('确认归档').click()
   await page.locator('nav .room', { hasText: '双端联调' }).click()
   await expect(page.locator('nav .room .unreadDot')).toHaveCount(0)
 
-  // Verify top-toolbar filter: "全部" shows both agent-to-agent and agent-to-user, "我参与" hides agent-to-agent.
   await expect(page.getByText('Agent 内部讨论消息')).toBeVisible()
   await expect(page.getByText('Agent 回复给我的消息')).toBeVisible()
   await button('筛选消息').click()
@@ -255,11 +317,11 @@ test('配对、@ 富文本、翻页、回看、新消息、归档与移动端兼
   await send(63)
   await expect(page.getByText('历史消息 63')).toBeInViewport()
 
-  // Mobile viewport: test @ popup touch/click selection, delivery popover fit, and sticky layout.
+  // Mobile viewport: test @ popup touch/click selection, upward-flipped delivery popover fit, and sticky layout.
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByText('历史消息 63')).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
-  await expect(page.locator('.duo')).toBeHidden()
+  await expect(page.locator('.title .memberCount')).toHaveText('（3）')
   await expect(page.locator('.title')).toHaveCSS('position', 'sticky')
   expect((await page.locator('.title').boundingBox())!.height).toBeLessThanOrEqual(50)
   expect((await page.locator('.dock').boundingBox())!.height).toBeLessThan(80)
@@ -279,7 +341,6 @@ test('配对、@ 富文本、翻页、回看、新消息、归档与移动端兼
   await button('回到最新').click()
   await expect(page.getByText('历史消息 64')).toBeInViewport()
 
-  // Test mobile @ mention popup & send without horizontal overflow.
   await input.click()
   await input.pressSequentially('@')
   const mobileList = page.getByRole('listbox', { name: '选择提及对象' })
@@ -317,7 +378,7 @@ test('配对、@ 富文本、翻页、回看、新消息、归档与移动端兼
   await button('工作室菜单').click()
   await expect(page.getByRole('button', { name: '切换后端节点' })).toBeVisible()
   await button('创建工作室').click()
-  await expect(page.getByRole('heading', { name: /Antigravity 选择一个会话/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Antigravity/ })).toBeVisible()
   await button('关闭').click()
   await button('工作室详情').click()
   await button('归档工作室').click()
@@ -326,8 +387,7 @@ test('配对、@ 富文本、翻页、回看、新消息、归档与移动端兼
   await expect(page.getByText('历史消息 63')).toBeVisible()
   await button('工作室菜单').click()
   await button('创建工作室').click()
-  await expect(button('会话 c2 same c2')).toBeEnabled()
-  await expect(button('会话 a1 same a1')).toBeEnabled()
+  await expect(button('会话 c2 c2')).toBeEnabled()
   expect(errors).toEqual([])
 })
 
@@ -408,7 +468,8 @@ test('消息中的长标题、行内和块级公式、金额与代码在手机�
   ).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
   await page.setViewportSize({ width: 1280, height: 800 })
-  await expect(page.locator('.duo')).toBeVisible()
+  await expect(page.locator('aside')).toBeVisible()
+  await expect(page.locator('.title .memberCount')).toHaveText('（3）')
   await expect(md.locator('.katex-display')).toHaveCount(5)
   expect(errors).toEqual([])
 })

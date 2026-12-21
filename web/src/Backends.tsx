@@ -6,6 +6,7 @@ import {
   nonce,
   parseBackendURL,
   probeBackend,
+  type Agent,
   type Backend,
   type State,
 } from './shared'
@@ -14,6 +15,7 @@ const BACKENDS_KEY = 'studiowire.backends'
 const ACTIVE_KEY = 'studiowire.activeBackend'
 const ROOMS_KEY = 'studiowire.rooms'
 const SEEN_KEY = 'studiowire.seen'
+const STICKY_KEY = 'studiowire.stickyMentions'
 
 export type SeenMap = Record<string, Record<string, number>>
 
@@ -28,6 +30,39 @@ export function loadSeenMap(): SeenMap {
 
 export function saveSeenMap(map: SeenMap) {
   localStorage.setItem(SEEN_KEY, JSON.stringify(map))
+}
+
+export function getStickyMention(backendId: string, roomId: string): Agent | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STICKY_KEY) || '{}')
+    const v = raw?.[`${backendId}:${roomId}`]
+    return v === 'codex' || v === 'antigravity' ? v : null
+  } catch {
+    return null
+  }
+}
+
+export function setStickyMention(backendId: string, roomId: string, who: Agent | null) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STICKY_KEY) || '{}')
+    const map = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+    const k = `${backendId}:${roomId}`
+    if (who) map[k] = who
+    else delete map[k]
+    localStorage.setItem(STICKY_KEY, JSON.stringify(map))
+  } catch {}
+}
+
+export function clearBackendStickyMentions(backendId: string) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STICKY_KEY) || '{}')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    const prefix = backendId + ':'
+    for (const k of Object.keys(raw)) {
+      if (k.startsWith(prefix)) delete raw[k]
+    }
+    localStorage.setItem(STICKY_KEY, JSON.stringify(raw))
+  } catch {}
 }
 
 export function loadBackends(): Backend[] {

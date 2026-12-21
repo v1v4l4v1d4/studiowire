@@ -19,23 +19,43 @@ import (
 )
 
 const (
-	Codex = "codex"
-	Agy   = "antigravity"
-	User  = "user"
-	All   = "all"
+	Codex    = "codex"
+	Agy      = "antigravity"
+	User     = "user"
+	All      = "all"
+	initHint = "请用 studiowire 工具通信。"
 )
 
 type Session struct {
-	ID      string `json:"id"`
-	Project string `json:"project"`
-	Path    string `json:"path"`
-	Title   string `json:"title"`
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id,omitempty"`
+	Project   string `json:"project"`
+	Path      string `json:"path"`
+	Title     string `json:"title"`
+}
+
+type Project struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Path     string    `json:"path"`
+	Sessions []Session `json:"sessions"`
 }
 
 type Catalog struct {
-	Codex  []Session         `json:"codex"`
-	Agy    []Session         `json:"antigravity"`
-	Errors map[string]string `json:"errors"`
+	Codex         []Session         `json:"codex"`
+	Agy           []Session         `json:"antigravity"`
+	CodexProjects []Project         `json:"codex_projects"`
+	AgyProjects   []Project         `json:"antigravity_projects"`
+	Errors        map[string]string `json:"errors"`
+}
+
+type MemberSpec struct {
+	SessionID string `json:"session_id,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+}
+
+func (m MemberSpec) Empty() bool {
+	return strings.TrimSpace(m.SessionID) == "" && strings.TrimSpace(m.ProjectID) == ""
 }
 
 type Room struct {
@@ -81,6 +101,7 @@ type Message struct {
 type Receipt struct{ Status, Detail string }
 type Desktop interface {
 	Sessions() Catalog
+	CreateSession(provider, projectID, path string) (Session, error)
 	Deliver(to, id, from, body string) Receipt
 	Ready() bool
 }
@@ -92,7 +113,7 @@ type Service struct {
 }
 
 var (
-	ErrConflict = errors.New("会话已被占用，或工作室仍有消息正在发送")
+	ErrConflict = errors.New("会话已被占用，或工作室成员不可变更")
 	ErrMissing  = errors.New("当前会话未加入活动工作室")
 	ErrBody     = errors.New("请提供 1 至 12000 字的消息（或图片）和有效的请求 ID")
 	ErrReuse    = errors.New("同一个请求 ID 已用于其他消息")
@@ -116,8 +137,10 @@ func Open(path string, d Desktop) (*Service, error) {
    snapshots TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
    created INTEGER NOT NULL DEFAULT 0
  );
- CREATE UNIQUE INDEX IF NOT EXISTS active_codex ON rooms(c) WHERE archived=0;
- CREATE UNIQUE INDEX IF NOT EXISTS active_agy ON rooms(a) WHERE archived=0;
+ DROP INDEX IF EXISTS active_codex;
+ DROP INDEX IF EXISTS active_agy;
+ CREATE UNIQUE INDEX IF NOT EXISTS active_codex ON rooms(c) WHERE archived=0 AND c<>'';
+ CREATE UNIQUE INDEX IF NOT EXISTS active_agy ON rooms(a) WHERE archived=0 AND a<>'';
  CREATE TABLE IF NOT EXISTS messages (
    id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), sender TEXT NOT NULL,
    recipient TEXT NOT NULL, request_key TEXT NOT NULL, body TEXT NOT NULL,
@@ -151,7 +174,6 @@ func Open(path string, d Desktop) (*Service, error) {
 		db.Close()
 		return nil, err
 	}
-	// Upgrade older databases that predate rooms.created and messages.images.
 	_, _ = db.Exec("ALTER TABLE rooms ADD COLUMN created INTEGER NOT NULL DEFAULT 0")
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]'")
 	absBase, err := filepath.Abs(filepath.Dir(path))
@@ -163,49 +185,252 @@ func Open(path string, d Desktop) (*Service, error) {
 
 func (s *Service) Close() error { return s.db.Close() }
 
-func lookup(sessions []Session, id string) (Session, error) {
+func lookupSession(sessions []Session, projects []Project, id string) (Session, error) {
+	if id == "" {
+		return Session{}, errors.New("请选择列表中的有效会话")
+	}
 	for _, sess := range sessions {
-		if sess.ID == id && id != "" {
+		if sess.ID == id {
 			return sess, nil
+		}
+	}
+	for _, p := range projects {
+		for _, sess := range p.Sessions {
+			if sess.ID == id {
+				return sess, nil
+			}
 		}
 	}
 	return Session{}, errors.New("请选择列表中的有效会话")
 }
 
+func lookupProject(projects []Project, id string) (Project, error) {
+	if id == "" {
+		return Project{}, errors.New("请选择有效的项目")
+	}
+	for _, p := range projects {
+		if p.ID == id && p.Path != "" {
+			return p, nil
+		}
+	}
+	return Project{}, errors.New("请选择列表中带有效目录的项目")
+}
+
+func (s *Service) isSessionTaken(side, sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	col := "c"
+	if side == Agy {
+		col = "a"
+	}
+	var one int
+	return s.db.QueryRow("SELECT 1 FROM rooms WHERE archived=0 AND "+col+"=?", sessionID).Scan(&one) == nil
+}
+
+func (s *Service) resolveSpec(side string, spec MemberSpec, catalog Catalog) (Session, bool, error) {
+	spec.SessionID = strings.TrimSpace(spec.SessionID)
+	spec.ProjectID = strings.TrimSpace(spec.ProjectID)
+	if spec.SessionID != "" && spec.ProjectID != "" {
+		return Session{}, false, errors.New("同一侧不能同时选择已有会话和新建会话")
+	}
+	if spec.Empty() {
+		return Session{}, false, nil
+	}
+	if errMsg := catalog.Errors[side]; errMsg != "" {
+		return Session{}, false, errors.New(errMsg)
+	}
+	sessions, projects := catalog.Codex, catalog.CodexProjects
+	if side == Agy {
+		sessions, projects = catalog.Agy, catalog.AgyProjects
+	}
+	if spec.SessionID != "" {
+		sess, err := lookupSession(sessions, projects, spec.SessionID)
+		if err != nil {
+			return Session{}, false, err
+		}
+		if s.isSessionTaken(side, sess.ID) {
+			return Session{}, false, ErrConflict
+		}
+		return sess, false, nil
+	}
+	proj, err := lookupProject(projects, spec.ProjectID)
+	if err != nil {
+		return Session{}, false, err
+	}
+	created, err := s.Desktop.CreateSession(side, proj.ID, proj.Path)
+	if err != nil {
+		return Session{}, false, err
+	}
+	if strings.TrimSpace(created.ID) == "" {
+		return Session{}, false, errors.New("未能获取新建会话 ID")
+	}
+	created.ProjectID = proj.ID
+	if created.Project == "" {
+		created.Project = proj.Name
+	}
+	if created.Path == "" {
+		created.Path = proj.Path
+	}
+	if strings.TrimSpace(created.Title) == "" {
+		created.Title = "未命名对话"
+	}
+	return created, true, nil
+}
+
 func (s *Service) Create(name, c, a string) (Room, error) {
+	return s.CreateRoom(name, MemberSpec{SessionID: c}, MemberSpec{SessionID: a}, "")
+}
+
+func (s *Service) CreateRoom(name string, cSpec, aSpec MemberSpec, initialPrompt string) (Room, error) {
+	if cSpec.Empty() && aSpec.Empty() {
+		return Room{}, errors.New("请至少选择或新建一个会话")
+	}
+	if utf8.RuneCountInString(initialPrompt) > 12000 || strings.ContainsRune(initialPrompt, 0) {
+		return Room{}, errors.New("初始 Prompt 最长 12000 字")
+	}
 	catalog := s.Desktop.Sessions()
-	if len(catalog.Errors) > 0 {
-		return Room{}, errors.New("会话索引读取失败，请刷新")
+	// Pre-validate existing session conflicts before spawning a new session on the other side.
+	if id := strings.TrimSpace(cSpec.SessionID); id != "" {
+		if msg := catalog.Errors[Codex]; msg != "" {
+			return Room{}, errors.New(msg)
+		}
+		if _, err := lookupSession(catalog.Codex, catalog.CodexProjects, id); err != nil {
+			return Room{}, err
+		}
+		if s.isSessionTaken(Codex, id) {
+			return Room{}, ErrConflict
+		}
 	}
-	cs, err := lookup(catalog.Codex, c)
+	if id := strings.TrimSpace(aSpec.SessionID); id != "" {
+		if msg := catalog.Errors[Agy]; msg != "" {
+			return Room{}, errors.New(msg)
+		}
+		if _, err := lookupSession(catalog.Agy, catalog.AgyProjects, id); err != nil {
+			return Room{}, err
+		}
+		if s.isSessionTaken(Agy, id) {
+			return Room{}, ErrConflict
+		}
+	}
+
+	cs, newC, err := s.resolveSpec(Codex, cSpec, catalog)
 	if err != nil {
 		return Room{}, err
 	}
-	as, err := lookup(catalog.Agy, a)
+	as, newA, err := s.resolveSpec(Agy, aSpec, catalog)
 	if err != nil {
 		return Room{}, err
 	}
+
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = cs.Project
-		if cs.Project != as.Project {
-			name += " × " + as.Project
+		switch {
+		case cs.ID != "" && as.ID != "":
+			name = cs.Project
+			if cs.Project != as.Project {
+				name += " × " + as.Project
+			}
+		case cs.ID != "":
+			name = cs.Project
+		default:
+			name = as.Project
 		}
 	}
 	if utf8.RuneCountInString(name) > 100 {
 		return Room{}, errors.New("工作室名称最长 100 字")
 	}
+
 	now := time.Now().UnixMilli()
 	room := Room{ID: uuid.NewString(), Name: name, Codex: cs, Agy: as, LastTime: now}
 	raw, _ := json.Marshal([2]Session{cs, as})
-	res, err := s.db.Exec("INSERT INTO rooms(id,name,c,a,snapshots,created) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING", room.ID, name, c, a, string(raw), now)
+	res, err := s.db.Exec(
+		"INSERT INTO rooms(id,name,c,a,snapshots,created) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+		room.ID, name, cs.ID, as.ID, string(raw), now,
+	)
 	if err != nil {
 		return Room{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Room{}, ErrConflict
 	}
+
+	if newC || newA {
+		initTo := All
+		if newC && !newA {
+			initTo = Codex
+		} else if newA && !newC {
+			initTo = Agy
+		}
+		_ = s.dispatchOnboarding(room, initTo, initialPrompt)
+		if updated, err := readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", room.ID)); err == nil {
+			room = updated
+		}
+	}
 	return room, nil
+}
+
+func (s *Service) AddMember(roomID, side string, spec MemberSpec, initialPrompt string) (Room, error) {
+	side = strings.ToLower(strings.TrimSpace(side))
+	if side != Codex && side != Agy {
+		return Room{}, errors.New("无效的成员类型")
+	}
+	if spec.Empty() {
+		return Room{}, errors.New("请选择或新建一个会话")
+	}
+	if utf8.RuneCountInString(initialPrompt) > 12000 || strings.ContainsRune(initialPrompt, 0) {
+		return Room{}, errors.New("初始 Prompt 最长 12000 字")
+	}
+	room, err := readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
+	if err != nil {
+		return Room{}, err
+	}
+	if (side == Codex && room.Codex.ID != "") || (side == Agy && room.Agy.ID != "") {
+		return Room{}, ErrConflict
+	}
+
+	catalog := s.Desktop.Sessions()
+	sess, isNew, err := s.resolveSpec(side, spec, catalog)
+	if err != nil {
+		return Room{}, err
+	}
+
+	pair := [2]Session{room.Codex, room.Agy}
+	col := "c"
+	if side == Codex {
+		pair[0] = sess
+	} else {
+		pair[1] = sess
+		col = "a"
+	}
+	raw, _ := json.Marshal(pair)
+	res, err := s.db.Exec(
+		"UPDATE rooms SET "+col+"=?, snapshots=?, revision=revision+1 WHERE id=? AND archived=0 AND "+col+"=''",
+		sess.ID, string(raw), room.ID,
+	)
+	if err != nil {
+		return Room{}, ErrConflict
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Room{}, ErrConflict
+	}
+	room.Codex, room.Agy = pair[0], pair[1]
+	if isNew {
+		_ = s.dispatchOnboarding(room, side, initialPrompt)
+	}
+	return readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", room.ID))
+}
+
+func (s *Service) dispatchOnboarding(room Room, to, initialPrompt string) error {
+	clean := strings.TrimSpace(initialPrompt)
+	displayBody := initHint
+	wirePrefix := ""
+	if clean != "" {
+		displayBody = clean
+		wirePrefix = initHint + "\n\n"
+	}
+	_, err := s.sendWithPrefix(room, User, to, "init-"+uuid.NewString(), displayBody, wirePrefix, nil)
+	return err
 }
 
 const roomSQL = `SELECT r.id,r.name,r.snapshots,r.archived,r.revision,
@@ -232,21 +457,92 @@ func readRoom(r scanner) (Room, error) {
 	return room, nil
 }
 
+func freshTitle(current, latest string) (string, bool) {
+	latest = strings.TrimSpace(latest)
+	if latest == "" || latest == current {
+		return current, false
+	}
+	if latest == "未命名对话" && current != "" {
+		return current, false
+	}
+	return latest, true
+}
+
 func (s *Service) Rooms() ([]Room, error) {
 	rows, err := s.db.Query(roomSQL + " ORDER BY r.archived ASC, last_time DESC, r.rowid DESC")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	rooms := []Room{}
+	hasActive := false
 	for rows.Next() {
 		r, err := readRoom(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
+		}
+		if !r.Archived {
+			hasActive = true
 		}
 		rooms = append(rooms, r)
 	}
-	return rooms, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if hasActive && s.Desktop != nil {
+		catalog := s.Desktop.Sessions()
+		cTitles := make(map[string]string, len(catalog.Codex))
+		for _, sess := range catalog.Codex {
+			cTitles[sess.ID] = sess.Title
+		}
+		aTitles := make(map[string]string, len(catalog.Agy))
+		for _, sess := range catalog.Agy {
+			aTitles[sess.ID] = sess.Title
+		}
+		for i := range rooms {
+			if rooms[i].Archived {
+				continue
+			}
+			dirty := false
+			if id := rooms[i].Codex.ID; id != "" {
+				if next, ok := freshTitle(rooms[i].Codex.Title, cTitles[id]); ok {
+					rooms[i].Codex.Title = next
+					dirty = true
+				}
+			}
+			if id := rooms[i].Agy.ID; id != "" {
+				if next, ok := freshTitle(rooms[i].Agy.Title, aTitles[id]); ok {
+					rooms[i].Agy.Title = next
+					dirty = true
+				}
+			}
+			if dirty {
+				raw, _ := json.Marshal([2]Session{rooms[i].Codex, rooms[i].Agy})
+				_, _ = s.db.Exec("UPDATE rooms SET snapshots=? WHERE id=?", string(raw), rooms[i].ID)
+			}
+		}
+	}
+	return rooms, nil
+}
+
+func (s *Service) Rename(id, name string) (Room, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Room{}, errors.New("工作室名称不能为空")
+	}
+	if utf8.RuneCountInString(name) > 100 || strings.ContainsRune(name, 0) {
+		return Room{}, errors.New("工作室名称最长 100 字")
+	}
+	res, err := s.db.Exec("UPDATE rooms SET name=? WHERE id=?", name, id)
+	if err != nil {
+		return Room{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Room{}, ErrMissing
+	}
+	return readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", id))
 }
 
 func (s *Service) Archive(id string) error {
@@ -487,13 +783,18 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 		return Message{}, err
 	}
 	peer := Codex
+	peerID := room.Codex.ID
 	if provider == Codex {
 		peer = Agy
+		peerID = room.Agy.ID
 	}
 	switch strings.ToLower(strings.TrimSpace(to)) {
 	case User:
 		to = User
 	case "", "peer", peer:
+		if peerID == "" {
+			return Message{}, errors.New("当前工作室尚未添加搭档会话，仅支持向 user 发信")
+		}
 		to = peer
 	default:
 		return Message{}, errors.New("收件人只能是 user 或当前工作室的搭档")
@@ -508,10 +809,25 @@ func (s *Service) FromUser(roomID, to, key, body string, uploads ...ImageUpload)
 	}
 	switch strings.ToLower(strings.TrimSpace(to)) {
 	case "", All:
-		to = All
+		switch {
+		case room.Codex.ID != "" && room.Agy.ID != "":
+			to = All
+		case room.Codex.ID != "":
+			to = Codex
+		case room.Agy.ID != "":
+			to = Agy
+		default:
+			return Message{}, errors.New("工作室暂无可用成员")
+		}
 	case Codex:
+		if room.Codex.ID == "" {
+			return Message{}, errors.New("工作室尚未添加 Codex 会话")
+		}
 		to = Codex
 	case Agy:
+		if room.Agy.ID == "" {
+			return Message{}, errors.New("工作室尚未添加 Antigravity 会话")
+		}
 		to = Agy
 	default:
 		return Message{}, errors.New("请选择收件人")
@@ -537,6 +853,10 @@ func summarizeReceipts(rs []Receipt) (string, string) {
 }
 
 func (s *Service) send(room Room, from, to, key, body string, uploads []ImageUpload) (Message, error) {
+	return s.sendWithPrefix(room, from, to, key, body, "", uploads)
+}
+
+func (s *Service) sendWithPrefix(room Room, from, to, key, body, wirePrefix string, uploads []ImageUpload) (Message, error) {
 	if !keyPattern.MatchString(key) || (strings.TrimSpace(body) == "" && len(uploads) == 0) || utf8.RuneCountInString(body) > 12000 || strings.ContainsRune(body, 0) {
 		return Message{}, ErrBody
 	}
@@ -551,12 +871,16 @@ func (s *Service) send(room Room, from, to, key, body string, uploads []ImageUpl
 	case User:
 		status = "posted"
 	case All:
-		targets = []string{Codex, Agy}
+		if room.Codex.ID != "" {
+			targets = append(targets, Codex)
+		}
+		if room.Agy.ID != "" {
+			targets = append(targets, Agy)
+		}
 	default:
 		targets = []string{to}
 	}
 
-	// Check existing key before writing image files on retries.
 	if existing, err := s.loadMessageWhere("WHERE room=? AND sender=? AND request_key=?", room.ID, from, key); err == nil {
 		if existing.To != to || existing.Body != body || len(existing.Images) != len(decoded) {
 			return Message{}, ErrReuse
@@ -622,7 +946,7 @@ func (s *Service) send(room Room, from, to, key, body string, uploads []ImageUpl
 		return s.loadMessageWhere("WHERE id=?", msgID)
 	}
 
-	deliveredText := formatDeliveryBody(body, savedImages)
+	deliveredText := formatDeliveryBody(wirePrefix+body, savedImages)
 	receipts := make([]Receipt, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {

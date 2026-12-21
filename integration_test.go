@@ -26,6 +26,9 @@ type delivery struct{ to, id, from, body string }
 type fake struct {
 	mu         sync.Mutex
 	sent       []delivery
+	createdSeq int
+	extraCodex []studio.Session
+	extraAgy   []studio.Session
 	project    string
 	prefix     string
 	sidecarOff bool
@@ -33,23 +36,76 @@ type fake struct {
 }
 
 func (d *fake) Ready() bool { return !d.sidecarOff }
+func (d *fake) CreateSession(provider, projectID, path string) (studio.Session, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if provider == studio.Agy && d.sidecarOff {
+		return studio.Session{}, fmt.Errorf("请打开 Antigravity 并启用 StudioWire Sidecar")
+	}
+	d.createdSeq++
+	id := fmt.Sprintf("%snew-%s-%d", d.prefix, provider, d.createdSeq)
+	proj := d.project
+	if proj == "" {
+		proj = "same"
+	}
+	if strings.HasSuffix(projectID, "-empty") {
+		proj = "emptyproj"
+	}
+	s := studio.Session{ID: id, ProjectID: projectID, Project: proj, Path: path, Title: "新建会话 " + id}
+	if provider == studio.Codex {
+		d.extraCodex = append(d.extraCodex, s)
+	} else {
+		d.extraAgy = append(d.extraAgy, s)
+	}
+	return s, nil
+}
 func (d *fake) Sessions() studio.Catalog {
+	d.mu.Lock()
+	extraC := append([]studio.Session(nil), d.extraCodex...)
+	extraA := append([]studio.Session(nil), d.extraAgy...)
+	d.mu.Unlock()
 	proj := d.project
 	if proj == "" {
 		proj = "same"
 	}
 	p := d.prefix
-	session := func(id string) studio.Session {
-		return studio.Session{ID: id, Project: proj, Path: "/work/" + proj, Title: "会话 " + id}
+	cpID, apID := p+"proj-c", p+"proj-a"
+	session := func(id, pid string) studio.Session {
+		return studio.Session{ID: id, ProjectID: pid, Project: proj, Path: "/work/" + proj, Title: "会话 " + id}
 	}
+	var cList, aList []studio.Session
 	if p != "" {
-		return studio.Catalog{
-			Codex:  []studio.Session{session(p + "c1"), session(p + "c2")},
-			Agy:    []studio.Session{session(p + "a1"), session(p + "a2")},
-			Errors: map[string]string{},
-		}
+		cList = []studio.Session{session(p+"c1", cpID), session(p+"c2", cpID)}
+		aList = []studio.Session{session(p+"a1", apID), session(p+"a2", apID)}
+	} else {
+		cList = []studio.Session{session("c1", cpID), session("c2", cpID)}
+		aList = []studio.Session{session("a1", apID), session("a2", apID)}
 	}
-	return studio.Catalog{Codex: []studio.Session{session("c1"), session("c2")}, Agy: []studio.Session{session("a1"), session("a2")}, Errors: map[string]string{}}
+	filterProj := func(base []studio.Session, extras []studio.Session, pid string) []studio.Session {
+		out := make([]studio.Session, 0, len(base)+len(extras))
+		for _, s := range extras {
+			if s.ProjectID == pid {
+				out = append(out, s)
+			}
+		}
+		out = append(out, base...)
+		return out
+	}
+	allC := append(append([]studio.Session(nil), extraC...), cList...)
+	allA := append(append([]studio.Session(nil), extraA...), aList...)
+	return studio.Catalog{
+		Codex: allC,
+		Agy:   allA,
+		CodexProjects: []studio.Project{
+			{ID: cpID, Name: proj, Path: "/work/" + proj, Sessions: filterProj(cList, extraC, cpID)},
+			{ID: p + "proj-c-empty", Name: "emptyproj", Path: "/work/emptyproj", Sessions: filterProj(nil, extraC, p+"proj-c-empty")},
+		},
+		AgyProjects: []studio.Project{
+			{ID: apID, Name: proj, Path: "/work/" + proj, Sessions: filterProj(aList, extraA, apID)},
+			{ID: p + "proj-a-empty", Name: "emptyproj", Path: "/work/emptyproj", Sessions: filterProj(nil, extraA, p+"proj-a-empty")},
+		},
+		Errors: map[string]string{},
+	}
 }
 func (d *fake) Deliver(to, id, from, body string) studio.Receipt {
 	d.mu.Lock()
@@ -110,8 +166,19 @@ func TestWebAPI(t *testing.T) {
 	check(call("GET", "sessions", "", 200), "a1")
 	check(call("GET", "rooms", "", 200), `"rooms":[]`)
 	call("POST", "rooms", `{"codex":"fake","antigravity":"a1"}`, 400)
-	call("POST", "rooms", `{"codex":"c1"}`, 400)
+	call("POST", "rooms", `{}`, 400)
 	call("POST", "rooms", `{"codex":["c1","c2"],"antigravity":"a1"}`, 400)
+	// Single-sided room creation + adding missing member + rejecting modification of bound member.
+	var solo studio.Room
+	if err := json.Unmarshal([]byte(call("POST", "rooms", `{"codex":"c2","name":"solo"}`, 200)), &solo); err != nil || solo.Codex.ID != "c2" || solo.Agy.ID != "" {
+		t.Fatalf("solo create: %+v %v", solo, err)
+	}
+	call("POST", "rooms/"+solo.ID+"/members", `{"side":"codex","session_id":"c1"}`, 409)
+	if err := json.Unmarshal([]byte(call("POST", "rooms/"+solo.ID+"/members", `{"side":"antigravity","session_id":"a2"}`, 200)), &solo); err != nil || solo.Agy.ID != "a2" {
+		t.Fatalf("solo add member: %+v %v", solo, err)
+	}
+	call("POST", "rooms/"+solo.ID+"/members", `{"side":"antigravity","session_id":"a1"}`, 409)
+	call("POST", "rooms/"+solo.ID+"/archive", "{}", 200)
 	var r studio.Room
 	if err := json.Unmarshal([]byte(call("POST", "rooms", `{"codex":"c1","antigravity":"a1","name":"first"}`, 200)), &r); err != nil {
 		t.Fatal(err)

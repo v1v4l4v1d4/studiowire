@@ -8,6 +8,7 @@ import {
   CopyText,
   Mark,
   Modal,
+  roomSubtitle,
   type Backend,
   type Room,
   type State,
@@ -16,6 +17,7 @@ import {
   BackendModal,
   BackendSetup,
   BackendSwitcher,
+  clearBackendStickyMentions,
   loadActiveId,
   loadBackends,
   loadRoomMap,
@@ -35,8 +37,8 @@ function Guide({ close }: { close: () => void }) {
     <Modal title="如何协作" close={close}>
       <div className="guide">
         <p>
-          左下角可以添加并切换不同机器上的 StudioWire 后端节点。直接输入消息默认同时发给 Codex 和
-          Antigravity；输入 <code>@</code> 或点击头像可指定单个成员，也支持上传或粘贴图片。
+          左下角可以添加并切换不同机器上的 StudioWire 后端节点。直接输入消息默认发给工作室内的所有
+          Agent；输入 <code>@</code> 或点击消息头像可指定单个成员，也支持上传或粘贴图片。
         </p>
         <h3>
           <Avatar who="codex" />
@@ -83,7 +85,7 @@ function App() {
   const [roomMap, setRoomMap] = useState<Record<string, string>>(loadRoomMap)
   const [seenMap, setSeenMap] = useState<SeenMap>(loadSeenMap)
   const [view, setView] = useState<NodeView>()
-  const [showCreate, setCreate] = useState(false)
+  const [createModal, setCreateModal] = useState<null | { room?: Room }>(null)
   const [guide, setGuide] = useState(false)
   const [menu, setMenu] = useState(false)
   const [archive, toggleArchive] = useState(false)
@@ -207,7 +209,7 @@ function App() {
       seq.current++
       saveActiveId(saved.id)
       setActiveId(saved.id)
-      setCreate(false)
+      setCreateModal(null)
       setMenu(false)
       setView({ backendId: saved.id, state: initial })
     }
@@ -218,7 +220,7 @@ function App() {
     seq.current++
     saveActiveId(id)
     setActiveId(id)
-    setCreate(false)
+    setCreateModal(null)
     setMenu(false)
     toggleArchive(false)
   }
@@ -231,6 +233,7 @@ function App() {
     delete nextRooms[id]
     saveRoomMap(nextRooms)
     setRoomMap(nextRooms)
+    clearBackendStickyMentions(id)
     setSeenMap((prev) => {
       const nextSeen = { ...prev }
       delete nextSeen[id]
@@ -250,7 +253,7 @@ function App() {
       seq.current++
       saveActiveId(next[0].id)
       setActiveId(next[0].id)
-      setCreate(false)
+      setCreateModal(null)
       setView(undefined)
     }
   }
@@ -265,9 +268,25 @@ function App() {
     if (r.archived) toggleArchive(true)
   }
 
+  function applyRoom(r: Room) {
+    if (!active) return
+    const targetId = active.id
+    setView((old) => {
+      const prevRooms = old?.backendId === targetId ? old.state?.rooms || [] : []
+      const exists = prevRooms.some((x) => x.id === r.id)
+      return {
+        backendId: targetId,
+        state: {
+          rooms: exists ? prevRooms.map((x) => (x.id === r.id ? r : x)) : [r, ...prevRooms],
+          sidecar: old?.backendId === targetId ? !!old.state?.sidecar : false,
+        },
+      }
+    })
+  }
+
   function create() {
     setMenu(false)
-    setCreate(true)
+    setCreateModal({})
   }
 
   function roomButton(r: Room) {
@@ -284,15 +303,12 @@ function App() {
         onClick={() => selectRoom(r)}
       >
         <span className="pair">
-          <Avatar who="codex" />
-          <Avatar who="antigravity" />
+          {r.codex.id && <Avatar who="codex" />}
+          {r.antigravity.id && <Avatar who="antigravity" />}
         </span>
         <span className="roomText">
           <b>{r.name}</b>
-          <small>
-            {r.codex.project}
-            {r.codex.project !== r.antigravity.project ? ' × ' + r.antigravity.project : ''}
-          </small>
+          <small>{roomSubtitle(r)}</small>
         </span>
         {unread && <span className="unreadDot" aria-label="未读新消息" title="有未读新消息" />}
       </button>
@@ -375,10 +391,12 @@ function App() {
       </aside>
       {current ? (
         <Chat
-          key={active.id + ':' + current.id}
+          key={'chat:' + active.id + ':' + current.id}
           backend={active}
           room={current}
           openMenu={() => setMenu(true)}
+          onAddMember={() => setCreateModal({ room: current })}
+          onRoomUpdated={applyRoom}
           refresh={refresh}
           sidecar={!!state?.sidecar}
         />
@@ -426,27 +444,17 @@ function App() {
           </div>
         </main>
       )}
-      {showCreate && (
+      {createModal && (
         <Create
-          key={active.id}
+          key={'create:' + active.id + ':' + (createModal.room?.id || 'new')}
           backend={active}
           rooms={rooms}
-          close={() => setCreate(false)}
-          created={(r) => {
-            setCreate(false)
+          room={createModal.room}
+          close={() => setCreateModal(null)}
+          saved={(r) => {
+            setCreateModal(null)
             selectRoom(r)
-            setView((old) => ({
-              backendId: active.id,
-              state: {
-                rooms: [
-                  r,
-                  ...(old?.backendId === active.id ? old.state?.rooms || [] : []).filter(
-                    (x) => x.id !== r.id,
-                  ),
-                ],
-                sidecar: old?.backendId === active.id ? !!old.state?.sidecar : false,
-              },
-            }))
+            applyRoom(r)
             void refresh()
           }}
         />

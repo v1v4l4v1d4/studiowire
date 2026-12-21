@@ -13,6 +13,9 @@ func (d blocked) Sessions() Catalog {
 	return Catalog{Codex: []Session{{ID: "c"}}, Agy: []Session{{ID: "a"}}}
 }
 func (d blocked) Ready() bool { return true }
+func (d blocked) CreateSession(provider, projectID, path string) (Session, error) {
+	return Session{ID: "new-" + provider, ProjectID: projectID, Path: path, Title: "未命名对话"}, nil
+}
 func (d blocked) Deliver(to, id, from, body string) Receipt {
 	close(d.started)
 	<-d.resume
@@ -79,6 +82,9 @@ func (d partialDesktop) Sessions() Catalog {
 	return Catalog{Codex: []Session{{ID: "c"}}, Agy: []Session{{ID: "a"}}}
 }
 func (d partialDesktop) Ready() bool { return d.agyErr == "" }
+func (d partialDesktop) CreateSession(provider, projectID, path string) (Session, error) {
+	return Session{ID: "new-" + provider, ProjectID: projectID, Path: path, Title: "未命名对话"}, nil
+}
 func (d partialDesktop) Deliver(to, id, from, body string) Receipt {
 	if to == Codex {
 		return Receipt{Status: "queued", Detail: "q1"}
@@ -126,15 +132,42 @@ func TestBroadcastDeliveries(t *testing.T) {
 
 type multiSessionDesktop struct {
 	delivered []string
+	cTitle    string
+	seq       int
 }
 
 func (d *multiSessionDesktop) Sessions() Catalog {
+	title := d.cTitle
+	if title == "" {
+		title = "未命名对话"
+	}
+	c1 := Session{ID: "c1", ProjectID: "pc1", Project: "proj-c", Path: "/work/c", Title: title}
+	c2 := Session{ID: "c2", ProjectID: "pc1", Project: "proj-c", Path: "/work/c", Title: "c2 title"}
+	a1 := Session{ID: "a1", ProjectID: "pa1", Project: "proj-a", Path: "/work/a", Title: "a1 title"}
+	a2 := Session{ID: "a2", ProjectID: "pa1", Project: "proj-a", Path: "/work/a", Title: "a2 title"}
 	return Catalog{
-		Codex: []Session{{ID: "c1"}, {ID: "c2"}},
-		Agy:   []Session{{ID: "a1"}, {ID: "a2"}},
+		Codex: []Session{c1, c2},
+		Agy:   []Session{a1, a2},
+		CodexProjects: []Project{
+			{ID: "pc1", Name: "proj-c", Path: "/work/c", Sessions: []Session{c1, c2}},
+			{ID: "pc-empty", Name: "empty-c", Path: "/work/empty-c", Sessions: []Session{}},
+		},
+		AgyProjects: []Project{
+			{ID: "pa1", Name: "proj-a", Path: "/work/a", Sessions: []Session{a1, a2}},
+			{ID: "pa-empty", Name: "empty-a", Path: "/work/empty-a", Sessions: []Session{}},
+		},
 	}
 }
 func (d *multiSessionDesktop) Ready() bool { return true }
+func (d *multiSessionDesktop) CreateSession(provider, projectID, path string) (Session, error) {
+	d.seq++
+	return Session{
+		ID:        provider + "-created-" + string(rune('0'+d.seq)),
+		ProjectID: projectID,
+		Path:      path,
+		Title:     "未命名对话",
+	}, nil
+}
 func (d *multiSessionDesktop) Deliver(to, id, from, body string) Receipt {
 	d.delivered = append(d.delivered, to+":"+body)
 	return Receipt{Status: "accepted"}
@@ -195,5 +228,86 @@ func TestImagesFilterAndRecencyOrder(t *testing.T) {
 	mineMsgs, _ := s.History(r1.ID, 0, true)
 	if len(allMsgs) != 3 || len(mineMsgs) != 2 || mineMsgs[0].Body != "请看图" || mineMsgs[1].Body != "汇报给用户" {
 		t.Fatalf("filter mismatch: all=%+v mine=%+v", allMsgs, mineMsgs)
+	}
+}
+
+func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
+	d := &multiSessionDesktop{}
+	s, err := Open(filepath.Join(t.TempDir(), "db"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Create two single-sided Codex rooms (verifies partial unique index allows multiple empty Agy slots).
+	r1, err := s.CreateRoom("", MemberSpec{SessionID: "c1"}, MemberSpec{}, "")
+	if err != nil || r1.Codex.ID != "c1" || r1.Agy.ID != "" || r1.Name != "proj-c" {
+		t.Fatalf("single side r1: %+v %v", r1, err)
+	}
+	r2, err := s.CreateRoom("单边新建", MemberSpec{ProjectID: "pc-empty"}, MemberSpec{}, "开始初始化任务")
+	if err != nil || r2.Codex.ID == "" || r2.Agy.ID != "" {
+		t.Fatalf("single side create-new r2: %+v %v", r2, err)
+	}
+	// Verify onboarding + initialPrompt went ONLY to the newly created Codex session and was recorded cleanly in timeline.
+	if len(d.delivered) != 1 || !strings.Contains(d.delivered[0], initHint) || !strings.Contains(d.delivered[0], "开始初始化任务") {
+		t.Fatalf("unexpected onboarding delivery: %+v", d.delivered)
+	}
+	h2, _ := s.History(r2.ID, 0)
+	if len(h2) != 1 || h2[0].Body != "开始初始化任务" || h2[0].To != Codex {
+		t.Fatalf("unexpected timeline onboarding msg: %+v", h2)
+	}
+
+	// Single-sided room broadcast targets only the present Codex member; agent send to missing peer fails cleanly.
+	um, err := s.FromUser(r1.ID, All, "u1", "单人广播")
+	if err != nil || um.To != Codex || len(um.Deliveries) != 1 || um.Deliveries[0].To != Codex {
+		t.Fatalf("single-side user broadcast: %+v %v", um, err)
+	}
+	if _, err := s.FromAgent(Codex, "c1", "", "nope", "找搭档"); err == nil {
+		t.Fatal("expected error sending to missing peer")
+	}
+
+	// Cannot replace already-bound Codex side; CAN add missing Antigravity side (with new session in empty project).
+	if _, err := s.AddMember(r1.ID, Codex, MemberSpec{SessionID: "c2"}, ""); err != ErrConflict {
+		t.Fatalf("expected conflict modifying bound member: %v", err)
+	}
+	d.delivered = nil
+	updated, err := s.AddMember(r1.ID, Agy, MemberSpec{ProjectID: "pa-empty"}, "搭档你好")
+	if err != nil || updated.Codex.ID != "c1" || updated.Agy.ID == "" {
+		t.Fatalf("add missing member failed: %+v %v", updated, err)
+	}
+	if len(d.delivered) != 1 || !strings.HasPrefix(d.delivered[0], "antigravity:") || !strings.Contains(d.delivered[0], "搭档你好") {
+		t.Fatalf("add member onboarding should only target new Agy session: %+v", d.delivered)
+	}
+	// Once both sides are filled, adding again is rejected.
+	if _, err := s.AddMember(r1.ID, Agy, MemberSpec{SessionID: "a1"}, ""); err != ErrConflict {
+		t.Fatalf("expected conflict when room full: %v", err)
+	}
+
+	// Dynamic title sync updates r1.Codex.Title from "未命名对话" to generated title and persists snapshot.
+	d.cTitle = "自动生成的新标题"
+	rooms, err := s.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var synced Room
+	for _, rm := range rooms {
+		if rm.ID == r1.ID {
+			synced = rm
+		}
+	}
+	if synced.Codex.Title != "自动生成的新标题" {
+		t.Fatalf("dynamic title not synced: %+v", synced)
+	}
+
+	// Rename active or archived room, validating empty / overlong / missing IDs.
+	if _, err := s.Rename(r1.ID, "   "); err == nil {
+		t.Fatal("expected error for empty room name")
+	}
+	if _, err := s.Rename("missing-room", "新名字"); err != ErrMissing {
+		t.Fatalf("expected ErrMissing, got %v", err)
+	}
+	renamed, err := s.Rename(r1.ID, "  重命名后的工作室  ")
+	if err != nil || renamed.Name != "重命名后的工作室" {
+		t.Fatalf("rename failed: %+v %v", renamed, err)
 	}
 }

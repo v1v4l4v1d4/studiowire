@@ -7,8 +7,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
@@ -16,19 +18,31 @@ import (
 
 type Local struct {
 	Home, CodexHome, CodexBin, Inbox string
+
+	mu      sync.Mutex
+	newborn map[string]*codexConn
 }
 
 func New(home, codexHome, bin string) *Local {
-	return &Local{home, codexHome, bin, filepath.Join(home, ".gemini/antigravity/sidecar_data/studiowire/data")}
+	return &Local{
+		Home:      home,
+		CodexHome: codexHome,
+		CodexBin:  bin,
+		Inbox:     filepath.Join(home, ".gemini/antigravity/sidecar_data/studiowire/data"),
+	}
 }
 
 func (l *Local) Sessions() studio.Catalog {
-	out := studio.Catalog{Errors: map[string]string{}}
+	out := studio.Catalog{
+		CodexProjects: []studio.Project{},
+		AgyProjects:   []studio.Project{},
+		Errors:        map[string]string{},
+	}
 	var err error
-	if out.Codex, err = l.codex(); err != nil {
+	if out.Codex, out.CodexProjects, err = l.codex(); err != nil {
 		out.Errors[studio.Codex] = "无法读取 Codex 会话索引，请确认客户端已启动和索引版本"
 	}
-	if out.Agy, err = l.antigravity(); err != nil {
+	if out.Agy, out.AgyProjects, err = l.antigravity(); err != nil {
 		out.Errors[studio.Agy] = "无法读取 Antigravity 会话索引，请确认客户端已启动和索引版本"
 	}
 	return out
@@ -58,51 +72,152 @@ func tidy(s string) string {
 	}
 	return string(r)
 }
-func (l *Local) codex() ([]studio.Session, error) {
-	paths, _ := filepath.Glob(filepath.Join(l.CodexHome, "state_*.sqlite"))
-	path := ""
+
+func cleanURIPath(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.Scheme == "file" {
+		if u.Path != "" {
+			return filepath.Clean(u.Path)
+		}
+	}
+	return filepath.Clean(raw)
+}
+
+func pathUnder(child, root string) bool {
+	if child == "" || root == "" {
+		return false
+	}
+	c := filepath.Clean(child)
+	r := filepath.Clean(root)
+	return c == r || strings.HasPrefix(c, r+string(filepath.Separator))
+}
+
+type projectBucket struct {
+	studio.Project
+	roots []string
+}
+
+func matchBucketByPath(buckets []*projectBucket, path string) *projectBucket {
+	if path == "" {
+		return nil
+	}
+	var best *projectBucket
+	bestLen := -1
+	for _, b := range buckets {
+		for _, root := range b.roots {
+			if pathUnder(path, root) && len(root) > bestLen {
+				best = b
+				bestLen = len(root)
+			}
+		}
+	}
+	return best
+}
+
+func latestSQLite(dir, prefix string) string {
+	paths, _ := filepath.Glob(filepath.Join(dir, prefix+"*.sqlite"))
+	best := ""
 	version := 0
 	for _, p := range paths {
-		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "state_"), ".sqlite"))
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), prefix), ".sqlite"))
 		if err == nil && n > version {
-			path = p
+			best = p
 			version = n
 		}
 	}
+	return best
+}
+
+func (l *Local) codex() ([]studio.Session, []studio.Project, error) {
+	path := latestSQLite(l.CodexHome, "state_")
 	if path == "" {
-		return nil, errors.New("missing state database")
+		return nil, nil, errors.New("missing state database")
 	}
 	db, err := index(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT t.id,coalesce(p.name,''),t.cwd,coalesce(nullif(t.name,''),substr(t.title,1,160),'')
+
+	var buckets []*projectBucket
+	byID := map[string]*projectBucket{}
+	if pRows, pErr := db.Query(`SELECT p.id, p.name, r.path
+ FROM projects p JOIN project_roots r ON r.project_id=p.id
+ WHERE r.path<>''
+ ORDER BY p.position ASC, r.position ASC`); pErr == nil {
+		for pRows.Next() {
+			var id, name, root string
+			if pRows.Scan(&id, &name, &root) != nil || id == "" || root == "" {
+				continue
+			}
+			cleanRoot := filepath.Clean(root)
+			b, exists := byID[id]
+			if !exists {
+				if strings.TrimSpace(name) == "" {
+					name = projectName(cleanRoot)
+				}
+				b = &projectBucket{
+					Project: studio.Project{ID: id, Name: name, Path: cleanRoot, Sessions: []studio.Session{}},
+				}
+				byID[id] = b
+				buckets = append(buckets, b)
+			}
+			b.roots = append(b.roots, cleanRoot)
+		}
+		pRows.Close()
+	}
+
+	rows, err := db.Query(`SELECT t.id, coalesce(t.project_id,''), coalesce(p.name,''), t.cwd,
+ coalesce(nullif(t.name,''), nullif(substr(t.title,1,160),''), substr(t.preview,1,160), '')
  FROM threads t LEFT JOIN projects p ON p.id=t.project_id
  WHERE t.archived=0 AND t.attached_thread_parent_id IS NULL
- AND t.source IN ('cli','vscode','{"custom":"atlas"}','{"custom":"chatgpt"}')
- AND (t.preview<>'' OR t.name<>'' OR t.has_user_event=1)
+ AND t.source NOT LIKE '{"subagent%' AND t.source NOT IN ('exec','mcp')
  ORDER BY t.updated_at_ms DESC`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
+
 	list := []studio.Session{}
 	for rows.Next() {
 		var s studio.Session
-		if err = rows.Scan(&s.ID, &s.Project, &s.Path, &s.Title); err != nil {
-			return nil, err
+		var pid string
+		if err = rows.Scan(&s.ID, &pid, &s.Project, &s.Path, &s.Title); err != nil {
+			return nil, nil, err
 		}
 		if !valid(s.ID) {
 			continue
 		}
-		if s.Project == "" {
+		if s.Path != "" {
+			s.Path = filepath.Clean(s.Path)
+		}
+		bucket := byID[pid]
+		if bucket == nil {
+			bucket = matchBucketByPath(buckets, s.Path)
+		}
+		if bucket != nil {
+			s.ProjectID = bucket.ID
+			s.Project = bucket.Name
+		} else if s.Project == "" {
 			s.Project = projectName(s.Path)
 		}
 		s.Title = tidy(s.Title)
+		if bucket != nil {
+			bucket.Sessions = append(bucket.Sessions, s)
+		}
 		list = append(list, s)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	projects := make([]studio.Project, 0, len(buckets))
+	for _, b := range buckets {
+		projects = append(projects, b.Project)
+	}
+	return list, projects, nil
 }
 
 func projectName(path string) string {
@@ -112,10 +227,64 @@ func projectName(path string) string {
 	return filepath.Base(path)
 }
 
-func (l *Local) antigravity() ([]studio.Session, error) {
+func (l *Local) antigravity() ([]studio.Session, []studio.Project, error) {
+	var buckets []*projectBucket
+	byID := map[string]*projectBucket{}
+	files, _ := filepath.Glob(filepath.Join(l.Home, ".gemini/config/projects/*.json"))
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		var cfg struct {
+			ID               string `json:"id"`
+			Name             string `json:"name"`
+			ProjectResources struct {
+				Resources []struct {
+					GitFolder struct {
+						FolderURI string `json:"folderUri"`
+					} `json:"gitFolder"`
+				} `json:"resources"`
+			} `json:"projectResources"`
+		}
+		if json.Unmarshal(data, &cfg) != nil {
+			continue
+		}
+		id := cfg.ID
+		if id == "" {
+			id = strings.TrimSuffix(filepath.Base(file), ".json")
+		}
+		if !valid(id) {
+			continue
+		}
+		var roots []string
+		for _, res := range cfg.ProjectResources.Resources {
+			if p := cleanURIPath(res.GitFolder.FolderURI); p != "" && p != "." {
+				roots = append(roots, p)
+			}
+		}
+		// Only include registered user projects that have a workspace folder.
+		if len(roots) == 0 {
+			continue
+		}
+		name := strings.TrimSpace(cfg.Name)
+		if name == "" {
+			name = projectName(roots[0])
+		}
+		b := &projectBucket{
+			Project: studio.Project{ID: id, Name: name, Path: roots[0], Sessions: []studio.Session{}},
+			roots:   roots,
+		}
+		byID[id] = b
+		buckets = append(buckets, b)
+	}
+	sort.Slice(buckets, func(i, j int) bool {
+		return strings.ToLower(buckets[i].Name) < strings.ToLower(buckets[j].Name)
+	})
+
 	db, err := index(filepath.Join(l.Home, ".gemini/antigravity/conversation_summaries.db"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer db.Close()
 	rows, err := db.Query(`SELECT conversation_id,title,workspace_uris,project_id
@@ -123,28 +292,38 @@ func (l *Local) antigravity() ([]studio.Session, error) {
  AND c.conversation_id NOT IN (SELECT conversation_id FROM conversations_fts WHERE archived=1 AND conversation_id IS NOT NULL)
  ORDER BY last_modified_time DESC`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
+
 	list := []studio.Session{}
 	names := map[string]string{}
+	// Track first-seen order from most-recent sessions so recently active projects sort first.
+	recentRank := map[string]int{}
 	for rows.Next() {
 		var s studio.Session
 		var raw, project string
 		if err = rows.Scan(&s.ID, &s.Title, &raw, &project); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !valid(s.ID) {
 			continue
 		}
 		var uris []string
 		if json.Unmarshal([]byte(raw), &uris) == nil && len(uris) > 0 {
-			s.Path = uris[0]
-			if u, e := url.Parse(uris[0]); e == nil && u.Scheme == "file" {
-				s.Path = u.Path
-			}
+			s.Path = cleanURIPath(uris[0])
 		}
-		if valid(project) || project == "outside-of-project" {
+		bucket := byID[project]
+		if bucket == nil {
+			bucket = matchBucketByPath(buckets, s.Path)
+		}
+		if bucket != nil {
+			s.ProjectID = bucket.ID
+			s.Project = bucket.Name
+			if _, seen := recentRank[bucket.ID]; !seen {
+				recentRank[bucket.ID] = len(recentRank) + 1
+			}
+		} else if valid(project) || project == "outside-of-project" {
 			if _, ok := names[project]; !ok {
 				data, _ := os.ReadFile(filepath.Join(l.Home, ".gemini/config/projects", project+".json"))
 				var cfg struct {
@@ -159,7 +338,32 @@ func (l *Local) antigravity() ([]studio.Session, error) {
 			s.Project = projectName(s.Path)
 		}
 		s.Title = tidy(s.Title)
+		if bucket != nil {
+			bucket.Sessions = append(bucket.Sessions, s)
+		}
 		list = append(list, s)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	sort.SliceStable(buckets, func(i, j int) bool {
+		ri, rj := recentRank[buckets[i].ID], recentRank[buckets[j].ID]
+		if ri > 0 && rj > 0 {
+			return ri < rj
+		}
+		if ri > 0 {
+			return true
+		}
+		if rj > 0 {
+			return false
+		}
+		return false
+	})
+
+	projects := make([]studio.Project, 0, len(buckets))
+	for _, b := range buckets {
+		projects = append(projects, b.Project)
+	}
+	return list, projects, nil
 }

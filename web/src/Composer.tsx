@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { ArrowUp, ImagePlus, X } from 'lucide-react'
-import { Avatar, label, nonce, type Agent, type Room } from './shared'
+import { Avatar, label, nonce, roomAgents, type Agent, type Room } from './shared'
+import { getStickyMention, setStickyMention } from './Backends'
 
 export type MentionTarget = 'all' | Agent
 
@@ -12,7 +13,7 @@ export type DraftImage = {
 
 export type ComposerHandle = {
   insertMention: (who: Agent) => void
-  clear: () => void
+  clear: (keepSticky?: Agent | null) => void
   restore: (text: string, to: MentionTarget, imgs?: DraftImage[]) => void
   focus: () => void
 }
@@ -57,13 +58,24 @@ function createMentionSpan(target: MentionTarget) {
   return span
 }
 
-export function extractDraft(root: HTMLElement): { body: string; to: MentionTarget } {
+export function extractDraft(
+  root: HTMLElement,
+  present: Agent[],
+): {
+  body: string
+  to: MentionTarget
+  explicitSingle: Agent | null
+  hasMessageText: boolean
+} {
   const mentioned = new Set<MentionTarget>()
   let out = ''
+  let textWithoutMentions = ''
   const walk = (node: Node) => {
     for (let child = node.firstChild; child; child = child.nextSibling) {
       if (child.nodeType === Node.TEXT_NODE) {
-        out += (child.nodeValue || '').replace(/\u00a0/g, ' ')
+        const chunk = (child.nodeValue || '').replace(/\u00a0/g, ' ')
+        out += chunk
+        textWithoutMentions += chunk
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const el = child as HTMLElement
         if (el.dataset.sentinel) continue
@@ -73,9 +85,13 @@ export function extractDraft(root: HTMLElement): { body: string; to: MentionTarg
           out += el.textContent || ''
         } else if (el.tagName === 'BR') {
           out += '\n'
+          textWithoutMentions += '\n'
         } else {
           const block = el.tagName === 'DIV' || el.tagName === 'P'
-          if (block && out && !out.endsWith('\n')) out += '\n'
+          if (block && out && !out.endsWith('\n')) {
+            out += '\n'
+            textWithoutMentions += '\n'
+          }
           walk(el)
         }
       }
@@ -84,23 +100,37 @@ export function extractDraft(root: HTMLElement): { body: string; to: MentionTarg
   walk(root)
 
   const plainRegex =
-    /(^|[^a-zA-Z0-9._+/-])[@＠](codex|antigravity|所有人|all)(?=$|[^a-zA-Z0-9_-])/gi
+    /(^|[^a-zA-Z0-9._+/-])([@＠](codex|antigravity|所有人|all))(?=$|[^a-zA-Z0-9_-])/gi
   let m: RegExpExecArray | null
   while ((m = plainRegex.exec(out)) !== null) {
-    const raw = m[2].toLowerCase()
+    const raw = m[3].toLowerCase()
     if (raw === 'codex') mentioned.add('codex')
     else if (raw === 'antigravity') mentioned.add('antigravity')
     else mentioned.add('all')
   }
+  const strippedPlain = textWithoutMentions.replace(plainRegex, '$1')
+
+  let explicitSingle: Agent | null = null
+  if (!mentioned.has('all')) {
+    const hasC = mentioned.has('codex') && present.includes('codex')
+    const hasA = mentioned.has('antigravity') && present.includes('antigravity')
+    if (hasC && !hasA) explicitSingle = 'codex'
+    else if (hasA && !hasC) explicitSingle = 'antigravity'
+  }
 
   let to: MentionTarget = 'all'
-  if (!mentioned.has('all')) {
-    const hasC = mentioned.has('codex')
-    const hasA = mentioned.has('antigravity')
-    if (hasC && !hasA) to = 'codex'
-    else if (hasA && !hasC) to = 'antigravity'
+  if (explicitSingle) {
+    to = explicitSingle
+  } else if (present.length === 1) {
+    to = present[0]
   }
-  return { body: out.slice(0, 12000), to }
+
+  return {
+    body: out.slice(0, 12000),
+    to,
+    explicitSingle,
+    hasMessageText: strippedPlain.trim().length > 0,
+  }
 }
 
 function detectTrigger(root: HTMLElement): Trigger | null {
@@ -158,17 +188,23 @@ function placeCaretAtEnd(root: HTMLElement) {
 export const Composer = forwardRef<
   ComposerHandle,
   {
+    backendId: string
     room: Room
     mobile: boolean
     sidecar: boolean
     posting: boolean
     onError: (msg: string) => void
-    onTargetChange: (to: MentionTarget) => void
+    onTargetChange?: (to: MentionTarget) => void
     onLayoutChange: () => void
-    onSend: (body: string, to: MentionTarget, images: DraftImage[]) => void
+    onSend: (
+      body: string,
+      to: MentionTarget,
+      images: DraftImage[],
+      explicitSingle: Agent | null,
+    ) => void
   }
 >(function Composer(
-  { room, mobile, sidecar, posting, onError, onTargetChange, onLayoutChange, onSend },
+  { backendId, room, mobile, sidecar, posting, onError, onTargetChange, onLayoutChange, onSend },
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null)
@@ -179,6 +215,9 @@ export const Composer = forwardRef<
   const composingRef = useRef(false)
   const pointerHandledRef = useRef(false)
 
+  const present = roomAgents(room)
+  const defaultTarget: MentionTarget = present.length === 1 ? present[0] : 'all'
+
   const [empty, setEmpty] = useState(true)
   const [hasContent, setHasContent] = useState(false)
   const [images, setImages] = useState<DraftImage[]>([])
@@ -186,27 +225,27 @@ export const Composer = forwardRef<
   const [query, setQuery] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
 
-  const canSend = !posting && (hasContent || images.length > 0)
+  const canSend = !posting && present.length > 0 && (hasContent || images.length > 0)
 
   const allOptions: Option[] = [
-    {
-      id: 'all',
-      title: '所有人',
-      subtitle: '通知工作室所有成员',
-      keywords: 'all 所有人 全部',
-    },
-    {
-      id: 'codex',
-      title: 'Codex',
-      subtitle: room.codex.project,
-      keywords: 'codex ' + room.codex.project.toLowerCase(),
-    },
-    {
-      id: 'antigravity',
-      title: 'Antigravity',
-      subtitle: sidecar ? room.antigravity.project : room.antigravity.project + ' · Sidecar 离线',
-      keywords: 'antigravity agy ' + room.antigravity.project.toLowerCase(),
-    },
+    ...(present.length === 2
+      ? [
+          {
+            id: 'all' as const,
+            title: '所有人',
+            subtitle: '通知工作室所有成员',
+            keywords: 'all 所有人 全部',
+          },
+        ]
+      : []),
+    ...present.map((a) => ({
+      id: a,
+      title: label[a],
+      subtitle:
+        a === 'antigravity' && !sidecar ? room[a].project + ' · Sidecar 离线' : room[a].project,
+      keywords:
+        (a === 'antigravity' ? 'antigravity agy ' : 'codex ') + room[a].project.toLowerCase(),
+    })),
   ]
 
   const filtered =
@@ -218,6 +257,27 @@ export const Composer = forwardRef<
         })
 
   const menuOpen = query !== null && filtered.length > 0
+
+  // Restore persisted sticky @mention when mounting for this backendId + room.id
+  useEffect(() => {
+    const el = editorRef.current
+    if (!el) return
+    const saved = getStickyMention(backendId, room.id)
+    if (saved && room[saved]?.id && el.childNodes.length === 0) {
+      const span = createMentionSpan(saved)
+      const space = document.createTextNode(' ')
+      el.append(span, space)
+      setEmpty(false)
+      setHasContent(false)
+      onTargetChange?.(saved)
+      if (!mobile) {
+        el.focus({ preventScroll: true })
+        placeCaret(space, 1)
+      }
+    } else if (el.childNodes.length === 0) {
+      onTargetChange?.(defaultTarget)
+    }
+  }, [backendId, room.id])
 
   async function addFiles(list: FileList | File[]) {
     const files = Array.from(list)
@@ -259,11 +319,12 @@ export const Composer = forwardRef<
     ) {
       el.innerHTML = ''
     }
-    const { body, to } = extractDraft(el)
+    const { body, to, explicitSingle, hasMessageText } = extractDraft(el, present)
     const isBlank = body.length === 0 && !el.querySelector('[data-mention]')
     setEmpty(isBlank)
-    setHasContent(body.trim().length > 0)
-    onTargetChange(to)
+    setHasContent(hasMessageText)
+    setStickyMention(backendId, room.id, explicitSingle)
+    onTargetChange?.(to)
 
     if (checkMenu && !composingRef.current) {
       const trig = detectTrigger(el)
@@ -329,13 +390,13 @@ export const Composer = forwardRef<
   useImperativeHandle(ref, () => ({
     insertMention(who: Agent) {
       const el = editorRef.current
-      if (!el) return
+      if (!el || !room[who]?.id) return
       el.focus({ preventScroll: true })
       if (el.querySelector(`[data-mention="${who}"]`)) {
         placeCaretAtEnd(el)
         return
       }
-      const { body } = extractDraft(el)
+      const { body } = extractDraft(el, present)
       const onlyOtherMention =
         body.trim() === '@Codex' || body.trim() === '@Antigravity' || body.trim() === '@所有人'
       if (onlyOtherMention) {
@@ -344,7 +405,7 @@ export const Composer = forwardRef<
       const span = createMentionSpan(who)
       const space = document.createTextNode(' ')
       if (el.firstChild) {
-        const lead = extractDraft(el).body
+        const lead = extractDraft(el, present).body
         if (lead && !/\s$/.test(lead)) el.append(document.createTextNode(' '))
       }
       el.append(span, space)
@@ -352,20 +413,33 @@ export const Composer = forwardRef<
       closeMenu()
       syncFromDOM(false)
     },
-    clear() {
+    clear(keepSticky?: Agent | null) {
       const el = editorRef.current
       if (!el) return
+      const sticky = keepSticky && room[keepSticky]?.id ? keepSticky : null
+      setStickyMention(backendId, room.id, sticky)
       el.innerHTML = ''
       closeMenu()
       setImages([])
-      setEmpty(true)
-      setHasContent(false)
-      onTargetChange('all')
+      if (sticky) {
+        const span = createMentionSpan(sticky)
+        const space = document.createTextNode(' ')
+        el.append(span, space)
+        el.focus({ preventScroll: true })
+        placeCaret(space, 1)
+        setEmpty(false)
+        setHasContent(false)
+        onTargetChange?.(sticky)
+      } else {
+        setEmpty(true)
+        setHasContent(false)
+        onTargetChange?.(defaultTarget)
+      }
       onLayoutChange()
     },
     restore(text: string, _to: MentionTarget, imgs?: DraftImage[]) {
       const el = editorRef.current
-      if (el && !extractDraft(el).body.trim() && text) {
+      if (el && !extractDraft(el, present).hasMessageText && text) {
         el.textContent = text
         placeCaretAtEnd(el)
         syncFromDOM(false)
@@ -390,10 +464,10 @@ export const Composer = forwardRef<
 
   function submitCurrent() {
     const el = editorRef.current
-    if (!el || posting) return
-    const { body, to } = extractDraft(el)
-    if (!body.trim() && images.length === 0) return
-    onSend(body, to, images)
+    if (!el || posting || present.length === 0) return
+    const { body, to, explicitSingle, hasMessageText } = extractDraft(el, present)
+    if (!hasMessageText && images.length === 0) return
+    onSend(body, to, images, explicitSingle)
   }
 
   const attachButton = (
@@ -408,6 +482,13 @@ export const Composer = forwardRef<
       <ImagePlus size={19} />
     </button>
   )
+
+  const placeholderText =
+    present.length === 1
+      ? `发给 ${label[present[0]]}…`
+      : mobile
+        ? '输入消息，@ 指定成员…'
+        : '默认发给所有人，输入 @ 指定 Codex 或 Antigravity…'
 
   return (
     <div
@@ -515,9 +596,7 @@ export const Composer = forwardRef<
           contentEditable
           suppressContentEditableWarning
           className={'richInput ' + (empty ? 'empty' : '')}
-          data-placeholder={
-            mobile ? '输入消息，@ 指定成员…' : '默认发给所有人，输入 @ 指定 Codex 或 Antigravity…'
-          }
+          data-placeholder={placeholderText}
           onCompositionStart={() => {
             composingRef.current = true
           }}
