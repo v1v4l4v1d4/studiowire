@@ -1,66 +1,154 @@
 import { test, expect, chromium } from '@playwright/test'
 
-test('远程登录能跨标签页和浏览器重启，忘记设备后凭证立即失效', async ({}, info) => {
-  // Use a non-loopback host name so requests must pass remote authentication.
+test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层及 @ 指定收件人', async ({}, info) => {
+  // Open frontend from 22307 on a non-loopback hostname, and manage two cross-origin backends (22308 & 22309).
   const url = 'http://studio.localhost:22307/'
   const profile = info.outputPath('profile')
   const launch = () => chromium.launchPersistentContext(profile)
   let context = await launch()
   try {
-    const login = context.pages()[0]
-    await login.goto(url)
-    const remember = login.getByLabel('记住此设备')
-    await expect(remember).toBeChecked()
-    await login.getByLabel('访问密钥').fill('incorrect')
-    await login.getByText('进入工作室').click()
-    await expect(login.getByRole('alert')).toContainText('访问密钥不正确')
-    expect(await context.cookies()).toHaveLength(0)
-    await login.getByLabel('访问密钥').fill(' fixture-only ')
-    await login.getByText('进入工作室').click()
-    await expect(login.getByText('忘记此设备')).toBeVisible()
-    const [cookie] = await context.cookies()
-    expect(cookie.httpOnly).toBe(true)
-    expect(cookie.value).not.toContain('fixture-only')
-    expect(cookie.expires).toBeGreaterThan(Date.now() / 1000 + 360 * 86400)
-    expect(
-      await login.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
-    ).not.toContain('fixture-only')
+    const page = context.pages()[0]
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.goto(url)
 
-    const next = await context.newPage()
-    await login.close()
-    await next.goto(url)
-    await expect(next.getByText('忘记此设备')).toBeVisible()
+    await expect(page.getByLabel('后端地址')).toHaveValue('http://studio.localhost:22307')
+    await page.getByRole('button', { name: '添加并连接' }).click()
+    await expect(page.getByRole('alert')).toContainText('需要访问密钥')
+
+    await page.getByLabel('后端地址').fill('http://studio.localhost:22308/')
+    await page.getByLabel('访问密钥').fill('wrong-key')
+    await page.getByRole('button', { name: '添加并连接' }).click()
+    await expect(page.getByRole('alert')).toContainText('访问密钥不正确')
+
+    await page.getByLabel('访问密钥').fill(' alpha-key ')
+    await page.getByLabel('节点名称').fill('Mac Studio')
+    await page.getByRole('button', { name: '添加并连接' }).click()
+
+    const switcher = page.getByRole('button', { name: '切换后端节点' })
+    await expect(switcher).toContainText('Mac Studio')
+    await expect(page.locator('.sidecarTag')).not.toHaveClass(/off/)
+
+    // Create a room on backend 1 (22308, both Codex & Antigravity online).
+    await page.getByRole('button', { name: '创建工作室' }).click()
+    await page.getByLabel('工作室名称').fill('Alpha 工作室')
+    await page.getByRole('button', { name: '会话 n1-c1 alpha n1-c1', exact: true }).click()
+    await page.getByRole('button', { name: '会话 n1-a1 alpha n1-a1', exact: true }).click()
+    await page.getByRole('button', { name: '完成创建' }).click()
+    await expect(page.getByRole('heading', { name: 'Alpha 工作室' })).toBeVisible()
+
+    // 1) Default send without @ broadcasts to everyone -> 2/2 green checkmark circle.
+    const input = page.getByLabel('消息正文')
+    await input.fill('大家好，默认双端广播')
+    await input.press('Enter')
+    const fullCheck = page.getByRole('button', { name: '全部已发送（2/2）' })
+    await expect(fullCheck).toBeVisible()
+    await expect(fullCheck).toHaveAttribute('data-state', 'done')
+    await fullCheck.click()
+    const card1 = page.getByRole('region', { name: '消息投递详情' })
+    await expect(card1).toContainText('2已发送')
+    await expect(card1).toContainText('0未发送')
+    await expect(card1).toContainText('Codex')
+    await expect(card1).toContainText('Antigravity')
+
+    // Add backend 2 (22309, Antigravity Sidecar offline -> partial 1/2 sector pie on broadcast!).
+    await switcher.click()
+    await page.getByRole('button', { name: '添加节点' }).click()
+    const dialog = page.locator('dialog[open]')
+    await dialog.getByLabel('后端地址').fill('studio.localhost:22309')
+    await dialog.getByLabel('访问密钥').fill('beta-key')
+    await dialog.getByLabel('节点名称').fill('MacBook')
+    await dialog.getByRole('button', { name: '添加并连接' }).click()
+
+    await expect(switcher).toContainText('MacBook')
+    await expect(page.locator('.sidecarTag')).toHaveClass(/off/)
+
+    await page.getByRole('button', { name: '创建工作室' }).click()
+    await page.getByLabel('工作室名称').fill('Beta 工作室')
+    await page.getByRole('button', { name: '会话 n2-c1 beta n2-c1', exact: true }).click()
+    await page.getByRole('button', { name: '会话 n2-a1 beta n2-a1', exact: true }).click()
+    await page.getByRole('button', { name: '完成创建' }).click()
+
+    // 2) Broadcast on 22309: Codex delivered (1), Antigravity failed (1) -> green 1/2 sector pie!
+    const betaInput = page.getByLabel('消息正文')
+    await betaInput.fill('测试半成功扇形')
+    await betaInput.press('Enter')
+    const halfPie = page.getByRole('button', { name: '已发送 1/2' })
+    await expect(halfPie).toBeVisible()
+    await expect(halfPie).toHaveAttribute('data-state', 'partial')
+    await halfPie.click()
+    const card2 = page.getByRole('region', { name: '消息投递详情' })
+    await expect(card2).toContainText('1已发送')
+    await expect(card2).toContainText('1未发送')
+    await expect(card2).toContainText('Sidecar 离线')
+
+    // 3) Rich-text @mention popup + image upload: type '@' -> select Codex -> attach image -> 1/1 green checkmark!
+    const png1x1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    )
+    await page.getByLabel('选择图片文件').setInputFiles({
+      name: 'demo.png',
+      mimeType: 'image/png',
+      buffer: png1x1,
+    })
+    await expect(page.locator('.draftThumb')).toHaveCount(1)
+    await betaInput.click()
+    await betaInput.pressSequentially('@')
+    const mentionList = page.getByRole('listbox', { name: '选择提及对象' })
+    await expect(mentionList).toBeVisible()
+    await mentionList.getByRole('option', { name: /Codex/ }).click()
+    await expect(betaInput.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+    await betaInput.pressSequentially('单独发给 Codex 看图')
+    await betaInput.press('Enter')
+
+    const singleCheck = page.getByRole('button', { name: '全部已发送（1/1）' })
+    await expect(singleCheck).toBeVisible()
+    await expect(singleCheck).toHaveAttribute('data-state', 'done')
+    await expect(page.locator('.markdown .mentionText').last()).toHaveText('@Codex')
+    const msgImg = page.locator('.msgThumb img')
+    await expect(msgImg).toBeVisible()
+    await expect.poll(() => msgImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1)
+    await page.getByRole('button', { name: '查看图片 demo.png' }).click()
+    await expect(page.locator('.lightbox img')).toBeVisible()
+    await page.locator('dialog[open]').getByRole('button', { name: '关闭' }).click()
+
+    // Persist across browser restart, edit and delete nodes.
     await context.close()
     context = await launch()
     const reopened = context.pages()[0]
     await reopened.goto(url)
-    await reopened.getByText('忘记此设备').click()
-    await expect(reopened.getByLabel('访问密钥')).toBeVisible()
-    expect(await context.cookies()).toHaveLength(0)
-    await reopened.reload()
-    await expect(reopened.getByLabel('访问密钥')).toBeVisible()
-    await reopened.getByLabel('记住此设备').uncheck()
-    await reopened.getByLabel('访问密钥').fill('fixture-only')
-    await reopened.getByText('进入工作室').click()
-    await expect(reopened.getByText('退出登录')).toBeVisible()
-    expect((await context.cookies())[0].expires).toBe(-1)
-    await reopened.getByText('退出登录').click()
-    await expect(reopened.getByLabel('访问密钥')).toBeVisible()
+    const reopenedSwitcher = reopened.getByRole('button', { name: '切换后端节点' })
+    await expect(reopenedSwitcher).toContainText('MacBook')
+    await expect(reopened.getByRole('heading', { name: 'Beta 工作室' })).toBeVisible()
+
+    await reopenedSwitcher.click()
+    await reopened.getByRole('menuitemradio', { name: /Mac Studio/ }).click()
+    await expect(reopened.getByRole('heading', { name: 'Alpha 工作室' })).toBeVisible()
+
+    await reopenedSwitcher.click()
+    await reopened.getByRole('button', { name: '管理节点' }).click()
+    const manage = reopened.locator('dialog[open]')
+    await manage.getByRole('button', { name: '删除 MacBook' }).click()
+    await manage.getByRole('button', { name: '删除 Mac Studio' }).click()
+    await expect(reopened.getByRole('button', { name: '添加并连接' })).toBeVisible()
+    expect(errors).toEqual([])
   } finally {
     await context.close()
   }
 })
 
-test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({ page, request }) => {
+test('配对、@ 富文本、翻页、回看、新消息、归档与移动端兼容', async ({ page, request }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto('/')
-  await expect(page.getByText('忘记此设备')).toHaveCount(0)
+  await page.getByRole('button', { name: '添加并连接' }).click()
+  await expect(page.getByRole('button', { name: '切换后端节点' })).toContainText('127.0.0.1:22307')
   const mark = page.locator('.brand img')
-  await expect(mark).toHaveAttribute('src', '/assets/studiowire.svg')
+  await expect(mark).toHaveAttribute('src', './assets/studiowire.svg')
   await expect(mark).toHaveJSProperty('complete', true)
   expect(await mark.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
-  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/assets/studiowire.svg')
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', './assets/studiowire.svg')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   await button('创建工作室').click()
   await page.getByLabel('工作室名称').fill('双端联调')
@@ -75,20 +163,75 @@ test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({
   await expect(page.getByRole('button', { name: /会话 a1 same · 已加入/ })).toBeDisabled()
   await expect(button('会话 c1 same c1')).toBeEnabled()
   await button('关闭').click()
+
+  // Verify old recipient dropdown is gone; test avatar click @mention & atomic Backspace deletion.
+  await expect(page.getByLabel('收件人')).toHaveCount(0)
   const input = page.getByLabel('消息正文')
-  await input.fill('Codex 草稿')
-  await button('发给 Antigravity').click()
-  await expect(input).toHaveValue('')
-  await input.fill('hello agy')
+  await button('@ Antigravity').click()
+  await expect(input.locator('.mentionToken[data-mention="antigravity"]')).toHaveText(
+    '@Antigravity',
+  )
+  await input.pressSequentially('hello agy')
   await button('发送消息').click()
-  await expect(page.getByText('已提交')).toBeVisible()
-  await button('发给 Codex').click()
-  await expect(input).toHaveValue('Codex 草稿')
+  await expect(page.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
+
+  // Keyboard navigation in @ popup: '@c' + Enter picks @Codex, Backspace twice deletes space + atomic token.
+  await input.click()
+  await input.pressSequentially('@c')
+  await expect(page.getByRole('listbox', { name: '选择提及对象' })).toBeVisible()
   await input.press('Enter')
-  await expect(page.getByText('已入队')).toBeVisible()
+  await expect(input.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+  await input.press('Backspace')
+  await input.press('Backspace')
+  await expect(input.locator('.mentionToken')).toHaveCount(0)
+
+  // Default broadcast via Enter.
+  await input.pressSequentially('双端同收消息')
+  await input.press('Enter')
+  await expect(page.getByRole('button', { name: '全部已发送（2/2）' })).toBeVisible()
+
+  // Create a second room to verify recency reordering, unread green dot, and top-toolbar "我参与 / 全部" filter.
   const headers = { 'X-StudioWire': '1' }
-  const data = await (await request.get('/api/rooms', { headers })).json()
-  const id = data.rooms[0].id
+  const firstRooms = await (await request.get('/api/rooms', { headers })).json()
+  const firstId = firstRooms.rooms[0].id
+
+  await button('创建工作室').click()
+  await page.getByLabel('工作室名称').fill('临时二号组')
+  await button('会话 c1 same c1').click()
+  await button('会话 a2 same a2').click()
+  await button('完成创建').click()
+  await expect(page.getByRole('heading', { name: '临时二号组' })).toBeVisible()
+  // Right now '临时二号组' is newer and sits first in sidebar.
+  await expect(page.locator('nav .room b').first()).toHaveText('临时二号组')
+
+  // Trigger simulated agent-to-agent + agent-to-user activity in '双端联调' while viewing '临时二号组'.
+  await request.post('/api/rooms/' + firstId + '/messages', {
+    headers,
+    data: { to: 'codex', key: 'trigger-sim', body: '[sim-reply] 触发后台回复' },
+  })
+  // '双端联调' jumps to #1 in sidebar and lights up the green unread dot!
+  await expect(page.locator('nav .room b').first()).toHaveText('双端联调')
+  await expect(page.locator('nav .room').first().locator('.unreadDot')).toBeVisible()
+
+  // Archive '临时二号组' to release c1 & a2 for subsequent tests, then open '双端联调' and verify unread dot clears.
+  await button('工作室详情').click()
+  await button('归档工作室').click()
+  await button('确认归档').click()
+  await page.locator('nav .room', { hasText: '双端联调' }).click()
+  await expect(page.locator('nav .room .unreadDot')).toHaveCount(0)
+
+  // Verify top-toolbar filter: "全部" shows both agent-to-agent and agent-to-user, "我参与" hides agent-to-agent.
+  await expect(page.getByText('Agent 内部讨论消息')).toBeVisible()
+  await expect(page.getByText('Agent 回复给我的消息')).toBeVisible()
+  await button('筛选消息').click()
+  await page.getByRole('menuitemradio', { name: /我参与/ }).click()
+  await expect(page.getByText('Agent 内部讨论消息')).toHaveCount(0)
+  await expect(page.getByText('Agent 回复给我的消息')).toBeVisible()
+  await page.getByRole('button', { name: '筛选消息' }).click()
+  await page.getByRole('menuitemradio', { name: /全部/ }).click()
+  await expect(page.getByText('Agent 内部讨论消息')).toBeVisible()
+
+  const id = firstId
   const send = async (n: number) => {
     const r = await request.post('/api/rooms/' + id + '/messages', {
       headers,
@@ -111,6 +254,8 @@ test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({
   await button('回到最新').click()
   await send(63)
   await expect(page.getByText('历史消息 63')).toBeInViewport()
+
+  // Mobile viewport: test @ popup touch/click selection, delivery popover fit, and sticky layout.
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByText('历史消息 63')).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
@@ -133,12 +278,44 @@ test('配对、发信、翻页、回看、新消息、归档与窄屏', async ({
   await expect(button('进入全屏')).toBeVisible()
   await button('回到最新').click()
   await expect(page.getByText('历史消息 64')).toBeInViewport()
-  await input.fill('Codex 草稿')
-  await page.getByLabel('收件人').selectOption('antigravity')
-  await expect(input).toHaveValue('')
-  await page.getByLabel('收件人').selectOption('codex')
-  await expect(input).toHaveValue('Codex 草稿')
+
+  // Test mobile @ mention popup & send without horizontal overflow.
+  await input.click()
+  await input.pressSequentially('@')
+  const mobileList = page.getByRole('listbox', { name: '选择提及对象' })
+  await expect(mobileList).toBeVisible()
+  await mobileList.getByRole('option', { name: /Antigravity/ }).click()
+  await input.pressSequentially('手机端提及测试')
+  await button('发送消息').click()
+  await expect(page.getByText('手机端提及测试')).toBeVisible()
+  const latest = page.locator('article').filter({ hasText: '手机端提及测试' })
+  await latest.getByRole('button', { name: '全部已发送（1/1）' }).click()
+  const mobileCard = page.getByRole('region', { name: '消息投递详情' })
+  await expect(mobileCard).toBeVisible()
+  await expect(mobileCard).toHaveClass(/up/)
+  const cardBox = (await mobileCard.boundingBox())!
+  const dockBox = (await page.locator('.dock').boundingBox())!
+  expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(dockBox.y)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+
+  // Keep the same receipt open while its button moves between the two sticky bars.
+  await page.mouse.move(1, 1)
+  await page.keyboard.press('Escape')
+  const badge = page.locator('article').filter({ hasText: '历史消息 55' }).locator('.deliveryBtn')
+  await badge.evaluate((el) =>
+    window.scrollBy(0, el.getBoundingClientRect().bottom - innerHeight + 100),
+  )
+  await badge.click()
+  await expect(mobileCard).toBeInViewport({ ratio: 1 })
+  const above = (await mobileCard.boundingBox())!
+  expect(above.y + above.height).toBeLessThan((await badge.boundingBox())!.y)
+  await badge.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 70))
+  await expect(mobileCard).toBeInViewport({ ratio: 1 })
+  const anchor = (await badge.boundingBox())!
+  expect((await mobileCard.boundingBox())!.y).toBeGreaterThan(anchor.y + anchor.height)
+
   await button('工作室菜单').click()
+  await expect(page.getByRole('button', { name: '切换后端节点' })).toBeVisible()
   await button('创建工作室').click()
   await expect(page.getByRole('heading', { name: /Antigravity 选择一个会话/ })).toBeVisible()
   await button('关闭').click()
@@ -199,6 +376,7 @@ test('消息中的长标题、行内和块级公式、金额与代码在手机�
   expect((await response.json()).body).toBe(message)
   await page.setViewportSize({ width: 360, height: 720 })
   await page.goto('/')
+  await page.getByRole('button', { name: '添加并连接' }).click()
   const md = page.locator('.markdown')
   const heading = md.locator('h3')
   await expect(heading.locator('code')).toHaveCount(6)

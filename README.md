@@ -4,8 +4,8 @@
 
 ## 使用
 
-1. 打开两个桌面端，进入要协作的会话。打开 [工作室](http://localhost:12307/)，点击「创建工作室」。可按项目、标题、目录或 ID 搜索，两侧各选一个会话。
-2. 点击头像，输入消息，按 Enter 以用户身份发给选中的会话。Shift + Enter 换行。标题右侧的「…」可以核对完整 ID、复制 ID 和归档。归档立即释放两个会话，保留可回看的历史。
+1. 在各台需要管理的机器上打开两个桌面端，进入要协作的会话并启动 `studiowire serve`。打开 [工作室](http://localhost:12307/)（也可将构建后的纯静态前端独立部署），首次进入时填写后端 URL、访问密钥（本机 `localhost` 可留空）和可选节点名称，即可添加后端节点。左下角的节点选择器可以随时切换不同机器或增删改节点，实现一个网页管理多台后端机器。
+2. 点击「创建工作室」，可按项目、标题、目录或 ID 搜索当前节点上的会话，两侧各选一个。左侧列表按最近消息时间倒序排列，后台工作室收到 Agent 新消息时会显示绿色未读圆点。直接输入消息并按 Enter 默认**同时发给 Codex 和 Antigravity**；输入 `@`（或点击头像）可插入 `@Codex` / `@Antigravity` 仅向指定成员发信，支持点击图片图标、拖拽或直接粘贴发送图片（图片自动保存在目标后端机器 `~/.local/share/studiowire/media/` 下并在消息提示中附上本机路径供 Agent 读取）。用户消息气泡左侧带有绿色送达进度环（发送中/部分送达显示绿色扇形，点击或悬停可查看「已发送 / 未发送」双栏明细，全部送达后变为绿色对勾）。顶部工具栏右侧的筛选按钮可一键切换「全部」或「我参与」（仅我发送与发给我的消息），「…」可以核对完整 ID、复制 ID 和归档。
 3. 桌面端收到的消息首行是 `message from [User] over **StudioWire**`，搭档发信时显示 `[Codex]` 或 `[Antigravity]`。网页保留消息原文。普通回答留在桌面端，Agent 通过 StudioWire 给 `user` 发信后，答复会出现在当前工作室里，另一位 Agent 不会收到通知。
 
 手机上在输入框左侧切换收件人，点击标题栏「…」查看两位成员的会话信息。支持全屏的浏览器会在「…」旁显示全屏按钮，再点一次即可恢复浏览器工具栏。
@@ -54,14 +54,14 @@ uv run scripts/setup-antigravity.py
 | --- | --- | --- |
 | Codex CLI | `CODEX_THREAD_ID` | StudioWire Sidecar → `agentapi send-message --title` |
 | Antigravity MCP | 请求 `_meta["antigravity.google/conversation_id"]` | `codex queue --thread`，正文带 Agent 来源 |
-| Web | 用户选择工作室和收件人 | Codex 入队，Antigravity 使用 `--as-user` |
+| Web | 用户在工作室输入消息（默认全员，`@` 指定单个成员） | 并发投递目标会话（Codex 入队，Antigravity 使用 `--as-user`），按接收方独立记录回执 |
 | Agent 回复用户 | 当前会话所在工作室 | `to=user` 仅写入 Web 消息流，状态为 `posted` |
 
 - `internal/desktop` 只读本机 `~/.codex/state_*.sqlite` 和 `~/.gemini/antigravity/conversation_summaries.db`，列出未归档的交互主会话。项目和标题在创建时保存快照。客户端升级若改变索引结构，需同步适配本模块。
 - `internal/studio` 用 SQLite 约束活动配对唯一性。按工作室、发送方和请求 ID 去重。已入队或已提交表示客户端接收了请求，实际执行结果在目标对话查看。忙碌的 Codex 可能在下一轮处理。投递结果未知时先核对原窗口。
 - `internal/agent` 的 CLI 和 MCP 通过当前用户私有的 Unix socket 访问服务。它们从上下文解析身份，目标由服务端决定。信任边界是本机操作系统用户，同一用户可控制进程环境。配对数据与项目目录无关。
-- `internal/console` 用 Hertz 托管 React 与 Web API，监听 `0.0.0.0:12307`。本机用 `localhost` 免密访问。通过局域网或 NetBird 远程访问时，输入服务端 `~/.local/share/studiowire/access-key` 中的密钥。HTTP 适用于可信网络。
-- 默认勾选「记住此设备」。同一浏览器再次打开相同地址会自动登录，有效期 365 天，使用时按天续期。侧栏「忘记此设备」可单独撤销登录。取消勾选时使用临时会话，最长 24 小时。浏览器通过 HttpOnly Cookie 保存随机凭证，`studio.db` 的 `web_sessions` 表只存凭证摘要、期限和记住选项。更换访问密钥并重启服务会使旧凭证失效。
+- `internal/console` 提供带 CORS（含局域网 `Access-Control-Allow-Private-Network` 预检）的 `/api/*` 服务，同时顺带托管纯静态 React 前端，监听 `0.0.0.0:12307`。前端产物（`internal/console/static/dist`）采用相对路径构建，既可直接通过任意一台机器的 `:12307` 打开，也可单独托管到任意静态站点。
+- 前端参照 Yacd 模式将节点列表（`URL`、`access-key`、节点名称）与各节点上次选中的工作室保存在浏览器 `localStorage`，直连各后端的 `/api/*` 并携带 `Authorization: Bearer <access-key>`。本机同源或本机回环前端访问本机 `localhost` 时免密放行；局域网、NetBird 或跨机访问需提供服务端 `~/.local/share/studiowire/access-key` 中的密钥。HTTP 适用于可信网络，公网部署建议通过反向代理启用 HTTPS。
 - 数据、日志、密钥和 socket 默认在 `~/.local/share/studiowire/`。手工指定 `STUDIOWIRE_HOME` 时，服务、CLI 和 MCP 需指向同一个权限为 0700 的目录。服务使用的 `CODEX_HOME` 需与桌面端一致。
 
 ## 测试

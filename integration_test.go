@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/v1v4l4v1d4/studiowire/internal/agent"
 	"github.com/v1v4l4v1d4/studiowire/internal/console"
@@ -23,21 +24,45 @@ import (
 
 type delivery struct{ to, id, from, body string }
 type fake struct {
-	mu   sync.Mutex
-	sent []delivery
+	mu         sync.Mutex
+	sent       []delivery
+	project    string
+	prefix     string
+	sidecarOff bool
+	onDeliver  func(to, id, from, body string)
 }
 
-func (d *fake) Ready() bool { return true }
+func (d *fake) Ready() bool { return !d.sidecarOff }
 func (d *fake) Sessions() studio.Catalog {
+	proj := d.project
+	if proj == "" {
+		proj = "same"
+	}
+	p := d.prefix
 	session := func(id string) studio.Session {
-		return studio.Session{ID: id, Project: "same", Path: "/work/same", Title: "会话 " + id}
+		return studio.Session{ID: id, Project: proj, Path: "/work/" + proj, Title: "会话 " + id}
+	}
+	if p != "" {
+		return studio.Catalog{
+			Codex:  []studio.Session{session(p + "c1"), session(p + "c2")},
+			Agy:    []studio.Session{session(p + "a1"), session(p + "a2")},
+			Errors: map[string]string{},
+		}
 	}
 	return studio.Catalog{Codex: []studio.Session{session("c1"), session("c2")}, Agy: []studio.Session{session("a1"), session("a2")}, Errors: map[string]string{}}
 }
 func (d *fake) Deliver(to, id, from, body string) studio.Receipt {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	if to == studio.Agy && d.sidecarOff {
+		d.mu.Unlock()
+		return studio.Receipt{Status: "failed", Detail: "Sidecar 离线"}
+	}
 	d.sent = append(d.sent, delivery{to, id, from, body})
+	hook := d.onDeliver
+	d.mu.Unlock()
+	if hook != nil {
+		hook(to, id, from, body)
+	}
 	if to == studio.Codex {
 		return studio.Receipt{Status: "queued"}
 	}
@@ -61,8 +86,12 @@ func TestWebAPI(t *testing.T) {
 	if r := ut.PerformRequest(h.Engine, "GET", "/api/rooms", nil); r.Code != 401 {
 		t.Fatal(r.Code)
 	}
-	if r := ut.PerformRequest(h.Engine, "GET", "/api/rooms", nil, append(headers, ut.Header{Key: "Origin", Value: "https://bad.example"})...); r.Code != 401 {
-		t.Fatal(r.Code)
+	// Cross-origin requests with valid Bearer access key and CORS preflight must succeed.
+	if r := ut.PerformRequest(h.Engine, "OPTIONS", "/api/rooms", nil, ut.Header{Key: "Origin", Value: "https://panel.example"}); r.Code != 204 || string(r.Header().Peek("Access-Control-Allow-Origin")) != "*" || string(r.Header().Peek("Access-Control-Allow-Private-Network")) != "true" {
+		t.Fatalf("preflight: %d %s", r.Code, r.Header().Header())
+	}
+	if r := ut.PerformRequest(h.Engine, "GET", "/api/rooms", nil, append(headers, ut.Header{Key: "Origin", Value: "https://panel.example"})...); r.Code != 200 || string(r.Header().Peek("Access-Control-Allow-Origin")) != "*" {
+		t.Fatalf("cors get: %d", r.Code)
 	}
 	call := func(method, url, payload string, status int) string {
 		t.Helper()
@@ -102,6 +131,13 @@ func TestWebAPI(t *testing.T) {
 	if len(d.sent) != 2 || d.sent[0] != (delivery{"codex", "c1", "user", "hello"}) || d.sent[1] != (delivery{"antigravity", "a1", "user", "hi"}) {
 		t.Fatalf("%+v", d.sent)
 	}
+	// Default broadcast (omitted or "all") delivers one message to both agents.
+	bcast := call("POST", path, `{"key":"kb","body":"broadcast"}`, 200)
+	check(bcast, `"to":"all"`)
+	check(bcast, `"deliveries":[`)
+	if len(d.sent) != 4 {
+		t.Fatalf("broadcast deliveries: %+v", d.sent)
+	}
 	call("GET", "rooms/not-found/messages", "", 404)
 	call("GET", path+"?before=0", "", 400)
 	check(call("GET", path+"?before=2", "", 200), "hello")
@@ -115,79 +151,89 @@ func TestWebAPI(t *testing.T) {
 	call("POST", "send", `{}`, 404)
 }
 
-func TestBrowserSessions(t *testing.T) {
+func TestCrossOriginAndLocalAuth(t *testing.T) {
 	s, _ := fixture(t)
 	h := console.HTTP("0.0.0.0:0", "fixture-only", s)
-	const host = "studio.example:12307"
-	const base = "/api/studiowire/"
-	do := func(method, path, payload, key, cookie, origin string, status int) *ut.ResponseRecorder {
+	do := func(method, target, key, origin string, withHeader bool, status int) *ut.ResponseRecorder {
 		t.Helper()
-		headers := []ut.Header{{Key: "X-StudioWire", Value: "1"}}
+		var headers []ut.Header
+		if withHeader {
+			headers = append(headers, ut.Header{Key: "X-StudioWire", Value: "1"})
+		}
 		if key != "" {
 			headers = append(headers, ut.Header{Key: "Authorization", Value: "Bearer " + key})
 		}
 		if origin != "" {
 			headers = append(headers, ut.Header{Key: "Origin", Value: origin})
 		}
-		if cookie != "" {
-			headers = append(headers, ut.Header{Key: "Cookie", Value: cookie})
-		}
-		r := ut.PerformRequest(h.Engine, method, "http://"+host+path, &ut.Body{Body: strings.NewReader(payload), Len: len(payload)}, headers...)
+		r := ut.PerformRequest(h.Engine, method, target, nil, headers...)
 		if r.Code != status {
-			t.Fatalf("%s %s: got %d, want %d: %s", method, path, r.Code, status, r.Body.String())
-		}
-		if status != 200 && len(r.Header().Peek("Set-Cookie")) != 0 {
-			t.Fatal("failed request modified the session")
+			t.Fatalf("%s %s (key=%q origin=%q): got %d, want %d: %s", method, target, key, origin, r.Code, status, r.Body.String())
 		}
 		return r
 	}
-	login := func(remember, secure bool) string {
+	const remote = "http://studio.example:12307/api/rooms"
+	const local = "http://localhost:12307/api/rooms"
+	do("OPTIONS", remote, "", "https://yacd.example", false, 204)
+	do("GET", remote, "", "", true, 401)
+	do("GET", remote, "wrong", "https://yacd.example", true, 401)
+	do("GET", remote, "fixture-only", "https://yacd.example", false, 401)
+	r := do("GET", remote, "fixture-only", "https://yacd.example", true, 200)
+	if !strings.Contains(r.Body.String(), `"rooms":[]`) || strings.Contains(r.Body.String(), `"session"`) {
+		t.Fatalf("unexpected rooms response: %s", r.Body.String())
+	}
+	// Note: ut.PerformRequest uses an empty RemoteAddr, so real TCP loopback is covered below.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	srv := console.HTTP(addr, "fixture-only", s)
+	go srv.Spin()
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	client := &http.Client{Timeout: 3 * time.Second}
+	req := func(host, key, origin string) int {
 		t.Helper()
-		origin := "http://" + host
-		if secure {
-			origin = "https://" + host
+		for range 30 {
+			q, _ := http.NewRequest("GET", "http://"+addr+"/api/rooms", nil)
+			q.Host = host
+			q.Header.Set("X-StudioWire", "1")
+			if key != "" {
+				q.Header.Set("Authorization", "Bearer "+key)
+			}
+			if origin != "" {
+				q.Header.Set("Origin", origin)
+			}
+			res, err := client.Do(q)
+			if err == nil {
+				_ = res.Body.Close()
+				return res.StatusCode
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-		r := do("POST", base+"login", fmt.Sprintf(`{"remember":%t}`, remember), "fixture-only", "", origin, 200)
-		c, err := http.ParseSetCookie(string(r.Header().Peek("Set-Cookie")))
-		if err != nil || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Secure != secure ||
-			c.Path != "/api/studiowire" || c.Domain != "" || c.Value == "" || c.Value == "fixture-only" ||
-			(remember && c.MaxAge != 365*86400) || (!remember && c.MaxAge != 0) {
-			t.Fatalf("unexpected session cookie: %v, %v", c, err)
-		}
-		return c.Name + "=" + c.Value
+		t.Fatal("server did not start")
+		return 0
 	}
-	do("GET", base+"rooms", "", "", "", "", 401)
-	do("GET", "/api/rooms", "", "wrong", "", "", 401)
-	do("POST", base+"login", "{}", "wrong", "", "", 401)
-	do("POST", base+"login", "{}", "fixture-only", "", "https://other.example", 401)
-	do("POST", base+"login", `{"remember":"yes"}`, "fixture-only", "", "", 400)
-	a, b := login(true, false), login(false, true)
-	if a == b {
-		t.Fatal("two browsers received the same credential")
+	if code := req("localhost:12307", "", ""); code != 200 {
+		t.Fatalf("local keyless: %d", code)
 	}
-	do("GET", base+"rooms", "", "", a+"x", "", 401)
-	do("GET", "/api/rooms", "", "", a, "", 401)
-	do("POST", base+"login", "{}", "", a, "", 401)
-	do("GET", base+"rooms", "", "", a, "https://other.example", 401)
-	do("POST", base+"logout", "{}", "", a, "https://other.example", 401)
-	r := do("GET", base+"rooms", "", "", a, "", 200)
-	if !strings.Contains(r.Body.String(), `"session":"remembered"`) || len(r.Header().Peek("Set-Cookie")) != 0 {
-		t.Fatal("remembered session was not reused")
+	if code := req("localhost:12307", "", "http://localhost:5173"); code != 200 {
+		t.Fatalf("local cross-port keyless: %d", code)
 	}
-	if r := ut.PerformRequest(h.Engine, "GET", "http://"+host+base+"rooms", nil, ut.Header{Key: "Cookie", Value: a}); r.Code != 401 {
-		t.Fatal("accepted cookie without StudioWire header")
+	if code := req("localhost:12307", "", "https://evil.example"); code != 401 {
+		t.Fatalf("foreign origin bypassed local auth: %d", code)
 	}
-	r = do("POST", base+"logout", "{}", "", a, "http://"+host, 200)
-	if c, err := http.ParseSetCookie(string(r.Header().Peek("Set-Cookie"))); err != nil || c.MaxAge >= 0 || c.Value != "" {
-		t.Fatal("logout did not clear cookie")
+	if code := req("localhost:12307", "wrong", ""); code != 401 {
+		t.Fatalf("explicit wrong key on localhost should fail: %d", code)
 	}
-	do("GET", base+"rooms", "", "", a, "", 401)
-	r = do("GET", base+"rooms", "", "", b, "", 200)
-	if !strings.Contains(r.Body.String(), `"session":"temporary"`) {
-		t.Fatal("logout affected another device")
+	if code := req("localhost:12307", "fixture-only", "https://panel.example"); code != 200 {
+		t.Fatalf("valid key from foreign origin: %d", code)
 	}
-	h = console.HTTP("0.0.0.0:0", "changed", s)
-	do("GET", base+"rooms", "", "", b, "", 401)
+	if code := req("studio.example:12307", "", ""); code != 401 {
+		t.Fatalf("non-local host without key: %d", code)
+	}
+	_ = local
 }
 
 // Run the real Cobra binary inside the test executable, including stdio MCP.
@@ -354,6 +400,31 @@ func TestBrowserFixture(t *testing.T) {
 	if os.Getenv("SW_WEB_FIXTURE") != "yes" {
 		t.Skip("Playwright only")
 	}
-	s, _ := fixture(t)
-	console.HTTP("0.0.0.0:22307", "fixture-only", s).Spin()
+	s1, d1 := fixture(t)
+	d1.onDeliver = func(to, id, from, body string) {
+		if from == studio.User && to == studio.Codex && strings.Contains(body, "[sim-reply]") {
+			go func() {
+				time.Sleep(30 * time.Millisecond)
+				_, _ = s1.FromAgent(studio.Codex, id, studio.Agy, "a2a-"+uuid.NewString(), "Agent 内部讨论消息")
+				if room, err := s1.Peer(studio.Codex, id); err == nil {
+					_, _ = s1.FromAgent(studio.Agy, room.Agy.ID, studio.User, "a2u-"+uuid.NewString(), "Agent 回复给我的消息")
+				}
+			}()
+		}
+	}
+	openNode := func(name, project, prefix string, sidecarOff bool) *studio.Service {
+		s, err := studio.Open(filepath.Join(t.TempDir(), name), &fake{
+			project:    project,
+			prefix:     prefix,
+			sidecarOff: sidecarOff,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	go console.HTTP("0.0.0.0:22308", "alpha-key", openNode("alpha", "alpha", "n1-", false)).Spin()
+	go console.HTTP("0.0.0.0:22309", "beta-key", openNode("beta", "beta", "n2-", true)).Spin()
+	console.HTTP("0.0.0.0:22307", "fixture-only", s1).Spin()
 }

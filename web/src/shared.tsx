@@ -1,11 +1,16 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { X, Check, Copy } from 'lucide-react'
-import { useState } from 'react'
 
 export const agents = ['codex', 'antigravity'] as const
 export type Agent = (typeof agents)[number]
 export type Actor = Agent | 'user'
-export const label = { codex: 'Codex', antigravity: 'Antigravity', user: '我' }
+export type Recipient = Actor | 'all'
+export const label: Record<Recipient, string> = {
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  user: '我',
+  all: '所有人',
+}
 export type Session = { id: string; title: string; path: string; project: string }
 export type Catalog = Record<Agent, Session[] | null> & { errors: Partial<Record<Agent, string>> }
 export type Room = Record<Agent, Session> & {
@@ -13,42 +18,159 @@ export type Room = Record<Agent, Session> & {
   id: string
   archived: boolean
   revision: number
+  last_time?: number
+  last_incoming_id?: number
+}
+export type DeliveryStatus = 'posted' | 'sending' | 'accepted' | 'queued' | 'failed' | 'unknown'
+export type Delivery = {
+  to: Agent
+  status: DeliveryStatus
+  detail?: string
+}
+export type ImageUpload = {
+  name: string
+  data: string
+}
+export type ImageAttachment = {
+  id: string
+  name: string
+  path?: string
+  preview?: string
 }
 export type Message = {
   id: number
   from: Actor
-  to: Actor
+  to: Recipient
   body: string
+  images?: ImageAttachment[]
   detail?: string
-  status: 'posted' | 'sending' | 'accepted' | 'queued' | 'failed' | 'unknown'
+  status: DeliveryStatus
+  deliveries?: Delivery[]
   time: number
 }
-export type State = { rooms: Room[]; sidecar: boolean; session: '' | 'remembered' | 'temporary' }
-export async function api<T>(path: string, data?: unknown, accessKey?: string): Promise<T> {
-  const res = await fetch('/api/studiowire/' + path, {
-    method: data ? 'POST' : 'GET',
+export type State = { rooms: Room[]; sidecar: boolean }
+export type Backend = {
+  id: string
+  name: string
+  url: string
+  key: string
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status = 0) {
+    super(message)
+    this.status = status
+  }
+}
+
+export function parseBackendURL(raw: string): { url: string; defaultName: string } {
+  let input = raw.trim()
+  if (!input) throw Error('请输入后端地址')
+  if (!/^https?:\/\//i.test(input)) input = 'http://' + input
+  let u: URL
+  try {
+    u = new URL(input)
+  } catch {
+    throw Error('后端地址格式不正确')
+  }
+  if (
+    (u.protocol !== 'http:' && u.protocol !== 'https:') ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash
+  ) {
+    throw Error('后端地址格式不正确，请填写如 http://127.0.0.1:12307')
+  }
+  const cleanPath = u.pathname.replace(/\/+$/, '').replace(/\/api(?:\/studiowire)?$/, '')
+  return {
+    url: u.origin + cleanPath,
+    defaultName: u.host + cleanPath,
+  }
+}
+
+export async function api<T>(
+  backend: Pick<Backend, 'url' | 'key'>,
+  path: string,
+  data?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(backend.url + '/api/' + path, {
+      method: data ? 'POST' : 'GET',
+      credentials: 'omit',
+      signal,
+      headers: {
+        'X-StudioWire': '1',
+        ...(data ? { 'Content-Type': 'application/json' } : {}),
+        ...(backend.key ? { Authorization: 'Bearer ' + backend.key } : {}),
+      },
+      body: data ? JSON.stringify(data) : undefined,
+    })
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') throw e
+    throw new ApiError('无法连接到该后端，请检查地址与服务状态', 0)
+  }
+  const body = await res.json().catch(() => null)
+  if (!res.ok) {
+    throw new ApiError(
+      (body && typeof body.error === 'string' && body.error) ||
+        (res.status === 401 ? '需要有效的访问密钥' : '连接失败'),
+      res.status,
+    )
+  }
+  if (!body || typeof body !== 'object') {
+    throw new ApiError('该地址返回的不是有效的 StudioWire 响应', res.status)
+  }
+  return body as T
+}
+
+export async function apiBlob(
+  backend: Pick<Backend, 'url' | 'key'>,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const res = await fetch(backend.url + '/api/' + path, {
+    method: 'GET',
+    credentials: 'omit',
+    signal,
     headers: {
       'X-StudioWire': '1',
-      'Content-Type': 'application/json',
-      ...(accessKey ? { Authorization: 'Bearer ' + accessKey } : {}),
+      ...(backend.key ? { Authorization: 'Bearer ' + backend.key } : {}),
     },
-    body: data ? JSON.stringify(data) : undefined,
   })
-  if (res.status === 401) {
-    if (path === 'login') throw Error('访问密钥不正确，请重新输入')
-    window.dispatchEvent(new Event('locked'))
-  }
-  const v = await res.json()
-  if (!res.ok) throw Error(v.error || '连接失败')
-  return v
+  if (!res.ok) throw new ApiError('读取图片失败', res.status)
+  return res.blob()
 }
+
+export async function probeBackend(target: Pick<Backend, 'url' | 'key'>): Promise<State> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  try {
+    const data = await api<State>(target, 'rooms', undefined, controller.signal)
+    if (!Array.isArray(data.rooms) || typeof data.sidecar !== 'boolean') {
+      throw new ApiError('该地址不是有效的 StudioWire 后端服务')
+    }
+    return data
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') {
+      throw new ApiError('连接超时，请检查后端地址与网络')
+    }
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
     n.toString(16).padStart(2, '0'),
   ).join('')
 }
 export function Mark() {
-  return <img src="/assets/studiowire.svg" width="40" height="40" alt="" />
+  return <img src="./assets/studiowire.svg" width="40" height="40" alt="" />
 }
 export function Avatar({ who }: { who: Actor }) {
   return (

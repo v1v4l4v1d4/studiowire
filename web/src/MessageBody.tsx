@@ -41,11 +41,44 @@ function prepare(text: string) {
   return result + normalize(text.slice(end))
 }
 
+const mentionPattern =
+  /(^|[^a-zA-Z0-9._+/-])([@＠](?:Codex|Antigravity|所有人|All))(?=$|[^a-zA-Z0-9_-])/gi
+
+function remarkMentions() {
+  return (tree: any) => {
+    visit(tree, 'text', (node: any, index: number | undefined, parent: any) => {
+      if (!parent || index === undefined || parent.type === 'link' || !/[@＠]/.test(node.value))
+        return
+      const text: string = node.value
+      mentionPattern.lastIndex = 0
+      let last = 0
+      let match: RegExpExecArray | null
+      const next: any[] = []
+      while ((match = mentionPattern.exec(text)) !== null) {
+        const prefix = match[1]
+        const token = match[2]
+        const start = match.index + prefix.length
+        if (start > last) next.push({ type: 'text', value: text.slice(last, start) })
+        next.push({
+          type: 'mention',
+          data: { hName: 'span', hProperties: { className: 'mentionText' } },
+          children: [{ type: 'text', value: '@' + token.slice(1) }],
+        })
+        last = start + token.length
+      }
+      if (!next.length) return
+      if (last < text.length) next.push({ type: 'text', value: text.slice(last) })
+      parent.children.splice(index, 1, ...next)
+      return index + next.length
+    })
+  }
+}
+
 // Polling the room and typing drafts should not re-typeset existing messages.
 export const MessageBody = memo(function MessageBody({ text }: { text: string }) {
   return (
     <Markdown
-      remarkPlugins={[gfm, math]}
+      remarkPlugins={[gfm, math, remarkMentions]}
       rehypePlugins={[[katex, { trust: false, maxSize: 20, maxExpand: 1000, strict: 'ignore' }]]}
       skipHtml
       components={{

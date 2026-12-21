@@ -1,17 +1,31 @@
 import { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Archive, ChevronDown, CircleHelp, Menu, Plus, Waypoints, X } from 'lucide-react'
 import {
-  Archive,
-  ChevronDown,
-  CircleHelp,
-  LogOut,
-  Menu,
-  Plus,
-  Radio,
-  Waypoints,
-  X,
-} from 'lucide-react'
-import { api, Avatar, CopyText, Mark, Modal, type Room, type State } from './shared'
+  api,
+  ApiError,
+  Avatar,
+  CopyText,
+  Mark,
+  Modal,
+  type Backend,
+  type Room,
+  type State,
+} from './shared'
+import {
+  BackendModal,
+  BackendSetup,
+  BackendSwitcher,
+  loadActiveId,
+  loadBackends,
+  loadRoomMap,
+  loadSeenMap,
+  saveActiveId,
+  saveBackends,
+  saveRoomMap,
+  saveSeenMap,
+  type SeenMap,
+} from './Backends'
 import { Chat } from './Chat'
 import { Create } from './Create'
 import './style.css'
@@ -21,7 +35,8 @@ function Guide({ close }: { close: () => void }) {
     <Modal title="如何协作" close={close}>
       <div className="guide">
         <p>
-          给两端各选一个会话。点击头像可以用你的身份发消息。对方在桌面端的普通回答只保留在原会话，调用以下工具发送的消息才会出现在这里。
+          左下角可以添加并切换不同机器上的 StudioWire 后端节点。直接输入消息默认同时发给 Codex 和
+          Antigravity；输入 <code>@</code> 或点击头像可指定单个成员，也支持上传或粘贴图片。
         </p>
         <h3>
           <Avatar who="codex" />
@@ -48,117 +63,117 @@ function Guide({ close }: { close: () => void }) {
           Codex。每条新消息使用独立的 <code>request_id</code>。
         </p>
         <p>
-          “已入队”和“已提交”仅记录投递回执。若会话正忙，请等待本轮结束。归档工作室后可以重新配对。
+          消息左侧的圆环展示两侧投递进度，点击可查看已发送与未发送明细；顶部栏的筛选按钮可一键切换「全部」或「我参与」的消息。
         </p>
       </div>
     </Modal>
   )
 }
-function Login({ refresh }: { refresh: () => Promise<boolean> }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  return (
-    <div className="login">
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault()
-          const form = new FormData(e.currentTarget)
-          setBusy(true)
-          setError('')
-          try {
-            await api(
-              'login',
-              { remember: form.has('remember') },
-              String(form.get('access')).trim(),
-            )
-            if (!(await refresh())) setError('登录未生效，请检查网络并允许此站点使用 Cookie')
-          } catch (err) {
-            setError(
-              err instanceof Error && !(err instanceof TypeError)
-                ? err.message
-                : '连接失败，请重试',
-            )
-          } finally {
-            setBusy(false)
-          }
-        }}
-      >
-        <Mark />
-        <h1>StudioWire</h1>
-        <p>请输入服务端的访问密钥</p>
-        <code>~/.local/share/studiowire/access-key</code>
-        <input
-          name="access"
-          aria-label="访问密钥"
-          type="password"
-          autoComplete="off"
-          placeholder="访问密钥"
-          required
-        />
-        <label className="remember">
-          <input type="checkbox" name="remember" defaultChecked />
-          记住此设备
-        </label>
-        {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>
-          {busy ? '正在登录…' : '进入工作室'}
-        </button>
-      </form>
-    </div>
-  )
+
+type NodeView = {
+  backendId: string
+  state?: State
+  failed?: boolean
+  authError?: string
 }
 
 function App() {
-  const [state, setState] = useState<State>()
-  const [selected, setSelected] = useState(localStorage.room || '')
-  const [locked, setLocked] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [logoutError, setLogoutError] = useState(false)
+  const [backends, setBackends] = useState<Backend[]>(loadBackends)
+  const [activeId, setActiveId] = useState<string>(() => loadActiveId(loadBackends()))
+  const [roomMap, setRoomMap] = useState<Record<string, string>>(loadRoomMap)
+  const [seenMap, setSeenMap] = useState<SeenMap>(loadSeenMap)
+  const [view, setView] = useState<NodeView>()
   const [showCreate, setCreate] = useState(false)
   const [guide, setGuide] = useState(false)
   const [menu, setMenu] = useState(false)
   const [archive, toggleArchive] = useState(false)
+  const [nodeModal, setNodeModal] = useState<null | { edit?: Backend }>(null)
   const seq = useRef(0)
+
+  const active = backends.find((b) => b.id === activeId) || backends[0]
+  const currentView = active && view?.backendId === active.id ? view : undefined
+  const state = currentView?.state
+  const failed = !!currentView?.failed
+  const authError = currentView?.authError || ''
+  const offline = failed || !!authError || !state
+  const statusText = authError ? '认证失败' : failed ? '服务断开' : state ? '已连接' : '连接中'
+
+  const selected = active ? roomMap[active.id] || '' : ''
   const rooms = state?.rooms || []
   const current = rooms.find((r) => r.id === selected) || rooms.find((r) => !r.archived)
+
+  const activeRef = useRef(active)
+  activeRef.current = active
+
+  function ensureBaselineSeen(backendId: string, list: Room[]) {
+    setSeenMap((prev) => {
+      if (prev[backendId]) return prev
+      const base: Record<string, number> = {}
+      for (const r of list) base[r.id] = r.last_incoming_id || 0
+      const next = { ...prev, [backendId]: base }
+      saveSeenMap(next)
+      return next
+    })
+  }
+
+  function markRoomSeen(backendId: string, room: Room) {
+    const incoming = room.last_incoming_id || 0
+    setSeenMap((prev) => {
+      const nodeSeen = prev[backendId] || {}
+      if ((nodeSeen[room.id] ?? -1) >= incoming) return prev
+      const next = {
+        ...prev,
+        [backendId]: { ...nodeSeen, [room.id]: incoming },
+      }
+      saveSeenMap(next)
+      return next
+    })
+  }
+
   async function refresh() {
+    const target = activeRef.current
+    if (!target) return false
     const n = ++seq.current
     try {
-      const data = await api<State>('rooms')
-      if (n === seq.current) {
-        setState(data)
-        setFailed(false)
-        setLocked(false)
+      const data = await api<State>(target, 'rooms')
+      if (n === seq.current && activeRef.current?.id === target.id) {
+        ensureBaselineSeen(target.id, data.rooms)
+        setView({ backendId: target.id, state: data })
         return true
       }
-    } catch {
-      if (n === seq.current) setFailed(true)
+    } catch (e) {
+      if (n === seq.current && activeRef.current?.id === target.id) {
+        if (e instanceof ApiError && e.status === 401) {
+          setView({ backendId: target.id, authError: e.message })
+        } else {
+          setView((old) => ({
+            backendId: target.id,
+            state: old?.backendId === target.id ? old.state : undefined,
+            failed: true,
+          }))
+        }
+      }
     }
     return false
   }
-  function lock() {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
-    seq.current++
-    setState(undefined)
-    setLocked(true)
-    setCreate(false)
-    setGuide(false)
-    setMenu(false)
-    setLogoutError(false)
-  }
-  async function logout() {
-    try {
-      await api('logout', {})
-      lock()
-    } catch {
-      setLogoutError(true)
-    }
-  }
+
   useEffect(() => {
-    window.addEventListener('locked', lock)
-    if (!locked) void refresh()
+    const onStorage = () => {
+      const fresh = loadBackends()
+      setBackends(fresh)
+      setActiveId((prev) => (fresh.some((b) => b.id === prev) ? prev : loadActiveId(fresh)))
+      setRoomMap(loadRoomMap())
+      setSeenMap(loadSeenMap())
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  useEffect(() => {
+    if (!active) return
+    void refresh()
     const timer = setInterval(() => {
-      if (!document.hidden && !locked) void refresh()
+      if (!document.hidden) void refresh()
     }, 1500)
     const appear = () => {
       if (!document.hidden) void refresh()
@@ -166,46 +181,129 @@ function App() {
     document.addEventListener('visibilitychange', appear)
     return () => {
       clearInterval(timer)
-      window.removeEventListener('locked', lock)
       document.removeEventListener('visibilitychange', appear)
     }
-  }, [locked])
+  }, [active?.id, active?.url, active?.key])
+
   useEffect(() => {
     if (current?.archived) toggleArchive(true)
   }, [current?.id, current?.archived])
-  function select(r: Room) {
-    localStorage.room = r.id
-    setSelected(r.id)
+
+  useEffect(() => {
+    if (active && current && !document.hidden) {
+      markRoomSeen(active.id, current)
+    }
+  }, [active?.id, current?.id, current?.last_incoming_id])
+
+  function upsertBackend(saved: Backend, initial: State, activate = true) {
+    const exists = backends.some((b) => b.id === saved.id)
+    const next = exists
+      ? backends.map((b) => (b.id === saved.id ? saved : b))
+      : [...backends, saved]
+    saveBackends(next)
+    setBackends(next)
+    ensureBaselineSeen(saved.id, initial.rooms)
+    if (activate || active?.id === saved.id) {
+      seq.current++
+      saveActiveId(saved.id)
+      setActiveId(saved.id)
+      setCreate(false)
+      setMenu(false)
+      setView({ backendId: saved.id, state: initial })
+    }
+  }
+
+  function switchBackend(id: string) {
+    if (id === active?.id) return
+    seq.current++
+    saveActiveId(id)
+    setActiveId(id)
+    setCreate(false)
+    setMenu(false)
+    toggleArchive(false)
+  }
+
+  function removeBackend(id: string) {
+    const next = backends.filter((b) => b.id !== id)
+    saveBackends(next)
+    setBackends(next)
+    const nextRooms = { ...roomMap }
+    delete nextRooms[id]
+    saveRoomMap(nextRooms)
+    setRoomMap(nextRooms)
+    setSeenMap((prev) => {
+      const nextSeen = { ...prev }
+      delete nextSeen[id]
+      saveSeenMap(nextSeen)
+      return nextSeen
+    })
+    if (!next.length) {
+      seq.current++
+      saveActiveId('')
+      setActiveId('')
+      setView(undefined)
+      setNodeModal(null)
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+      return
+    }
+    if (active?.id === id) {
+      seq.current++
+      saveActiveId(next[0].id)
+      setActiveId(next[0].id)
+      setCreate(false)
+      setView(undefined)
+    }
+  }
+
+  function selectRoom(r: Room) {
+    if (!active) return
+    const next = { ...roomMap, [active.id]: r.id }
+    saveRoomMap(next)
+    setRoomMap(next)
+    markRoomSeen(active.id, r)
     setMenu(false)
     if (r.archived) toggleArchive(true)
   }
+
   function create() {
     setMenu(false)
     setCreate(true)
   }
+
   function roomButton(r: Room) {
+    const nodeSeen = active ? seenMap[active.id] : undefined
+    const unread =
+      !r.archived &&
+      r.id !== current?.id &&
+      nodeSeen !== undefined &&
+      (r.last_incoming_id || 0) > (nodeSeen[r.id] ?? 0)
     return (
       <button
         key={r.id}
         className={'room ' + (r.id === current?.id ? 'active' : '')}
-        onClick={() => select(r)}
+        onClick={() => selectRoom(r)}
       >
         <span className="pair">
           <Avatar who="codex" />
           <Avatar who="antigravity" />
         </span>
-        <span>
+        <span className="roomText">
           <b>{r.name}</b>
           <small>
             {r.codex.project}
             {r.codex.project !== r.antigravity.project ? ' × ' + r.antigravity.project : ''}
           </small>
         </span>
+        {unread && <span className="unreadDot" aria-label="未读新消息" title="有未读新消息" />}
       </button>
     )
   }
+
+  if (!active) {
+    return <BackendSetup onSaved={(b, initial) => upsertBackend(b, initial, true)} />
+  }
+
   const archived = rooms.filter((r) => r.archived)
-  if (locked) return <Login refresh={refresh} />
   return (
     <div className="desk">
       {menu && <button className="scrim" aria-label="关闭菜单" onClick={() => setMenu(false)} />}
@@ -217,7 +315,7 @@ function App() {
             <X />
           </button>
         </div>
-        <button className="primary new" onClick={create}>
+        <button className="primary new" onClick={create} disabled={!state || !!authError}>
           <Plus size={19} />
           创建工作室
         </button>
@@ -253,21 +351,21 @@ function App() {
             <CircleHelp size={17} />
             使用说明
           </button>
-          {state?.session && (
-            <button className="bare logout" onClick={logout}>
-              <LogOut size={17} />
-              {state.session === 'remembered' ? '忘记此设备' : '退出登录'}
-            </button>
-          )}
-          {logoutError && <p role="alert">退出失败，请检查连接后重试</p>}
           <div className="status">
-            <span className={failed || !state ? 'off' : ''}>
-              <Radio size={16} />
-              {failed ? '服务断开' : state ? '本地服务' : '连接中'}
-            </span>
+            <BackendSwitcher
+              backends={backends}
+              active={active}
+              offline={offline}
+              statusText={statusText}
+              onSelect={switchBackend}
+              onOpenModal={(edit) => {
+                setMenu(false)
+                setNodeModal({ edit })
+              }}
+            />
             <span
               title="Antigravity 中的 StudioWire Sidecar"
-              className={state?.sidecar && !failed ? '' : 'off'}
+              className={'sidecarTag ' + (state?.sidecar && !offline ? '' : 'off')}
             >
               <Waypoints size={16} />
               Sidecar
@@ -277,7 +375,8 @@ function App() {
       </aside>
       {current ? (
         <Chat
-          key={current.id}
+          key={active.id + ':' + current.id}
+          backend={active}
           room={current}
           openMenu={() => setMenu(true)}
           refresh={refresh}
@@ -285,7 +384,7 @@ function App() {
         />
       ) : (
         <main className="blank">
-          <button className="icon mobile" onClick={() => setMenu(true)}>
+          <button aria-label="工作室菜单" className="icon mobile" onClick={() => setMenu(true)}>
             <Menu />
           </button>
           <div className="welcome">
@@ -294,43 +393,80 @@ function App() {
               <span>···</span>
               <Avatar who="antigravity" />
             </div>
-            <h1>{failed ? '本地服务连接失败' : state ? '创建第一个工作室' : '读取工作室…'}</h1>
+            <h1>
+              {authError
+                ? '节点认证失败'
+                : failed
+                  ? '节点连接失败'
+                  : state
+                    ? '创建第一个工作室'
+                    : '读取工作室…'}
+            </h1>
             <p>
-              {failed
-                ? '正在尝试重新连接'
-                : state
-                  ? '配对一个 Codex 会话和一个 Antigravity 会话，在这里查看双方往来。'
-                  : ''}
+              {authError
+                ? `${active.name}（${active.url}）：${authError}`
+                : failed
+                  ? `无法连接 ${active.name}（${active.url}），正在尝试重新连接`
+                  : state
+                    ? `在 ${active.name} 上配对一个 Codex 会话和一个 Antigravity 会话，在这里查看双方往来。`
+                    : ''}
             </p>
-            {state && (
-              <button className="primary" onClick={create}>
-                <Plus size={18} />
-                选择会话
+            {authError || failed ? (
+              <button className="primary" onClick={() => setNodeModal({ edit: active })}>
+                配置节点
               </button>
+            ) : (
+              state && (
+                <button className="primary" onClick={create}>
+                  <Plus size={18} />
+                  选择会话
+                </button>
+              )
             )}
           </div>
         </main>
       )}
       {showCreate && (
         <Create
+          key={active.id}
+          backend={active}
           rooms={rooms}
           close={() => setCreate(false)}
           created={(r) => {
             setCreate(false)
-            select(r)
-            setState((old) => ({
-              rooms: [r, ...(old?.rooms || []).filter((x) => x.id !== r.id)],
-              sidecar: !!old?.sidecar,
-              session: old?.session || '',
+            selectRoom(r)
+            setView((old) => ({
+              backendId: active.id,
+              state: {
+                rooms: [
+                  r,
+                  ...(old?.backendId === active.id ? old.state?.rooms || [] : []).filter(
+                    (x) => x.id !== r.id,
+                  ),
+                ],
+                sidecar: old?.backendId === active.id ? !!old.state?.sidecar : false,
+              },
             }))
             void refresh()
           }}
         />
       )}
       {guide && <Guide close={() => setGuide(false)} />}
+      {nodeModal && (
+        <BackendModal
+          backends={backends}
+          activeId={active.id}
+          initialEdit={nodeModal.edit}
+          close={() => setNodeModal(null)}
+          onSelect={switchBackend}
+          onSaved={(b, initial) => upsertBackend(b, initial, true)}
+          onRemove={removeBackend}
+        />
+      )}
     </div>
   )
 }
-// Drop keys stored by older builds, including on a tab restored by the browser.
+
 sessionStorage.removeItem('keySW')
+localStorage.removeItem('room')
 createRoot(document.getElementById('root')!).render(<App />)

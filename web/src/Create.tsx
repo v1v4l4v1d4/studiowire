@@ -7,16 +7,19 @@ import {
   label,
   Modal,
   type Agent,
+  type Backend,
   type Catalog,
   type Room,
   type Session,
 } from './shared'
 
 export function Create({
+  backend,
   rooms,
   close,
   created,
 }: {
+  backend: Backend
   rooms: Room[]
   close: () => void
   created: (room: Room) => void
@@ -36,7 +39,7 @@ export function Create({
     setLoading(true)
     setError('')
     try {
-      const fresh = await api<Catalog>('sessions')
+      const fresh = await api<Catalog>(backend, 'sessions')
       setOptions(fresh)
       setPair((old) => ({
         codex: fresh.codex?.find((x) => x.id === old.codex?.id),
@@ -56,7 +59,7 @@ export function Create({
     setSaving(true)
     try {
       created(
-        await api<Room>('rooms', {
+        await api<Room>(backend, 'rooms', {
           name,
           codex: pair.codex?.id,
           antigravity: pair.antigravity?.id,

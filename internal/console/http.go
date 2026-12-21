@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -47,23 +48,36 @@ func body(c *app.RequestContext, v any) bool {
 	return true
 }
 
+func setCORS(c *app.RequestContext) {
+	c.Header("Access-Control-Allow-Origin", "*")
+	c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-StudioWire")
+	c.Header("Access-Control-Allow-Private-Network", "true")
+	c.Header("Access-Control-Max-Age", "600")
+}
+
 func HTTP(addr, key string, s *studio.Service) *server.Hertz {
-	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(100000), server.WithWriteTimeout(40*time.Second))
+	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(25*1024*1024), server.WithWriteTimeout(45*time.Second))
 	h.Use(func(ctx context.Context, c *app.RequestContext) {
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Security-Policy", "default-src 'self'; font-src 'self' data:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		c.Header("Content-Security-Policy", "default-src 'self'; connect-src http: https:; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("Cache-Control", "no-store")
+		if strings.HasPrefix(string(c.Path()), "/api/") {
+			setCORS(c)
+			if string(c.Method()) == "OPTIONS" {
+				c.AbortWithStatus(204)
+				return
+			}
+		}
 		c.Next(ctx)
 	})
-	auth := webAuth{key: key, store: s}
-	// Keep the existing API for local and bearer clients. Scope the browser
-	// cookie to a StudioWire-specific path on hosts serving multiple apps.
-	registerAPI(h.Group("/api", checkOrigin, auth.requireKey), s)
-	browser := h.Group(browserPath, checkOrigin)
-	browser.POST("/login", auth.login)
-	browser.POST("/logout", auth.logout)
-	registerAPI(browser.Group("", auth.requireSession), s)
+	auth := webAuth{key: key}
+	h.OPTIONS("/api/*any", func(_ context.Context, c *app.RequestContext) {
+		setCORS(c)
+		c.Status(204)
+	})
+	registerAPI(h.Group("/api", auth.requireAccess), s)
 	h.GET("/", static)
 	h.GET("/assets/*file", static)
 	return h
@@ -73,7 +87,7 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 	api.GET("/sessions", func(_ context.Context, c *app.RequestContext) { c.JSON(200, s.Desktop.Sessions()) })
 	api.GET("/rooms", func(_ context.Context, c *app.RequestContext) {
 		rooms, e := s.Rooms()
-		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready(), "session": c.GetString("session")}, e)
+		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready()}, e)
 	})
 	api.POST("/rooms", func(_ context.Context, c *app.RequestContext) {
 		var q struct{ Name, Codex, Antigravity string }
@@ -96,16 +110,35 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 			}
 			before = n
 		}
-		ms, e := s.History(c.Param("id"), before)
+		onlyUser := c.Query("filter") == "mine"
+		ms, e := s.History(c.Param("id"), before, onlyUser)
 		reply(c, ms, e)
 	})
 	api.POST("/rooms/:id/messages", func(_ context.Context, c *app.RequestContext) {
-		var q struct{ To, Body, Key string }
+		var q struct {
+			To     string               `json:"to"`
+			Body   string               `json:"body"`
+			Key    string               `json:"key"`
+			Images []studio.ImageUpload `json:"images"`
+		}
 		if !body(c, &q) {
 			return
 		}
-		msg, e := s.FromUser(c.Param("id"), q.To, q.Key, q.Body)
+		msg, e := s.FromUser(c.Param("id"), q.To, q.Key, q.Body, q.Images...)
 		reply(c, msg, e)
+	})
+	api.GET("/media/:day/:file", func(_ context.Context, c *app.RequestContext) {
+		full, mimeType, err := s.MediaPath(c.Param("day"), c.Param("file"))
+		if err != nil {
+			reply(c, nil, err)
+			return
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			reply(c, nil, studio.ErrMissing)
+			return
+		}
+		c.Data(200, mimeType, data)
 	})
 }
 

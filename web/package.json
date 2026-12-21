@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build --outDir ../internal/console/static/dist --emptyOutDir",
+    "build": "tsc --noEmit && vite build --base ./ --outDir ../internal/console/static/dist --emptyOutDir",
     "test": "playwright test"
   },
   "dependencies": {
