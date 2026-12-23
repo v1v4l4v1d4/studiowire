@@ -79,6 +79,7 @@ export function Create({
     if (!c) return false
     const list = projectsFor(options, a)
     if (c.kind === 'new') {
+      if (a === 'codex') return false
       return list.some((p) => p.id === c.project.id)
     }
     return (
@@ -159,7 +160,6 @@ export function Create({
           await api<Room>(backend, 'rooms', {
             name,
             codex: pair.codex?.kind === 'existing' ? pair.codex.session.id : '',
-            codex_project: pair.codex?.kind === 'new' ? pair.codex.project.id : '',
             antigravity: pair.antigravity?.kind === 'existing' ? pair.antigravity.session.id : '',
             antigravity_project:
               pair.antigravity?.kind === 'new' ? pair.antigravity.project.id : '',
@@ -217,16 +217,19 @@ export function Create({
             )
           }
 
+          const canCreateNew = a === 'antigravity'
           const q = search[a].trim().toLowerCase()
           const allProjects = projectsFor(options, a)
           const visibleProjects = allProjects
             .map((proj) => {
+              if (!canCreateNew && proj.sessions.length === 0) return null
               const projMatches = !q || [proj.name, proj.path].join(' ').toLowerCase().includes(q)
               const matchedSessions = projMatches
                 ? proj.sessions
                 : proj.sessions.filter((s) =>
                     [s.title, s.id, s.path].join(' ').toLowerCase().includes(q),
                   )
+              if (!canCreateNew && matchedSessions.length === 0) return null
               if (!projMatches && matchedSessions.length === 0) return null
               return { ...proj, sessions: matchedSessions }
             })
@@ -239,8 +242,12 @@ export function Create({
               : choice?.kind === 'existing'
                 ? '已选 1 个会话'
                 : room
-                  ? '选择或新建会话'
-                  : '可选，不选则暂空'
+                  ? canCreateNew
+                    ? '选择或新建会话'
+                    : '选择已有会话'
+                  : canCreateNew
+                    ? '可选，选择或新建'
+                    : '可选，选择已有会话'
 
           return (
             <section key={a} className={'picker ' + a}>
@@ -280,26 +287,28 @@ export function Create({
                       </button>
                       {isOpen && (
                         <div className="projectChildren">
-                          <button
-                            type="button"
-                            className={'option newSession ' + (isNewSelected ? 'selected' : '')}
-                            aria-pressed={isNewSelected}
-                            onClick={() =>
-                              setPair((old) => ({
-                                ...old,
-                                [a]: isNewSelected ? undefined : { kind: 'new', project: proj },
-                              }))
-                            }
-                          >
-                            <span className="optionLine">
-                              <span className="newSessionTitle">
-                                <Plus size={15} />
-                                <b>在此项目新建对话</b>
+                          {canCreateNew && (
+                            <button
+                              type="button"
+                              className={'option newSession ' + (isNewSelected ? 'selected' : '')}
+                              aria-pressed={isNewSelected}
+                              onClick={() =>
+                                setPair((old) => ({
+                                  ...old,
+                                  [a]: isNewSelected ? undefined : { kind: 'new', project: proj },
+                                }))
+                              }
+                            >
+                              <span className="optionLine">
+                                <span className="newSessionTitle">
+                                  <Plus size={15} />
+                                  <b>在此项目新建对话</b>
+                                </span>
+                                {isNewSelected && <Check size={17} />}
                               </span>
-                              {isNewSelected && <Check size={17} />}
-                            </span>
-                            <span className="dim">{proj.name}</span>
-                          </button>
+                              <span className="dim">{proj.name}</span>
+                            </button>
+                          )}
                           {proj.sessions.map((s) => {
                             const taken = occupied(a, s.id)
                             const selected =
@@ -341,7 +350,11 @@ export function Create({
                     {loading
                       ? '读取中…'
                       : options?.errors[a] ||
-                        (q ? '没有匹配的项目或会话' : '未发现已注册工作目录的项目。')}
+                        (q
+                          ? '没有匹配的项目或会话'
+                          : canCreateNew
+                            ? '未发现已注册工作目录的项目。'
+                            : '未发现可用的 Codex 会话，请先在 Codex 客户端发起对话。')}
                   </p>
                 )}
               </div>
@@ -366,7 +379,7 @@ export function Create({
       {error && <p role="alert">{error}</p>}
       <footer>
         {isReadOnly ? (
-          <button className="primary" onClick={close}>
+          <button className="primary closeOnly" onClick={close}>
             关闭
           </button>
         ) : (

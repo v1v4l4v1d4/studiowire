@@ -39,6 +39,9 @@ func (d *fake) Ready() bool { return !d.sidecarOff }
 func (d *fake) CreateSession(provider, projectID, path string) (studio.Session, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if provider == studio.Codex {
+		return studio.Session{}, fmt.Errorf("Codex 仅支持选择已有会话")
+	}
 	if provider == studio.Agy && d.sidecarOff {
 		return studio.Session{}, fmt.Errorf("请打开 Antigravity 并启用 StudioWire Sidecar")
 	}
@@ -166,6 +169,7 @@ func TestWebAPI(t *testing.T) {
 	check(call("GET", "sessions", "", 200), "a1")
 	check(call("GET", "rooms", "", 200), `"rooms":[]`)
 	call("POST", "rooms", `{"codex":"fake","antigravity":"a1"}`, 400)
+	call("POST", "rooms", `{"codex_project":"proj-c-empty","antigravity":"a1"}`, 400)
 	call("POST", "rooms", `{}`, 400)
 	call("POST", "rooms", `{"codex":["c1","c2"],"antigravity":"a1"}`, 400)
 	// Single-sided room creation + adding missing member + rejecting modification of bound member.

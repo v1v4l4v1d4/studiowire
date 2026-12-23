@@ -32,7 +32,7 @@ func reply(c *app.RequestContext, v any, err error) {
 	switch {
 	case errors.Is(err, studio.ErrMissing):
 		code = 404
-	case errors.Is(err, studio.ErrConflict), errors.Is(err, studio.ErrReuse):
+	case errors.Is(err, studio.ErrConflict), errors.Is(err, studio.ErrReuse), errors.Is(err, studio.ErrNotArchived):
 		code = 409
 	}
 	c.JSON(code, map[string]string{"error": err.Error()})
@@ -139,6 +139,9 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 	})
 	api.POST("/rooms/:id/archive", func(_ context.Context, c *app.RequestContext) {
 		reply(c, map[string]bool{"archived": true}, s.Archive(c.Param("id")))
+	})
+	api.POST("/rooms/:id/delete", func(_ context.Context, c *app.RequestContext) {
+		reply(c, map[string]bool{"deleted": true}, s.Delete(c.Param("id")))
 	})
 	api.GET("/rooms/:id/messages", func(_ context.Context, c *app.RequestContext) {
 		var before int64

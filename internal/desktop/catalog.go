@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/google/uuid"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
@@ -18,9 +17,6 @@ import (
 
 type Local struct {
 	Home, CodexHome, CodexBin, Inbox string
-
-	mu      sync.Mutex
-	newborn map[string]*codexConn
 }
 
 func New(home, codexHome, bin string) *Local {
@@ -204,9 +200,18 @@ func (l *Local) codex() ([]studio.Session, []studio.Project, error) {
 			s.Project = projectName(s.Path)
 		}
 		s.Title = tidy(s.Title)
-		if bucket != nil {
-			bucket.Sessions = append(bucket.Sessions, s)
+		if bucket == nil {
+			key := "path:" + s.Path
+			bucket = byID[key]
+			if bucket == nil {
+				bucket = &projectBucket{
+					Project: studio.Project{ID: key, Name: s.Project, Path: s.Path, Sessions: []studio.Session{}},
+				}
+				byID[key] = bucket
+				buckets = append(buckets, bucket)
+			}
 		}
+		bucket.Sessions = append(bucket.Sessions, s)
 		list = append(list, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -338,9 +343,18 @@ func (l *Local) antigravity() ([]studio.Session, []studio.Project, error) {
 			s.Project = projectName(s.Path)
 		}
 		s.Title = tidy(s.Title)
-		if bucket != nil {
-			bucket.Sessions = append(bucket.Sessions, s)
+		if bucket == nil {
+			key := "path:" + s.Path
+			bucket = byID[key]
+			if bucket == nil {
+				bucket = &projectBucket{
+					Project: studio.Project{ID: key, Name: s.Project, Path: s.Path, Sessions: []studio.Session{}},
+				}
+				byID[key] = bucket
+				buckets = append(buckets, bucket)
+			}
 		}
+		bucket.Sessions = append(bucket.Sessions, s)
 		list = append(list, s)
 	}
 	if err := rows.Err(); err != nil {

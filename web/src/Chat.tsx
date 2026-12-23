@@ -18,6 +18,7 @@ import {
   Menu,
   Minimize,
   Plus,
+  Trash2,
   TriangleAlert,
   UserPlus,
 } from 'lucide-react'
@@ -413,7 +414,7 @@ function Bubble({
             )}
           </div>
         </div>
-        {user ? (
+        {user || m.status === 'posted' ? (
           hasText && (
             <div className="receipt userTools">
               <CopyText text={m.body} />
@@ -438,6 +439,7 @@ export function Chat({
   openMenu,
   onAddMember,
   onRoomUpdated,
+  onRoomDeleted,
   refresh,
   sidecar,
 }: {
@@ -446,6 +448,7 @@ export function Chat({
   openMenu: () => void
   onAddMember: () => void
   onRoomUpdated: (room: Room) => void
+  onRoomDeleted: (roomId: string) => void
   refresh: () => void
   sidecar: boolean
 }) {
@@ -454,12 +457,15 @@ export function Chat({
   const [filter, setFilter] = useState<MessageFilter>('all')
   const [filterOpen, setFilterOpen] = useState(false)
   const [preview, setPreview] = useState<{ src: string; name: string } | null>(null)
+  const openPreview = (src: string, name: string) => setPreview({ src, name })
   const [posting, setPosting] = useState(false)
   const [pending, setPending] = useState<Message>()
   const [error, setError] = useState('')
   const [historyError, setHistoryError] = useState('')
   const [info, setInfo] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(room.name)
   const [infoName, setInfoName] = useState(room.name)
@@ -740,6 +746,23 @@ export function Chat({
     }
   }
 
+  async function removeRoom() {
+    if (deleting) return
+    setDeleting(true)
+    setError('')
+    setInfoError('')
+    try {
+      await api(backend, endpoint + '/delete', {})
+      setInfo(false)
+      onRoomDeleted(room.id)
+    } catch (e) {
+      const msg = (e as Error).message
+      if (info) setInfoError(msg)
+      else setError(msg)
+      setDeleting(false)
+    }
+  }
+
   const filteredMessages =
     filter === 'mine' ? messages.filter((m) => m.from === 'user' || m.to === 'user') : messages
   const showPending =
@@ -925,7 +948,7 @@ export function Chat({
                   m={m}
                   choose={mentionAgent}
                   closed={room.archived}
-                  onPreview={(src, name) => setPreview({ src, name })}
+                  onPreview={openPreview}
                 />
               </div>
             ))}
@@ -947,7 +970,38 @@ export function Chat({
         )}
         {room.archived ? (
           <div className="archived">
-            {present.length === 1 ? '已归档 · 会话已释放' : '已归档 · 两个会话均已释放'}
+            <span>
+              {present.length === 1 ? '已归档 · 会话已释放' : '已归档 · 两个会话均已释放'}
+            </span>
+            {confirmDelete ? (
+              <div className="archivedActions">
+                <button
+                  type="button"
+                  className="bare"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="bare dangerText"
+                  disabled={deleting}
+                  onClick={() => void removeRoom()}
+                >
+                  确认删除
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="bare dangerText"
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 size={15} />
+                删除工作室
+              </button>
+            )}
           </div>
         ) : (
           <div className="bottom">
@@ -959,6 +1013,7 @@ export function Chat({
               sidecar={sidecar}
               posting={posting}
               onError={setError}
+              onPreview={openPreview}
               onLayoutChange={() => {
                 if (sticky.current) bottom()
               }}
@@ -1046,9 +1101,9 @@ export function Chat({
               </div>
             ),
           )}
-          {!room.archived && (
-            <footer>
-              {confirm ? (
+          <footer>
+            {!room.archived ? (
+              confirm ? (
                 <>
                   <span>
                     {present.length === 1
@@ -1064,9 +1119,25 @@ export function Chat({
                   <Archive size={16} />
                   归档工作室
                 </button>
-              )}
-            </footer>
-          )}
+              )
+            ) : confirm ? (
+              <>
+                <span>永久删除该工作室及历史消息，不影响原客户端会话。</span>
+                <button
+                  className="primary dangerPrimary"
+                  disabled={deleting}
+                  onClick={() => void removeRoom()}
+                >
+                  确认删除
+                </button>
+              </>
+            ) : (
+              <button className="bare dangerText" onClick={() => setConfirm(true)}>
+                <Trash2 size={16} />
+                删除工作室
+              </button>
+            )}
+          </footer>
         </Modal>
       )}
     </main>

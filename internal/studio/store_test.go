@@ -244,16 +244,20 @@ func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
 	if err != nil || r1.Codex.ID != "c1" || r1.Agy.ID != "" || r1.Name != "proj-c" {
 		t.Fatalf("single side r1: %+v %v", r1, err)
 	}
-	r2, err := s.CreateRoom("单边新建", MemberSpec{ProjectID: "pc-empty"}, MemberSpec{}, "开始初始化任务")
-	if err != nil || r2.Codex.ID == "" || r2.Agy.ID != "" {
+	// Codex create-new must be rejected; Antigravity create-new is supported with onboarding + initialPrompt.
+	if _, err := s.CreateRoom("禁止Codex新建", MemberSpec{ProjectID: "pc-empty"}, MemberSpec{}, ""); err == nil {
+		t.Fatal("expected error creating new Codex session")
+	}
+	r2, err := s.CreateRoom("单边新建", MemberSpec{}, MemberSpec{ProjectID: "pa-empty"}, "开始初始化任务")
+	if err != nil || r2.Codex.ID != "" || r2.Agy.ID == "" {
 		t.Fatalf("single side create-new r2: %+v %v", r2, err)
 	}
-	// Verify onboarding + initialPrompt went ONLY to the newly created Codex session and was recorded cleanly in timeline.
-	if len(d.delivered) != 1 || !strings.Contains(d.delivered[0], initHint) || !strings.Contains(d.delivered[0], "开始初始化任务") {
+	// Verify onboarding + initialPrompt went ONLY to the newly created Antigravity session and was recorded cleanly in timeline.
+	if len(d.delivered) != 1 || !strings.HasPrefix(d.delivered[0], "antigravity:") || !strings.Contains(d.delivered[0], initHint) || !strings.Contains(d.delivered[0], "开始初始化任务") {
 		t.Fatalf("unexpected onboarding delivery: %+v", d.delivered)
 	}
 	h2, _ := s.History(r2.ID, 0)
-	if len(h2) != 1 || h2[0].Body != "开始初始化任务" || h2[0].To != Codex {
+	if len(h2) != 1 || h2[0].Body != "开始初始化任务" || h2[0].To != Agy {
 		t.Fatalf("unexpected timeline onboarding msg: %+v", h2)
 	}
 
@@ -309,5 +313,34 @@ func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
 	renamed, err := s.Rename(r1.ID, "  重命名后的工作室  ")
 	if err != nil || renamed.Name != "重命名后的工作室" {
 		t.Fatalf("rename failed: %+v %v", renamed, err)
+	}
+
+	// Delete rejects missing or active rooms, and deletes archived rooms along with messages, deliveries, and stored media.
+	if err := s.Delete("missing-room"); err != ErrMissing {
+		t.Fatalf("expected ErrMissing on delete, got %v", err)
+	}
+	if err := s.Delete(r1.ID); err != ErrNotArchived {
+		t.Fatalf("expected ErrNotArchived on active room delete, got %v", err)
+	}
+	const onePxPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	imgMsg, err := s.FromUser(r1.ID, Codex, "img-del", "带图归档删除测试", ImageUpload{Name: "dot.png", Data: onePxPNG})
+	if err != nil || len(imgMsg.Images) != 1 {
+		t.Fatalf("image message failed: %+v %v", imgMsg, err)
+	}
+	day, file, _ := strings.Cut(imgMsg.Images[0].ID, "/")
+	if _, _, err := s.MediaPath(day, file); err != nil {
+		t.Fatalf("expected media file before delete: %v", err)
+	}
+	if err := s.Archive(r1.ID); err != nil {
+		t.Fatalf("archive before delete failed: %v", err)
+	}
+	if err := s.Delete(r1.ID); err != nil {
+		t.Fatalf("delete archived room failed: %v", err)
+	}
+	if _, err := s.History(r1.ID, 0); err != ErrMissing {
+		t.Fatalf("expected ErrMissing history after delete, got %v", err)
+	}
+	if _, _, err := s.MediaPath(day, file); err != ErrMissing {
+		t.Fatalf("expected media file removed after room delete, got %v", err)
 	}
 }

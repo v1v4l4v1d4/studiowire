@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Archive, ChevronDown, CircleHelp, Menu, Plus, Waypoints, X } from 'lucide-react'
+import { Archive, ChevronDown, CircleHelp, Menu, Plus, Trash2, Waypoints, X } from 'lucide-react'
 import {
   api,
   ApiError,
@@ -26,6 +26,7 @@ import {
   saveBackends,
   saveRoomMap,
   saveSeenMap,
+  setStickyMention,
   type SeenMap,
 } from './Backends'
 import { Chat } from './Chat'
@@ -90,6 +91,9 @@ function App() {
   const [menu, setMenu] = useState(false)
   const [archive, toggleArchive] = useState(false)
   const [nodeModal, setNodeModal] = useState<null | { edit?: Backend }>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Room | null>(null)
+  const [deletingRoom, setDeletingRoom] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const seq = useRef(0)
 
   const active = backends.find((b) => b.id === activeId) || backends[0]
@@ -188,6 +192,14 @@ function App() {
   }, [active?.id, active?.url, active?.key])
 
   useEffect(() => {
+    if (active && current && roomMap[active.id] !== current.id && !roomMap[active.id]) {
+      const next = { ...roomMap, [active.id]: current.id }
+      saveRoomMap(next)
+      setRoomMap(next)
+    }
+  }, [active?.id, current?.id])
+
+  useEffect(() => {
     if (current?.archived) toggleArchive(true)
   }, [current?.id, current?.archived])
 
@@ -221,6 +233,7 @@ function App() {
     saveActiveId(id)
     setActiveId(id)
     setCreateModal(null)
+    setDeleteTarget(null)
     setMenu(false)
     toggleArchive(false)
   }
@@ -284,6 +297,65 @@ function App() {
     })
   }
 
+  function handleRoomDeleted(roomId: string) {
+    if (!active) return
+    const targetId = active.id
+    const nextRooms = rooms.filter((x) => x.id !== roomId)
+    const fallback = nextRooms.find((x) => !x.archived) || nextRooms[0]
+    setStickyMention(targetId, roomId, null)
+    setRoomMap((prev) => {
+      if (
+        prev[targetId] &&
+        prev[targetId] !== roomId &&
+        nextRooms.some((x) => x.id === prev[targetId])
+      ) {
+        return prev
+      }
+      const next = { ...prev }
+      if (fallback) next[targetId] = fallback.id
+      else delete next[targetId]
+      saveRoomMap(next)
+      return next
+    })
+    setSeenMap((prev) => {
+      const nodeSeen = prev[targetId]
+      if (!nodeSeen || !(roomId in nodeSeen)) return prev
+      const rest = { ...nodeSeen }
+      delete rest[roomId]
+      const next = { ...prev, [targetId]: rest }
+      saveSeenMap(next)
+      return next
+    })
+    if (!nextRooms.some((x) => x.archived)) toggleArchive(false)
+    setView((old) => {
+      if (old?.backendId !== targetId || !old.state) return old
+      return {
+        ...old,
+        state: {
+          ...old.state,
+          rooms: old.state.rooms.filter((x) => x.id !== roomId),
+        },
+      }
+    })
+    void refresh()
+  }
+
+  async function confirmSidebarDelete() {
+    if (!active || !deleteTarget || deletingRoom) return
+    setDeletingRoom(true)
+    setDeleteError('')
+    try {
+      await api(active, 'rooms/' + deleteTarget.id + '/delete', {})
+      const deletedId = deleteTarget.id
+      setDeleteTarget(null)
+      handleRoomDeleted(deletedId)
+    } catch (e) {
+      setDeleteError((e as Error).message)
+    } finally {
+      setDeletingRoom(false)
+    }
+  }
+
   function create() {
     setMenu(false)
     setCreateModal({})
@@ -296,9 +368,9 @@ function App() {
       r.id !== current?.id &&
       nodeSeen !== undefined &&
       (r.last_incoming_id || 0) > (nodeSeen[r.id] ?? 0)
-    return (
+    const btn = (
       <button
-        key={r.id}
+        key={r.archived ? undefined : r.id}
         className={'room ' + (r.id === current?.id ? 'active' : '')}
         onClick={() => selectRoom(r)}
       >
@@ -312,6 +384,24 @@ function App() {
         </span>
         {unread && <span className="unreadDot" aria-label="未读新消息" title="有未读新消息" />}
       </button>
+    )
+    if (!r.archived) return btn
+    return (
+      <div key={r.id} className="roomRow">
+        {btn}
+        <button
+          type="button"
+          className="icon danger roomDelete"
+          aria-label={'删除已归档工作室 ' + r.name}
+          title="删除工作室"
+          onClick={() => {
+            setDeleteError('')
+            setDeleteTarget(r)
+          }}
+        >
+          <Trash2 size={15} />
+        </button>
+      </div>
     )
   }
 
@@ -397,6 +487,7 @@ function App() {
           openMenu={() => setMenu(true)}
           onAddMember={() => setCreateModal({ room: current })}
           onRoomUpdated={applyRoom}
+          onRoomDeleted={handleRoomDeleted}
           refresh={refresh}
           sidecar={!!state?.sidecar}
         />
@@ -460,6 +551,40 @@ function App() {
         />
       )}
       {guide && <Guide close={() => setGuide(false)} />}
+      {deleteTarget && (
+        <Modal
+          title="删除工作室"
+          close={() => {
+            if (!deletingRoom) setDeleteTarget(null)
+          }}
+        >
+          <div className="deleteModalBody">
+            <p>
+              确定永久删除已归档工作室「<b>{deleteTarget.name}</b>
+              」及其历史消息吗？原客户端中的对话不受影响。
+            </p>
+            {deleteError && <p role="alert">{deleteError}</p>}
+          </div>
+          <div className="formActions">
+            <button
+              type="button"
+              className="bare"
+              disabled={deletingRoom}
+              onClick={() => setDeleteTarget(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="primary dangerPrimary"
+              disabled={deletingRoom}
+              onClick={() => void confirmSidebarDelete()}
+            >
+              确认删除
+            </button>
+          </div>
+        </Modal>
+      )}
       {nodeModal && (
         <BackendModal
           backends={backends}

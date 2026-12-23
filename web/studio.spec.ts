@@ -93,6 +93,11 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
       buffer: png1x1,
     })
     await expect(page.locator('.draftThumb')).toHaveCount(1)
+    await page.getByRole('button', { name: '预览图片 demo.png' }).click()
+    await expect(dialog.locator('.lightbox img')).toHaveAttribute('alt', 'demo.png')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('.draftThumb')).toHaveCount(1)
     await betaInput.click()
     await betaInput.pressSequentially('@')
     const mentionList = page.getByRole('listbox', { name: '选择提及对象' })
@@ -169,9 +174,12 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', './assets/studiowire.svg')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
 
-  // 1) Create a single-sided Codex room first!
+  // 1) Create a single-sided Codex room first (Codex only lists existing sessions; Antigravity supports creating new sessions)!
   await button('创建工作室').click()
   await expect(button('完成创建')).toBeDisabled()
+  await expect(page.locator('.picker.codex .option.newSession')).toHaveCount(0)
+  await expect(page.locator('.picker.codex .projectNode', { hasText: 'emptyproj' })).toHaveCount(0)
+  await expect(page.locator('.picker.antigravity .option.newSession')).toHaveCount(2)
   await page.getByLabel('工作室名称').fill('双端联调')
   await button('会话 c2 c2').click()
   await expect(button('完成创建')).toBeEnabled()
@@ -179,6 +187,11 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await expect(page.getByRole('heading', { name: '双端联调' })).toBeVisible()
   await expect(page.locator('.title .memberCount')).toHaveText('（2）')
   await expect(page.locator('.duo')).toHaveCount(0)
+  await expect(page.locator('.composer .hint')).toHaveText('Shift + Enter 换行')
+
+  const soloAvatarBox = (await page.locator('nav .room .pair svg').boundingBox())!
+  const soloTitleBox = (await page.locator('nav .room .roomText').boundingBox())!
+  expect(Math.round(soloAvatarBox.width)).toBe(42)
 
   // In single-person studio, sending without @ delivers only to Codex (1/1), and @ menu only has Codex.
   const input = page.getByLabel('消息正文')
@@ -189,6 +202,39 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await expect(soloMenu.getByRole('option')).toHaveCount(1)
   await input.press('Escape')
   await input.press('Backspace')
+
+  // Multi-line overflow + Shift+Enter at bottom must auto-scroll .richInput to keep the new empty line caret visible!
+  for (let ln = 1; ln <= 8; ln++) {
+    await input.pressSequentially('第' + ln + '行测试内容')
+    if (ln < 8) await input.press('Shift+Enter')
+  }
+  const beforeBreak = await input.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }))
+  expect(beforeBreak.scrollHeight).toBeGreaterThan(beforeBreak.clientHeight)
+  await input.press('Shift+Enter')
+  const afterBreak1 = await input.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }))
+  expect(afterBreak1.scrollTop).toBeGreaterThan(beforeBreak.scrollTop)
+  expect(afterBreak1.scrollTop + afterBreak1.clientHeight).toBeGreaterThanOrEqual(
+    afterBreak1.scrollHeight - 6,
+  )
+  await input.press('Shift+Enter')
+  const afterBreak2 = await input.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }))
+  expect(afterBreak2.scrollTop).toBeGreaterThan(afterBreak1.scrollTop)
+  expect(afterBreak2.scrollTop + afterBreak2.clientHeight).toBeGreaterThanOrEqual(
+    afterBreak2.scrollHeight - 6,
+  )
+
   await input.fill('单边首条消息')
   await input.press('Enter')
   await expect(page.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
@@ -210,11 +256,16 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   // Room now has 3 participants (1 user + 2 agents), and the initial prompt appears in timeline delivered to Antigravity!
   await expect(page.locator('.title .memberCount')).toHaveText('（3）')
   await expect(page.getByText('请先阅读架构说明')).toBeVisible()
+  const duoTitleBox = (await page.locator('nav .room .roomText').boundingBox())!
+  expect(Math.round(duoTitleBox.x)).toBe(Math.round(soloTitleBox.x))
 
   // Test double-click inline studio title rename AND modal rename in "工作室详情"!
   await page.getByRole('heading', { name: '双端联调' }).dblclick()
   const inlineTitle = page.getByLabel('编辑工作室名称')
   await expect(inlineTitle).toHaveValue('双端联调')
+  await expect(inlineTitle).toBeFocused()
+  await expect(inlineTitle).toHaveCSS('outline-style', 'none')
+  await expect(inlineTitle).toHaveCSS('box-shadow', 'none')
   await inlineTitle.fill('双端联调 Pro')
   await inlineTitle.press('Enter')
   await expect(page.getByRole('heading', { name: '双端联调 Pro' })).toBeVisible()
@@ -277,14 +328,42 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await expect(page.locator('nav .room b').first()).toHaveText('双端联调')
   await expect(page.locator('nav .room').first().locator('.unreadDot')).toBeVisible()
 
+  // Active room cannot be deleted without archiving first; archived room can be deleted cleanly.
+  const rejectActiveDelete = await request.post('/api/rooms/' + firstId + '/delete', { headers })
+  expect(rejectActiveDelete.status()).toBe(409)
+
   await button('工作室详情').click()
   await button('归档工作室').click()
   await button('确认归档').click()
-  await page.locator('nav .room', { hasText: '双端联调' }).click()
+  await expect(page.locator('nav .archive')).toContainText('已归档 · 1')
+  await button('删除工作室').click()
+  await button('确认删除').click()
+  await expect(page.locator('nav .room', { hasText: '临时二号组' })).toHaveCount(0)
+  await expect(page.locator('nav .archive')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '双端联调' })).toBeVisible()
   await expect(page.locator('nav .room .unreadDot')).toHaveCount(0)
 
   await expect(page.getByText('Agent 内部讨论消息')).toBeVisible()
   await expect(page.getByText('Agent 回复给我的消息')).toBeVisible()
+  await expect(page.getByText('已发到工作室')).toHaveCount(0)
+
+  // Verify left/right rail alignment between message stream, composer, and sidebar footer controls!
+  const composerBox = (await page.locator('.composer').boundingBox())!
+  const agentFaceBox = (await page.locator('.line:not(.user) .face').first().boundingBox())!
+  const userBubbleBox = (await page.locator('.line.user .bubble').first().boundingBox())!
+  expect(Math.abs(agentFaceBox.x - composerBox.x)).toBeLessThanOrEqual(2)
+  expect(
+    Math.abs(userBubbleBox.x + userBubbleBox.width - (composerBox.x + composerBox.width)),
+  ).toBeLessThanOrEqual(2)
+
+  const newBtnBox = (await button('创建工作室').boundingBox())!
+  const nodeTriggerBox = (await button('切换后端节点').boundingBox())!
+  const sidecarTagBox = (await page.locator('.sidecarTag').boundingBox())!
+  expect(Math.round(nodeTriggerBox.x)).toBe(Math.round(newBtnBox.x))
+  expect(Math.round(sidecarTagBox.x + sidecarTagBox.width)).toBe(
+    Math.round(newBtnBox.x + newBtnBox.width),
+  )
+  expect(Math.round(nodeTriggerBox.height)).toBe(Math.round(sidecarTagBox.height))
   await button('筛选消息').click()
   await page.getByRole('menuitemradio', { name: /我参与/ }).click()
   await expect(page.getByText('Agent 内部讨论消息')).toHaveCount(0)
@@ -309,6 +388,11 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await button('加载更早消息').click()
   await expect(page.getByText('hello agy')).toHaveCount(1)
   await expect(button('回到最新')).toBeVisible()
+  const jumpBox = (await button('回到最新').boundingBox())!
+  const jumpComposerBox = (await page.locator('.composer').boundingBox())!
+  expect(
+    Math.abs(jumpBox.x + jumpBox.width / 2 - (jumpComposerBox.x + jumpComposerBox.width / 2)),
+  ).toBeLessThanOrEqual(2)
   const pos = await pane.evaluate((el) => el.scrollTop)
   await send(62)
   await expect(page.getByText('历史消息 62')).toHaveCount(1)
@@ -347,6 +431,28 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await expect(mobileList).toBeVisible()
   await mobileList.getByRole('option', { name: /Antigravity/ }).click()
   await input.pressSequentially('手机端提及测试')
+  await input.evaluate(async (el) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 800
+    canvas.height = 480
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!)))
+    const clipboardData = new DataTransfer()
+    clipboardData.items.add(new File([blob], 'paste.png', { type: 'image/png' }))
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }),
+    )
+  })
+  await button('预览图片 paste.png').click()
+  const preview = page.locator('.lightbox img')
+  await expect(preview).toBeInViewport({ ratio: 1 })
+  await expect(preview).toHaveAttribute('alt', 'paste.png')
+  expect((await preview.boundingBox())!.width).toBeGreaterThan(200)
+  await page.locator('dialog[open]').getByRole('button', { name: '关闭' }).click()
+  await expect(input).toContainText('手机端提及测试')
+  await expect(input.locator('.mentionToken')).toHaveText('@Antigravity')
+  await button('移除图片 paste.png').click()
+  await expect(page.locator('.draftThumb')).toHaveCount(0)
+  await expect(preview).toHaveCount(0)
   await button('发送消息').click()
   await expect(page.getByText('手机端提及测试')).toBeVisible()
   const latest = page.locator('article').filter({ hasText: '手机端提及测试' })

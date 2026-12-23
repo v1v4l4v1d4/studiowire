@@ -170,6 +170,79 @@ function placeCaret(node: Node, offset: number) {
   sel.addRange(range)
 }
 
+function hasContentAfter(node: Node): boolean {
+  for (let cur = node.nextSibling; cur; cur = cur.nextSibling) {
+    if (cur.nodeType === Node.TEXT_NODE) {
+      if ((cur as Text).data.length > 0) return true
+    } else if (cur.nodeType === Node.ELEMENT_NODE) {
+      if (!(cur as HTMLElement).dataset.sentinel) return true
+    }
+  }
+  return false
+}
+
+function normalizeSentinels(root: HTMLElement) {
+  const sentinels = Array.from(root.querySelectorAll<HTMLElement>('br[data-sentinel="1"]'))
+  for (let i = 0; i < sentinels.length; i++) {
+    const s = sentinels[i]
+    if (hasContentAfter(s) || i < sentinels.length - 1) {
+      delete s.dataset.sentinel
+    }
+  }
+}
+
+function ensureTrailingSentinel(root: HTMLElement, br: HTMLBRElement) {
+  normalizeSentinels(root)
+  if (hasContentAfter(br)) return
+  const parent = br.parentNode
+  if (!parent) return
+  while (
+    br.nextSibling &&
+    br.nextSibling.nodeType === Node.TEXT_NODE &&
+    !(br.nextSibling as Text).data
+  ) {
+    br.nextSibling.remove()
+  }
+  if (!root.querySelector('br[data-sentinel="1"]')) {
+    const sentinel = document.createElement('br')
+    sentinel.dataset.sentinel = '1'
+    parent.insertBefore(sentinel, br.nextSibling)
+  }
+}
+
+function scrollCaretIntoView(root: HTMLElement) {
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount) return
+  const range = sel.getRangeAt(0)
+  if (!root.contains(range.startContainer)) return
+
+  const probe = document.createElement('span')
+  probe.dataset.sentinel = '1'
+  probe.textContent = '\u200b'
+  const probeRange = range.cloneRange()
+  probeRange.collapse(true)
+  probeRange.insertNode(probe)
+
+  const caretRect = probe.getBoundingClientRect()
+  const rootRect = root.getBoundingClientRect()
+
+  const restored = document.createRange()
+  restored.setStartBefore(probe)
+  restored.collapse(true)
+  probe.remove()
+  sel.removeAllRanges()
+  sel.addRange(restored)
+
+  const pad = 4
+  if (caretRect.height > 0 && rootRect.height > 0) {
+    if (caretRect.bottom > rootRect.bottom - pad) {
+      root.scrollTop += caretRect.bottom - (rootRect.bottom - pad)
+    } else if (caretRect.top < rootRect.top + pad) {
+      root.scrollTop -= rootRect.top + pad - caretRect.top
+    }
+  }
+}
+
 function placeCaretAtEnd(root: HTMLElement) {
   root.focus({ preventScroll: true })
   const sel = window.getSelection()
@@ -194,6 +267,7 @@ export const Composer = forwardRef<
     sidecar: boolean
     posting: boolean
     onError: (msg: string) => void
+    onPreview: (src: string, name: string) => void
     onTargetChange?: (to: MentionTarget) => void
     onLayoutChange: () => void
     onSend: (
@@ -204,7 +278,18 @@ export const Composer = forwardRef<
     ) => void
   }
 >(function Composer(
-  { backendId, room, mobile, sidecar, posting, onError, onTargetChange, onLayoutChange, onSend },
+  {
+    backendId,
+    room,
+    mobile,
+    sidecar,
+    posting,
+    onError,
+    onPreview,
+    onTargetChange,
+    onLayoutChange,
+    onSend,
+  },
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null)
@@ -312,13 +397,10 @@ export const Composer = forwardRef<
   function syncFromDOM(checkMenu = true) {
     const el = editorRef.current
     if (!el) return
-    if (
-      el.childNodes.length === 1 &&
-      el.firstChild?.nodeName === 'BR' &&
-      !(el.firstChild as HTMLElement).dataset?.sentinel
-    ) {
+    if (el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') {
       el.innerHTML = ''
     }
+    normalizeSentinels(el)
     const { body, to, explicitSingle, hasMessageText } = extractDraft(el, present)
     const isBlank = body.length === 0 && !el.querySelector('[data-mention]')
     setEmpty(isBlank)
@@ -570,7 +652,14 @@ export const Composer = forwardRef<
         <div className="draftImages">
           {images.map((img) => (
             <div key={img.id} className="draftThumb">
-              <img src={img.dataUrl} alt={img.name} />
+              <button
+                type="button"
+                className="previewThumb"
+                aria-label={'预览图片 ' + img.name}
+                onClick={() => onPreview(img.dataUrl, img.name)}
+              >
+                <img src={img.dataUrl} alt={img.name} />
+              </button>
               <button
                 type="button"
                 aria-label={'移除图片 ' + img.name}
@@ -643,7 +732,11 @@ export const Composer = forwardRef<
               }
             }
             range.insertNode(frag)
+            const root = editorRef.current
             if (lastNode) {
+              if (root && lastNode.nodeName === 'BR') {
+                ensureTrailingSentinel(root, lastNode as HTMLBRElement)
+              }
               if (lastNode.nodeType === Node.TEXT_NODE) {
                 placeCaret(lastNode, (lastNode as Text).data.length)
               } else if (lastNode.parentNode) {
@@ -654,6 +747,7 @@ export const Composer = forwardRef<
               }
             }
             syncFromDOM(true)
+            if (root) scrollCaretIntoView(root)
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || composingRef.current) return
@@ -737,18 +831,12 @@ export const Composer = forwardRef<
               r.deleteContents()
               const br = document.createElement('br')
               r.insertNode(br)
+              ensureTrailingSentinel(root, br)
               const parent = br.parentNode!
-              const next = br.nextSibling
-              const needSentinel =
-                !next || (next.nodeType === Node.TEXT_NODE && !(next as Text).data)
-              if (needSentinel && !root.querySelector('[data-sentinel="1"]')) {
-                const sentinel = document.createElement('br')
-                sentinel.dataset.sentinel = '1'
-                parent.insertBefore(sentinel, br.nextSibling)
-              }
               const idx = Array.from(parent.childNodes).indexOf(br)
               placeCaret(parent, idx + 1)
               syncFromDOM(false)
+              scrollCaretIntoView(root)
             }
           }}
         />
@@ -767,7 +855,7 @@ export const Composer = forwardRef<
       {!mobile && (
         <div className="controls">
           {attachButton}
-          <span className="hint">@ 指定成员 · 支持粘贴图片 · Enter 发送 · Shift + Enter 换行</span>
+          <span className="hint">Shift + Enter 换行</span>
           <button
             type="button"
             aria-label="发送消息"

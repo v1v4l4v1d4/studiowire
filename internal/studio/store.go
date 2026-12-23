@@ -113,13 +113,14 @@ type Service struct {
 }
 
 var (
-	ErrConflict = errors.New("会话已被占用，或工作室成员不可变更")
-	ErrMissing  = errors.New("当前会话未加入活动工作室")
-	ErrBody     = errors.New("请提供 1 至 12000 字的消息（或图片）和有效的请求 ID")
-	ErrReuse    = errors.New("同一个请求 ID 已用于其他消息")
-	keyPattern  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
-	dayPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	filePattern = regexp.MustCompile(`^[a-f0-9-]{36}\.(png|jpg|gif|webp)$`)
+	ErrConflict    = errors.New("会话已被占用，或工作室成员不可变更")
+	ErrNotArchived = errors.New("请先归档工作室后再删除")
+	ErrMissing     = errors.New("当前会话未加入活动工作室")
+	ErrBody        = errors.New("请提供 1 至 12000 字的消息（或图片）和有效的请求 ID")
+	ErrReuse       = errors.New("同一个请求 ID 已用于其他消息")
+	keyPattern     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
+	dayPattern     = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	filePattern    = regexp.MustCompile(`^[a-f0-9-]{36}\.(png|jpg|gif|webp)$`)
 )
 
 func Open(path string, d Desktop) (*Service, error) {
@@ -236,6 +237,9 @@ func (s *Service) resolveSpec(side string, spec MemberSpec, catalog Catalog) (Se
 	}
 	if spec.Empty() {
 		return Session{}, false, nil
+	}
+	if side == Codex && spec.ProjectID != "" {
+		return Session{}, false, errors.New("Codex 仅支持选择已有会话")
 	}
 	if errMsg := catalog.Errors[side]; errMsg != "" {
 		return Session{}, false, errors.New(errMsg)
@@ -554,6 +558,72 @@ func (s *Service) Archive(id string) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrConflict
+	}
+	return nil
+}
+
+func (s *Service) Delete(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var archived int
+	if err := tx.QueryRow("SELECT archived FROM rooms WHERE id=?", id).Scan(&archived); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMissing
+		}
+		return err
+	}
+	if archived == 0 {
+		return ErrNotArchived
+	}
+
+	rows, err := tx.Query("SELECT images FROM messages WHERE room=? AND images<>'' AND images<>'[]'", id)
+	if err != nil {
+		return err
+	}
+	var mediaIDs []string
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			rows.Close()
+			return err
+		}
+		var imgs []Image
+		if json.Unmarshal([]byte(raw), &imgs) == nil {
+			for _, img := range imgs {
+				if img.ID != "" {
+					mediaIDs = append(mediaIDs, img.ID)
+				}
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec("DELETE FROM messages WHERE room=?", id); err != nil {
+		return err
+	}
+	res, err := tx.Exec("DELETE FROM rooms WHERE id=? AND archived=1", id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotArchived
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	for _, mid := range mediaIDs {
+		day, file, ok := strings.Cut(mid, "/")
+		if ok && dayPattern.MatchString(day) && filePattern.MatchString(file) {
+			_ = os.Remove(filepath.Join(s.mediaDir, day, file))
+		}
 	}
 	return nil
 }
