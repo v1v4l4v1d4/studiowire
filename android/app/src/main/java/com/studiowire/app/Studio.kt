@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -124,7 +125,6 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
         selected = n.id
         prefs.edit().putString(prefix + "node", n.id).apply()
         current = ""
-        drawer = false
     }
     fun open(id: String) { current = id; drawer = false }
     fun editor(r: Room?) { editTarget = r; editing = true; drawer = false }
@@ -200,7 +200,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                     else if (node != null && rooms == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else if (list.isEmpty()) Text(if (node == null) "尚未添加节点" else "还没有工作室", color = Muted)
                 }
-                if (node?.online == true) roomRows(list, "", read, ::open)
+                if (node?.online == true) roomRows(list, null, read, ::open)
             }
         }
     } else key(key, current) {
@@ -211,28 +211,36 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                     prefs.edit().putLong(key + room.id, id).apply()
                 }
             })
-        if (drawer) {
-            BackHandler { drawer = false }
-            Box(Modifier.fillMaxSize().background(Ink.copy(alpha = .35f)).clickable(
-                interactionSource = null, indication = null) { drawer = false })
-            Column(Modifier.safeDrawingPadding().padding(8.dp).width(288.dp).fillMaxHeight()
-                .panel(Rail, 24).clickable(interactionSource = null, indication = null) {}.padding(horizontal = 12.dp)) {
-                BrandLine("StudioWire") { IconButton({ drawer = false }) { Icon(Icons.Default.Close, "收起侧栏") } }
-                CreateButton(Modifier.fillMaxWidth()) { editor(null) }
-                Text("工作室  ${list.count { !it.archived }}", Modifier.padding(6.dp, 8.dp), fontSize = 12.sp, color = Muted)
-                LazyColumn(Modifier.weight(1f)) { roomRows(list, room.id, read, ::open) }
-                HorizontalDivider()
-                TextButton({ help = true }) { Text("ⓘ  使用说明") }
-                Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).panel(Color.White, 12, false).clickable {
-                        drawer = false; current = ""; console = true
-                    }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(node?.name.orEmpty(), Modifier.weight(1f), fontWeight = FontWeight.Bold, maxLines = 1)
-                        Icon(Icons.Default.KeyboardArrowDown, "节点控制台")
+    }
+    if (drawer && node != null) {
+        BackHandler { drawer = false }
+        Box(Modifier.fillMaxSize().background(Ink.copy(alpha = .35f)).clickable(
+            interactionSource = null, indication = null) { drawer = false })
+        Column(Modifier.safeDrawingPadding().padding(8.dp).width(288.dp).fillMaxHeight()
+            .panel(Rail, 24).clickable(interactionSource = null, indication = null) {}.padding(horizontal = 12.dp)) {
+            BrandLine("StudioWire") { IconButton({ drawer = false }) { Icon(Icons.Default.Close, "收起侧栏") } }
+            if (node.online) CreateButton(Modifier.fillMaxWidth()) { editor(null) }
+            Text("工作室  ${list.count { !it.archived }}", Modifier.padding(6.dp, 8.dp), fontSize = 12.sp, color = Muted)
+            key(nodeId) {
+                LazyColumn(Modifier.weight(1f)) {
+                    when {
+                        notice.isNotEmpty() -> item { Text(notice, color = Red, fontSize = 13.sp) }
+                        rooms == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        list.isEmpty() -> item { Text("还没有工作室", color = Muted) }
                     }
-                    Text(if (rooms?.sidecar == true) "● Sidecar" else "○ Sidecar", Modifier.padding(start = 10.dp),
-                        color = if (rooms?.sidecar == true) Green else Muted, fontSize = 12.sp)
+                    if (node.online) roomRows(list, current, read, ::open)
                 }
+            }
+            HorizontalDivider()
+            TextButton({ help = true }) { Text("ⓘ  使用说明") }
+            Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                NodeSwitcher(account.nodes, node, ::select, openConsole = {
+                    drawer = false
+                    current = ""
+                    console = true
+                }, modifier = Modifier.weight(1f))
+                Text(if (rooms?.sidecar == true) "● Sidecar" else "○ Sidecar", Modifier.padding(start = 10.dp),
+                    color = if (rooms?.sidecar == true) Green else Muted, fontSize = 12.sp)
             }
         }
     }
@@ -243,7 +251,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
         reload++
     }
     if (help) AlertDialog({ help = false }, title = { Text("使用说明") },
-        text = { Text("在首页切换节点或创建工作室。控制台可查看和移除节点。每个 Agent 可绑定一个会话。\n\n默认发送给全体成员，点头像或输入 @ 可指定收件人。发送后保留单个提及，删掉即可恢复群发。\n\n点消息的投递状态查看详情。归档会保留消息并释放绑定。") },
+        text = { Text("在首页或侧边栏左下角切换节点。控制台可查看和移除节点。每个 Agent 可绑定一个会话。\n\n默认发送给全体成员，点头像或输入 @ 可指定收件人。发送后保留单个提及，删掉即可恢复群发。\n\n点消息的投递状态查看详情。归档会保留消息并释放绑定。") },
         confirmButton = { TextButton({ help = false }) { Text("知道了") } })
     if (leaving) Confirm("退出登录？", account.email, "退出", { leaving = false }) { leaving = false; logout() }
     confirm?.let { r ->
@@ -265,6 +273,47 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
 @Composable
 private fun Online(node: Node) {
     Text(if (node.online) "● 在线" else "○ 离线", color = if (node.online) Green else Muted, fontSize = 12.sp)
+}
+
+@Composable
+private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit,
+                         openConsole: () -> Unit, modifier: Modifier = Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(Modifier.fillMaxWidth().panel(Color.White, 12, false).clickable { expanded = true }
+            .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(active.name, Modifier.weight(1f), fontWeight = FontWeight.Bold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            Icon(if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp, "切换节点")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.width(258.dp).heightIn(max = 360.dp), offset = DpOffset(0.dp, 6.dp),
+            shape = round, border = stroke, containerColor = Color.White) {
+            nodes.forEach { node ->
+                val current = node.id == active.id
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(node.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (current) FontWeight.Bold else FontWeight.Normal)
+                            Online(node)
+                        }
+                    },
+                    leadingIcon = {
+                        if (current) Icon(Icons.Default.Check, "当前节点", Modifier.size(20.dp))
+                    },
+                    modifier = Modifier.background(if (current) Rail else Color.Transparent),
+                    onClick = {
+                        expanded = false
+                        if (!current) select(node)
+                    })
+            }
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text("控制台") },
+                leadingIcon = { Icon(Icons.Default.Settings, null, Modifier.size(20.dp)) },
+                onClick = { expanded = false; openConsole() })
+        }
+    }
 }
 
 @Composable
@@ -351,7 +400,7 @@ private fun CreateButton(modifier: Modifier = Modifier, action: () -> Unit) {
     }
 }
 
-private fun LazyListScope.roomRows(rooms: List<Room>, selected: String, read: Map<String, Long>, open: (String) -> Unit) {
+private fun LazyListScope.roomRows(rooms: List<Room>, selected: String?, read: Map<String, Long>, open: (String) -> Unit) {
     items(rooms.filterNot { it.archived }, key = { it.id }) {
         RoomRow(it, selected, it.incoming > (read[it.id] ?: it.incoming), open)
     }
@@ -366,22 +415,22 @@ private fun LazyListScope.roomRows(rooms: List<Room>, selected: String, read: Ma
 }
 
 @Composable
-private fun RoomRow(r: Room, selected: String, unread: Boolean, open: (String) -> Unit) {
+private fun RoomRow(r: Room, selected: String?, unread: Boolean, open: (String) -> Unit) {
     val sub = r.members.values.map { it.project }.filter { it.isNotBlank() }.distinct().joinToString(" × ")
     val style = when {
         r.id == selected -> Modifier.panel(Color.White, 11)
-        selected.isEmpty() -> Modifier.panel(Color.White, 13, false)
+        selected == null -> Modifier.panel(Color.White, 13, false)
         else -> Modifier.clip(RoundedCornerShape(10.dp))
     }
-    Row(Modifier.fillMaxWidth().padding(bottom = if (selected.isEmpty()) 8.dp else 4.dp).then(style)
-        .clickable { open(r.id) }.heightIn(min = if (selected.isEmpty()) 59.dp else 48.dp)
+    Row(Modifier.fillMaxWidth().padding(bottom = if (selected == null) 8.dp else 4.dp).then(style)
+        .clickable { open(r.id) }.heightIn(min = if (selected == null) 59.dp else 48.dp)
         .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         val size = when (r.members.size) { 1 -> 31; 2 -> 24; else -> 20 }
         Box(Modifier.width(50.dp), contentAlignment = Alignment.CenterStart) {
             Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) { r.members.keys.forEach { Avatar(it, size) } }
         }
         Column(Modifier.weight(1f).padding(start = 5.dp)) {
-            Text(r.name, fontSize = if (selected.isEmpty()) 16.sp else 14.sp, lineHeight = 19.sp,
+            Text(r.name, fontSize = if (selected == null) 16.sp else 14.sp, lineHeight = 19.sp,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (sub.isNotBlank() && !sub.equals(r.name, true)) Text(sub, fontSize = 11.sp, lineHeight = 15.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
