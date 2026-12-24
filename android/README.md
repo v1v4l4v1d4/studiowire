@@ -1,0 +1,20 @@
+# StudioWire Android
+
+支持 Android 8.0 及以上。所有页面使用 Jetpack Compose。聊天正文由原生 TextView 通过 Markwon 和 JLatexMath 渲染 Markdown、表格与公式。应用直接访问 Hub 的账号、节点和工作室 API，前台按工作室版本号刷新消息，切到后台后停止轮询。
+
+- 首页可添加和切换节点、创建和打开工作室。「控制台」仅列出节点及在线状态，移除节点前会再次确认。点聊天标题可改名、查看会话 ID 和管理成员。归档后可查看历史记录或永久删除。
+- 输入框自动增高至五行，右上角可展开。支持粘贴和选取图片、点按预览、双击或双指缩放。单独提及一位成员时按账号、节点和工作室记忆收件人。退出工作室会清空草稿。
+- Google 登录使用系统浏览器。应用生成一次性验证值，Hub 完成 Google 授权后通过 `studiowire://login` 返回临时码。只有持有验证值的应用可以兑换登录会话。备用方式是在登录页填写邮箱和 Hub 生成的一次性登录码。
+- 登录态保存在应用私有目录，按 Hub 地址隔离。首次从 1.0.x 升级时通过 CookieManager 迁移旧登录态，后续请求直接使用原生 HTTP 客户端。
+
+控制台底部显示应用版本号和构建时的 Git 短提交号。Android 目录有未提交的改动时，提交号带有 `-dirty` 后缀。缺少 Git 信息时显示「未知」。
+
+配置 Android SDK 35 和 JDK 17 或更新版本，在本目录执行以下命令。自行部署时指定与服务器一致的 HTTPS 来源，末尾不带斜线。
+
+```sh
+./gradlew testDebugUnitTest lintDebug
+./gradlew -PstudioHub=https://hub.example.com:12345 assembleDebug
+./gradlew -PstudioHub=https://hub.example.com:12345 assembleRelease
+```
+
+Release 产物在 `app/build/outputs/apk/release/app-release-unsigned.apk`。使用 Android SDK 的 `apksigner sign` 签名并以 `apksigner verify` 检查。后续覆盖安装使用同一把签名密钥并递增 versionCode。签名密钥和口令保存在仓库外。

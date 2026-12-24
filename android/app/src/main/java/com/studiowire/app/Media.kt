@@ -1,0 +1,135 @@
+package com.studiowire.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+class Photo(val name: String, val data: ByteArray)
+
+suspend fun readPhoto(context: Context, uri: Uri): Photo = withContext(Dispatchers.IO) {
+    if (uri.scheme != "content") throw HubError("请选择设备上的图片")
+    val resolver = context.contentResolver
+    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    } ?: "image"
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(32768)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            if (output.size() + n > 10 * 1024 * 1024) throw HubError("单张图片不能超过 10 MB")
+            output.write(buffer, 0, n)
+        }
+        output.toByteArray()
+    } ?: throw HubError("无法读取图片")
+    val info = bounds(bytes)
+    if (info.outMimeType !in setOf("image/png", "image/jpeg", "image/webp", "image/gif") || info.outWidth <= 0)
+        throw HubError("仅支持 PNG、JPG、WEBP 或 GIF 图片")
+    Photo(name, bytes)
+}
+
+private fun bounds(bytes: ByteArray) = BitmapFactory.Options().apply {
+    inJustDecodeBounds = true
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, this)
+}
+
+private fun decode(bytes: ByteArray, max: Int): Bitmap? {
+    val options = bounds(bytes)
+    options.inJustDecodeBounds = false
+    options.inSampleSize = 1
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > max) options.inSampleSize *= 2
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    val angle = runCatching {
+        when (ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+            3 -> 180f
+            6 -> 90f
+            8 -> 270f
+            else -> 0f
+        }
+    }.getOrDefault(0f)
+    return if (angle == 0f) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height,
+        Matrix().apply { postRotate(angle) }, true)
+}
+
+@Composable
+fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = false, bytes: suspend () -> ByteArray) {
+    var preview by remember(id) { mutableStateOf(false) }
+    var retry by remember(id) { mutableIntStateOf(0) }
+    var failed by remember(id) { mutableStateOf(false) }
+    var image by remember(id) { mutableStateOf<Bitmap?>(null) }
+    var fullSize by remember(id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(id, retry, preview) {
+        if (!preview) {
+            fullSize = null
+            if (image != null) return@LaunchedEffect
+        }
+        failed = false
+        try {
+            val data = bytes()
+            val decoded = withContext(Dispatchers.Default) { decode(data, if (preview) 2560 else if (draft) 224 else 768) }
+            if (preview) fullSize = decoded else image = decoded
+            failed = decoded == null
+        } catch (e: Exception) { e.notice(); failed = true }
+    }
+    Box(modifier.clip(RoundedCornerShape(10.dp)).background(Ink.copy(alpha = .06f))
+        .clickable { if (failed) retry++ else preview = true }, contentAlignment = Alignment.Center) {
+        val bitmap = image
+        when {
+            bitmap != null -> Image(bitmap.asImageBitmap(), name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            failed -> Text("重试")
+            else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+        }
+    }
+    if (preview) Dialog({ preview = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        var zoom by remember { mutableFloatStateOf(1f) }
+        var pan by remember { mutableStateOf(Offset.Zero) }
+        Box(Modifier.fillMaxSize().background(Color(0xFF101016)).safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            (fullSize ?: image)?.let {
+                Image(it.asImageBitmap(), name, Modifier.fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onDoubleTap = { zoom = if (zoom > 1f) 1f else 2.5f; pan = Offset.Zero },
+                            onTap = { preview = false })
+                    }.pointerInput(Unit) {
+                        detectTransformGestures { _, shift, scale, _ ->
+                            zoom = (zoom * scale).coerceIn(1f, 6f)
+                            val x = size.width * (zoom - 1) / 2
+                            val y = size.height * (zoom - 1) / 2
+                            pan = Offset((pan.x + shift.x).coerceIn(-x, x), (pan.y + shift.y).coerceIn(-y, y))
+                        }
+                    }.graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y })
+            }
+            if (image == null && !failed) CircularProgressIndicator(color = Sun)
+            if (failed) TextButton({ retry++ }) { Text("重新加载", color = Sun) }
+            IconButton({ preview = false }, Modifier.align(Alignment.TopEnd)) { Icon(Icons.Default.Close, "关闭预览", tint = Color.White) }
+        }
+    }
+}

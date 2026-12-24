@@ -1,0 +1,48 @@
+plugins {
+    id("com.android.application") version "8.10.1"
+    id("org.jetbrains.kotlin.android") version "2.3.21"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.3.21"
+}
+
+// Read at build time so the footer follows the checkout, including local Android edits.
+fun git(vararg args: String): String = runCatching {
+    providers.exec {
+        workingDir(rootDir)
+        commandLine("git", *args)
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+
+val commit = git("rev-parse", "--short=8", "HEAD").ifBlank { "未知" }
+val modified = git("status", "--porcelain", "--", ".").isNotEmpty()
+
+android {
+    namespace = "com.studiowire.app"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "com.studiowire.app"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 6
+        versionName = "1.1.1"
+        buildConfigField("String", "GIT_COMMIT", "\"" + commit + (if (modified) "-dirty" else "") + "\"")
+        buildConfigField("String", "HUB", "\"" + providers.gradleProperty("studioHub").getOrElse("https://nb.hehigh.com:12345") + "\"")
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true; buildConfig = true }
+}
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+dependencies {
+    implementation("androidx.exifinterface:exifinterface:1.4.1")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.compose.material3:material3:1.4.0")
+    implementation("androidx.compose.foundation:foundation:1.11.2")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
+    for (module in listOf("core", "ext-tables", "ext-strikethrough", "ext-latex", "inline-parser")) {
+        implementation("io.noties.markwon:$module:4.6.2")
+    }
+    testImplementation("junit:junit:4.13.2")
+}

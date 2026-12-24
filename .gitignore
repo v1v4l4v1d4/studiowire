@@ -6,3 +6,10 @@
 *.sqlite*
 .DS_Store
 .env
+/android/.gradle/
+/android/.kotlin/
+/android/**/build/
+/android/local.properties
+/android/.idea/
+*.jks
+*.keystore

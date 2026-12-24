@@ -1,0 +1,191 @@
+package com.studiowire.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import android.util.Base64
+import android.util.Base64OutputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Node(val id: String, val name: String, val online: Boolean)
+data class Account(val email: String, val nodes: List<Node>, val google: Boolean)
+data class Session(val id: String, val project: String, val path: String, val title: String, val projectId: String)
+data class Project(val id: String, val name: String, val path: String, val sessions: List<Session>)
+data class Catalog(val id: String, val available: Boolean, val canCreate: Boolean, val error: String, val projects: List<Project>)
+data class Room(val id: String, val name: String, val members: Map<String, Session>, val archived: Boolean,
+                val revision: Long, val incoming: Long)
+data class Rooms(val list: List<Room>, val sidecar: Boolean)
+data class Attachment(val id: String, val name: String)
+data class Delivery(val to: String, val status: String, val detail: String)
+data class Message(val id: Long, val time: Long, val from: String, val to: String, val body: String,
+                   val photos: List<Attachment>, val receipt: Delivery, val deliveries: List<Delivery>)
+class HubError(message: String) : Exception(message)
+
+private fun <T> JSONArray?.objects(parse: (JSONObject) -> T): List<T> =
+    if (this == null) emptyList() else List(length()) { parse(getJSONObject(it)) }
+
+private fun session(j: JSONObject) = Session(j.getString("id"), j.optString("project"), j.optString("path"),
+    j.optString("title"), j.optString("project_id"))
+
+private fun room(j: JSONObject): Room {
+    val members = j.getJSONObject("members")
+    return Room(j.getString("id"), j.getString("name"),
+        members.keys().asSequence().sortedBy { agents.indexOf(it) }.associateWith { session(members.getJSONObject(it)) },
+        j.optBoolean("archived"), j.optLong("revision"), j.optLong("last_incoming_id"))
+}
+
+private fun delivery(j: JSONObject) = Delivery(j.getString("to"), j.getString("status"), j.optString("detail"))
+private fun message(j: JSONObject) = Message(j.getLong("id"), j.getLong("time"), j.getString("from"),
+    j.getString("to"), j.getString("body"), j.optJSONArray("images").objects {
+        Attachment(it.getString("id"), it.getString("name"))
+    }, delivery(j), j.optJSONArray("deliveries").objects(::delivery))
+
+object Hub {
+    const val origin = BuildConfig.HUB
+    private lateinit var auth: SharedPreferences
+    private val cookie = if (origin.startsWith("https://")) "__Secure-sw_session=" else "sw_session="
+
+    fun init(context: Context) {
+        auth = context.getSharedPreferences("hub", Context.MODE_PRIVATE)
+        // Import the previous app's login once on upgrade. New installs never open the old store.
+        if (auth.contains(origin)) return
+        val old = if (!context.dataDir.resolve("app_webview").isDirectory) "" else runCatching {
+            val store = android.webkit.CookieManager.getInstance()
+            val value = store.getCookie("$origin/hub/me").orEmpty().split(';').map { it.trim() }
+                .firstOrNull { it.startsWith(cookie) }.orEmpty()
+            store.setCookie("$origin/hub/", "$cookie; Max-Age=0; Path=/hub/; Secure; HttpOnly")
+            store.flush()
+            value
+        }.getOrDefault("")
+        auth.edit().putString(origin, old).apply()
+    }
+
+    private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_PADDING or Base64.NO_WRAP or Base64.URL_SAFE)
+    fun verifier() = encode(ByteArray(32).also { SecureRandom().nextBytes(it) })
+    fun challenge(verifier: String) = encode(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+
+    private suspend fun request(path: String, write: ((OutputStream) -> Unit)? = null): ByteArray = withContext(Dispatchers.IO) {
+        val connection = URL("$origin/hub/$path").openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 12000
+            connection.readTimeout = 90000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("X-StudioWire", "1")
+            val session = auth.getString(origin, "").orEmpty()
+            if (session.isNotEmpty()) connection.setRequestProperty("Cookie", session)
+            if (write != null) {
+                connection.doOutput = true
+                connection.setChunkedStreamingMode(65536)
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.buffered().use(write)
+            }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                val error = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw HubError(runCatching { JSONObject(error).getString("error") }.getOrDefault("连接失败 ($status)"))
+            }
+            if (path == "login" || path == "logout") {
+                val value = connection.getHeaderField("Set-Cookie").orEmpty().substringBefore(';')
+                if (path == "login" && !value.startsWith(cookie)) throw HubError("无法获取登录凭据")
+                auth.edit().putString(origin, if (path == "login") value else "").apply()
+            }
+            connection.inputStream.use { it.readBytes() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private suspend fun json(path: String, data: JSONObject? = null) = withContext(Dispatchers.IO) {
+        val bytes = if (data == null) request(path) else request(path) { it.write(data.toString().toByteArray()) }
+        if (bytes.isEmpty()) JSONObject() else JSONObject(String(bytes))
+    }
+
+    suspend fun login(code: String, email: String = "", verifier: String = "") {
+        json("login", JSONObject().put("email", email.trim()).put("code", code.trim()).put("verifier", verifier))
+    }
+    suspend fun logout() { json("logout", JSONObject()) }
+    suspend fun account(): Account {
+        val j = json("me")
+        return Account(j.optString("email"), j.optJSONArray("nodes").objects {
+            Node(it.getString("id"), it.getString("name"), it.getBoolean("online"))
+        }, j.optBoolean("google"))
+    }
+    suspend fun enroll(): String {
+        val j = json("enroll", JSONObject())
+        return "studiowire node join --hub " + j.getString("hub") + " --token " + j.getString("token")
+    }
+    suspend fun remove(node: String) { json("nodes/${Uri.encode(node)}/remove", JSONObject()) }
+
+    class Api(node: String) {
+        private val base = "nodes/${Uri.encode(node)}/api/"
+        private fun roomPath(id: String) = base + "rooms/" + Uri.encode(id)
+
+        suspend fun rooms(): Rooms {
+            val j = json(base + "rooms")
+            return Rooms(j.optJSONArray("rooms").objects(::room), j.optBoolean("sidecar"))
+        }
+        suspend fun catalog() = withContext(Dispatchers.Default) {
+            json(base + "sessions").optJSONArray("agents").objects { a ->
+                Catalog(a.getString("id"), a.optBoolean("available"), a.optBoolean("can_create"), a.optString("error"),
+                    a.optJSONArray("projects").objects { p ->
+                        Project(p.getString("id"), p.getString("name"), p.optString("path"), p.optJSONArray("sessions").objects(::session))
+                    })
+            }
+        }
+        suspend fun save(old: Room?, name: String, selection: Map<String, Session>, prompt: String): Room {
+            val changes = JSONObject()
+            for (id in selection.keys + old?.members.orEmpty().keys) {
+                val s = selection[id]
+                if (s != null && s.id == old?.members?.get(id)?.id) continue
+                changes.put(id, when {
+                    s == null -> JSONObject()
+                    s.id.isEmpty() -> JSONObject().put("project_id", s.projectId)
+                    else -> JSONObject().put("session_id", s.id)
+                })
+            }
+            val body = JSONObject().put("initial_prompt", prompt.trim())
+            if (old == null) return room(json(base + "rooms", body.put("name", name.trim()).put("members", changes)))
+            var result = old
+            if (name.trim() != old.name) result = room(json(roomPath(old.id) + "/name", JSONObject().put("name", name.trim())))
+            if (changes.length() > 0) result = room(json(roomPath(old.id) + "/members", body.put("changes", changes)))
+            return result
+        }
+        suspend fun archiveOrDelete(r: Room) {
+            json(roomPath(r.id) + if (r.archived) "/delete" else "/archive", JSONObject())
+        }
+        suspend fun history(id: String, mine: Boolean, before: Long? = null) = withContext(Dispatchers.Default) {
+            val query = listOfNotNull(if (mine) "filter=mine" else null, before?.let { "before=$it" })
+            val url = roomPath(id) + "/messages" + if (query.isEmpty()) "" else query.joinToString("&", "?")
+            val raw = String(request(url))
+            if (raw == "null") emptyList() else JSONArray(raw).objects(::message)
+        }
+        suspend fun image(id: String): ByteArray {
+            require(id.matches(Regex("""[\d-]+/[\w-]+\.\w+""")))
+            return request(base + "media/" + id)
+        }
+        suspend fun send(id: String, key: String, to: String, body: String, photos: List<Photo>): Message {
+            // Encode directly into the request so four large photos don't require a second full JSON copy.
+            val bytes = request(roomPath(id) + "/messages") { out ->
+                fun emit(s: String) = out.write(s.toByteArray())
+                val fields = JSONObject().put("to", to).put("body", body).put("key", key)
+                emit(fields.toString().dropLast(1) + ",\"images\":[")
+                photos.forEachIndexed { i, photo ->
+                    if (i > 0) emit(",")
+                    emit("{\"name\":" + JSONObject.quote(photo.name) + ",\"data\":\"")
+                    Base64OutputStream(out, Base64.NO_WRAP or Base64.NO_CLOSE).use { it.write(photo.data) }
+                    emit("\"}")
+                }
+                emit("]}")
+            }
+            return message(JSONObject(String(bytes)))
+        }
+    }
+}
