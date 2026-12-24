@@ -165,7 +165,9 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
         1f to Color.Transparent)).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(menu) { WireIcon(R.drawable.ic_menu, "工作室列表", tint = Ink) }
-        Row(Modifier.weight(1f).clip(round).clickable(onClick = edit).padding(vertical = 10.dp),
+        // Messages scroll behind the translucent title. Keep taps from reaching them.
+        Row(Modifier.weight(1f).heightIn(min = 48.dp).pointerInput(Unit) { detectTapGestures() }
+            .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(room.name, Modifier.weight(1f, fill = false), fontSize = 17.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -199,7 +201,7 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
                 WireIcon(R.drawable.ic_ellipsis, "工作室更多操作", tint = Ink)
             }
             DropdownMenu(dropdown == "more", { dropdown = "" }, containerColor = Color.White) {
-                DropdownMenuItem(text = { Text(if (room.archived) "工作室信息" else "管理成员与名称") },
+                DropdownMenuItem(text = { Text(if (room.archived) "工作室信息" else "管理") },
                     onClick = { dropdown = ""; edit() })
                 DropdownMenuItem(text = { Text(if (room.archived) "永久删除" else "归档工作室", color = Red) },
                     onClick = { dropdown = ""; archive() })
