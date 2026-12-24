@@ -22,8 +22,8 @@ android {
         applicationId = "com.studiowire.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.1.3"
+        versionCode = 9
+        versionName = "1.1.4"
         buildConfigField("String", "GIT_COMMIT", "\"" + commit + (if (modified) "-dirty" else "") + "\"")
         buildConfigField("String", "HUB", "\"" + providers.gradleProperty("studioHub").getOrElse("https://nb.hehigh.com:12345") + "\"")
     }

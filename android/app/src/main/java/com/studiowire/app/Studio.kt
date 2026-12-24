@@ -175,12 +175,11 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
     }
     val list = rooms?.list.orEmpty()
     if (console) {
-        NodeConsole(account.nodes, error, refresh, close = { console = false })
+        NodeConsole(account.nodes, error, refresh, close = { console = false }, requestLogout = { leaving = true })
     } else if (room == null) {
         Column(Modifier.screen(Paper).padding(horizontal = 16.dp)) {
             BrandLine("StudioWire") {
                 TextButton({ console = true }) { Text("控制台") }
-                TextButton({ leaving = true }) { Text("退出") }
             }
             Text(account.email, color = Muted, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
@@ -332,7 +331,8 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
 }
 
 @Composable
-private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () -> Unit, close: () -> Unit) {
+private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () -> Unit,
+                        close: () -> Unit, requestLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     var remove by remember { mutableStateOf<Node?>(null) }
     var error by remember { mutableStateOf("") }
@@ -363,6 +363,11 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
                     }
                 }
             }
+        }
+        OutlinedButton(onClick = requestLogout, enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = round, border = stroke,
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = Red)) {
+            Text("退出登录", fontSize = 15.sp, fontWeight = FontWeight.Bold)
         }
         SelectionContainer(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp)) {
             Text("StudioWire v${BuildConfig.VERSION_NAME}  ·  Commit ${BuildConfig.GIT_COMMIT}",
