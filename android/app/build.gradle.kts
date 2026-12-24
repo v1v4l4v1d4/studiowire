@@ -22,8 +22,8 @@ android {
         applicationId = "com.studiowire.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.1.2"
+        versionCode = 8
+        versionName = "1.1.3"
         buildConfigField("String", "GIT_COMMIT", "\"" + commit + (if (modified) "-dirty" else "") + "\"")
         buildConfigField("String", "HUB", "\"" + providers.gradleProperty("studioHub").getOrElse("https://nb.hehigh.com:12345") + "\"")
     }
@@ -39,7 +39,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.foundation:foundation:1.11.2")
-    implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     for (module in listOf("core", "ext-tables", "ext-strikethrough", "ext-latex", "inline-parser")) {
         implementation("io.noties.markwon:$module:4.6.2")

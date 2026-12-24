@@ -3,9 +3,6 @@ package com.studiowire.app
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -15,6 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -131,9 +129,12 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                     }
                 }
                 Header(room, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive)
-                if (!atBottom) Text("↓  回到最新", Modifier.align(Alignment.BottomEnd).padding(12.dp)
+                if (!atBottom) Row(Modifier.align(Alignment.BottomEnd).padding(12.dp)
                     .panel(Sun, 14).clickable { scope.launch { scroll.scrollToItem(0) } }.padding(14.dp, 11.dp),
-                    fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    verticalAlignment = Alignment.CenterVertically) {
+                    WireIcon(R.drawable.ic_arrow_down, size = 16)
+                    Text("回到最新", Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
             }
         }
         if (room.archived) Text("已归档 · 仅供查阅", Modifier.fillMaxWidth().background(Paper).padding(16.dp), color = Muted)
@@ -151,24 +152,40 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
     var dropdown by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
         1f to Color.Transparent)).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(menu) { Icon(Icons.Default.Menu, "工作室列表") }
+        IconButton(menu) { WireIcon(R.drawable.ic_menu, "工作室列表", tint = Ink) }
         Row(Modifier.weight(1f).clip(round).clickable(onClick = edit).padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(room.name, Modifier.weight(1f, fill = false), fontSize = 17.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("  (${room.members.size + 1})", color = Muted, fontSize = 13.sp)
+            Text("  (${room.members.size + 1})", color = Muted, fontSize = 13.sp, maxLines = 1)
         }
         Box {
-            if (mine) TextButton({ dropdown = "filter" }) { Text("我参与", color = Green) }
-            else IconButton({ dropdown = "filter" }) { Icon(Icons.AutoMirrored.Filled.List, "筛选消息") }
+            if (mine) {
+                Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(round).clickable { dropdown = "filter" },
+                    contentAlignment = Alignment.Center) {
+                    Row(Modifier.panel(Color(0xFFEEE8FF), 10, false).padding(9.dp, 7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        WireIcon(R.drawable.ic_list_filter, "筛选消息，当前为我参与", tint = Ink)
+                        if (LocalDensity.current.fontScale <= 1.5f) {
+                            Text("我参与", Modifier.padding(start = 5.dp), maxLines = 1, fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else IconButton({ dropdown = "filter" }) {
+                WireIcon(R.drawable.ic_list_filter, "筛选消息", tint = Ink)
+            }
             DropdownMenu(dropdown == "filter", { dropdown = "" }, containerColor = Color.White) {
-                for (value in listOf(false, true)) DropdownMenuItem(text = {
-                    Text((if (mine == value) "✓  " else "    ") + if (value) "我参与的" else "全部消息")
-                }, onClick = { filter(value); dropdown = "" })
+                for (value in listOf(false, true)) DropdownMenuItem(
+                    text = { Text(if (value) "我参与的" else "全部消息") },
+                    trailingIcon = { if (mine == value) WireIcon(R.drawable.ic_check, "已选中", 15) },
+                    onClick = { filter(value); dropdown = "" })
             }
         }
         Box {
-            IconButton({ dropdown = "more" }) { Text("•••", fontWeight = FontWeight.Black) }
+            IconButton({ dropdown = "more" }) {
+                WireIcon(R.drawable.ic_ellipsis, "工作室更多操作", tint = Ink)
+            }
             DropdownMenu(dropdown == "more", { dropdown = "" }, containerColor = Color.White) {
                 DropdownMenuItem(text = { Text(if (room.archived) "工作室信息" else "管理成员与名称") },
                     onClick = { dropdown = ""; edit() })
@@ -201,7 +218,9 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
         Column(Modifier.weight(1f), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
             Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label(m.from), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text("  →  ${label(m.to)}   ${localTime(m.time).format(timeFormat)}", fontSize = 12.sp, color = Muted)
+                Spacer(Modifier.width(5.dp))
+                WireIcon(R.drawable.ic_arrow_right, size = 13, tint = Muted)
+                Text("  ${label(m.to)}   ${localTime(m.time).format(timeFormat)}", fontSize = 12.sp, color = Muted)
             }
             Column(Modifier.clip(round).background(bg).border(1.dp, Ink, round).padding(12.dp, 10.dp)) {
                 if (m.photos.isNotEmpty()) {
@@ -213,15 +232,27 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                     }
                 }
                 if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand)
-                if (long) Text(if (expand) "收起  ▴" else "展开全文  ▾",
-                    Modifier.clickable { expand = !expand }.padding(top = 9.dp), color = MentionBlue, fontSize = 13.sp)
+                if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (expand) "收起" else "展开全文", color = MentionBlue, fontSize = 13.sp)
+                    WireIcon(if (expand) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down,
+                        size = 15, tint = MentionBlue)
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val code = m.receipt.status
                 val bad = code in listOf("failed", "unknown", "not_sent")
-                if (user || code != "posted") Text((if (bad) "⚠  " else if (code == "sending") "◷  " else "✓  ") + status(code),
-                    Modifier.clip(round).clickable { details = true }.padding(vertical = 7.dp, horizontal = 3.dp),
-                    color = if (bad) Red else if (user) Green else Muted, fontSize = 12.sp)
+                if (user || code != "posted") Row(Modifier.clip(round).clickable { details = true }
+                    .padding(vertical = 7.dp, horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val icon = when {
+                        bad -> R.drawable.ic_triangle_alert
+                        code == "sending" -> R.drawable.ic_clock3
+                        else -> R.drawable.ic_check_check
+                    }
+                    val color = if (bad) Red else if (user) Green else Muted
+                    WireIcon(icon, size = 15, tint = color)
+                    Text(status(code), Modifier.padding(start = 4.dp), color = color, fontSize = 12.sp)
+                }
                 if (m.body.isNotBlank()) Text("复制", Modifier.clip(round).clickable { context.copy(m.body) }
                     .padding(horizontal = 9.dp, vertical = 7.dp), fontSize = 12.sp, color = Muted)
             }

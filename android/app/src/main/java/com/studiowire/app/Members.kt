@@ -3,9 +3,6 @@ package com.studiowire.app
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -59,7 +56,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(when { old == null -> "创建工作室"; readOnly -> "工作室信息"; else -> "管理工作室" },
                     Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                IconButton(close, enabled = !saving) { Icon(Icons.Default.Close, "关闭") }
+                IconButton(close, enabled = !saving) { WireIcon(R.drawable.ic_x, "关闭") }
             }
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), enabled = !saving && !readOnly,
                 label = { Text(if (old == null) "工作室名称（可选）" else "工作室名称") }, singleLine = true, shape = round)
@@ -70,7 +67,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
                         verticalAlignment = Alignment.CenterVertically) {
                         Avatar(id, 20)
                         Text(label(id), Modifier.padding(start = 4.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        if (id in selection) Icon(Icons.Default.Check, "已选择", Modifier.size(16.dp), tint = Green)
+                        if (id in selection) WireIcon(R.drawable.ic_check, "已选择", 16, Green)
                     }
                 }
             }
@@ -84,7 +81,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
                         if (s.id.isNotBlank()) Text(s.id, fontSize = 11.sp, color = Green)
                     }
                     if (!readOnly) IconButton({ selection = selection - tab }, enabled = !saving) {
-                        Icon(Icons.Default.Close, "移除 " + label(tab))
+                        WireIcon(R.drawable.ic_x, "移除 " + label(tab))
                     }
                 }
             }
@@ -138,7 +135,7 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
     }
     Column {
         OutlinedTextField(search, { search = it; expanded = emptySet() }, Modifier.fillMaxWidth(), shape = round,
-            singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) },
+            singleLine = true, leadingIcon = { WireIcon(R.drawable.ic_search, null) },
             placeholder = { Text("搜索项目、会话或 ID") })
         if (projects.isEmpty()) Text("没有匹配的项目或会话", Modifier.padding(12.dp), color = Muted)
         LazyColumn(Modifier.fillMaxSize()) {
@@ -148,8 +145,8 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
                     Row(Modifier.fillMaxWidth().clickable {
                         expanded = if (p.id in expanded) expanded - p.id else expanded + p.id
                     }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, if (open) "收起" else "展开",
-                            Modifier.size(19.dp))
+                        WireIcon(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right,
+                            if (open) "收起" else "展开", 16)
                         Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                             Text(p.name, fontWeight = FontWeight.Bold)
                             Text(p.path, fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -159,9 +156,12 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
                 }
                 if (open) {
                     if (agent.canCreate) item {
-                        Text("＋  在此项目新建对话", Modifier.fillMaxWidth().clip(round).background(Mint)
+                        Row(Modifier.fillMaxWidth().clip(round).background(Mint)
                             .clickable { pick(Session("", p.name, p.path, "新对话", p.id)) }.padding(14.dp),
-                            fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            verticalAlignment = Alignment.CenterVertically) {
+                            WireIcon(R.drawable.ic_plus, size = 16)
+                            Text("在此项目新建对话", Modifier.padding(start = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     items(p.sessions) { s ->
                         val locked = occupied[s.id]

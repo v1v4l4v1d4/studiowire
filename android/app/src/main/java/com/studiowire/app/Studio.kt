@@ -7,13 +7,12 @@ import android.content.Context
 import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,6 +67,12 @@ fun Context.copy(text: String, secret: Boolean = false) {
 }
 
 @Composable
+fun WireIcon(@DrawableRes icon: Int, description: String? = null, size: Int = 20,
+             tint: Color = LocalContentColor.current) {
+    Icon(painterResource(icon), description, Modifier.size(size.dp), tint)
+}
+
+@Composable
 fun Avatar(id: String, size: Int, modifier: Modifier = Modifier) {
     val res = when (id) {
         "codex" -> R.drawable.avatar_codex
@@ -88,11 +93,14 @@ fun Confirm(title: String, note: String, action: String, dismiss: () -> Unit, co
 
 @Composable
 private fun BrandLine(title: String, end: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.logo), null, Modifier.size(36.dp))
-        Text(title, Modifier.weight(1f).padding(start = 4.dp), fontWeight = FontWeight.Black, fontSize = 21.sp,
-            letterSpacing = (-0.7).sp)
-        end()
+    FlowRow(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.logo), null, Modifier.size(36.dp))
+            Text(title, Modifier.padding(start = 4.dp), fontWeight = FontWeight.Black, fontSize = 21.sp,
+                letterSpacing = (-0.7).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) { end() }
     }
 }
 
@@ -190,11 +198,13 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                         }
                         AddNodeButton()
                     }
-                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("工作室", Modifier.weight(1f), fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        IconButton({ refresh(); reload++ }) { Icon(Icons.Default.Refresh, "刷新") }
-                        if (node?.online == true) CreateButton { editor(null) }
+                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically) {
+                        Text("工作室", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton({ refresh(); reload++ }) { WireIcon(R.drawable.ic_refresh_cw, "刷新") }
+                            if (node?.online == true) CreateButton { editor(null) }
+                        }
                     }
                     if (notice.isNotEmpty()) Text(notice, color = Red)
                     else if (node != null && rooms == null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -218,7 +228,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
             interactionSource = null, indication = null) { drawer = false })
         Column(Modifier.safeDrawingPadding().padding(8.dp).width(288.dp).fillMaxHeight()
             .panel(Rail, 24).clickable(interactionSource = null, indication = null) {}.padding(horizontal = 12.dp)) {
-            BrandLine("StudioWire") { IconButton({ drawer = false }) { Icon(Icons.Default.Close, "收起侧栏") } }
+            BrandLine("StudioWire") { IconButton({ drawer = false }) { WireIcon(R.drawable.ic_x, "收起侧栏") } }
             if (node.online) CreateButton(Modifier.fillMaxWidth()) { editor(null) }
             Text("工作室  ${list.count { !it.archived }}", Modifier.padding(6.dp, 8.dp), fontSize = 12.sp, color = Muted)
             key(nodeId) {
@@ -232,15 +242,20 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                 }
             }
             HorizontalDivider()
-            TextButton({ help = true }) { Text("ⓘ  使用说明") }
+            TextButton({ help = true }) {
+                WireIcon(R.drawable.ic_circle_help, size = 17)
+                Text("使用说明", Modifier.padding(start = 6.dp))
+            }
             Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 NodeSwitcher(account.nodes, node, ::select, openConsole = {
                     drawer = false
                     current = ""
                     console = true
                 }, modifier = Modifier.weight(1f))
-                Text(if (rooms?.sidecar == true) "● Sidecar" else "○ Sidecar", Modifier.padding(start = 10.dp),
-                    color = if (rooms?.sidecar == true) Green else Muted, fontSize = 12.sp)
+                val sidecarTint = if (rooms?.sidecar == true) Green else Muted
+                Spacer(Modifier.width(10.dp))
+                WireIcon(R.drawable.ic_waypoints, if (rooms?.sidecar == true) "已连接" else "未连接", 16, sidecarTint)
+                Text("Sidecar", Modifier.padding(start = 4.dp), color = sidecarTint, fontSize = 12.sp)
             }
         }
     }
@@ -284,7 +299,7 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
             .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(active.name, Modifier.weight(1f), fontWeight = FontWeight.Bold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
-            Icon(if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp, "切换节点")
+            WireIcon(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_up, "切换节点")
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
             modifier = Modifier.width(258.dp).heightIn(max = 360.dp), offset = DpOffset(0.dp, 6.dp),
@@ -300,7 +315,7 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
                         }
                     },
                     leadingIcon = {
-                        if (current) Icon(Icons.Default.Check, "当前节点", Modifier.size(20.dp))
+                        if (current) WireIcon(R.drawable.ic_check, "当前节点")
                     },
                     modifier = Modifier.background(if (current) Rail else Color.Transparent),
                     onClick = {
@@ -310,7 +325,7 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
             }
             HorizontalDivider()
             DropdownMenuItem(text = { Text("控制台") },
-                leadingIcon = { Icon(Icons.Default.Settings, null, Modifier.size(20.dp)) },
+                leadingIcon = { WireIcon(R.drawable.ic_settings) },
                 onClick = { expanded = false; openConsole() })
         }
     }
@@ -326,7 +341,7 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
 
     Column(Modifier.screen(DashboardPaper).padding(horizontal = 16.dp)) {
         BrandLine("控制台") {
-            IconButton(close) { Icon(Icons.Default.Close, "关闭控制台") }
+            IconButton(close) { WireIcon(R.drawable.ic_x, "关闭控制台") }
         }
         Text("我的节点 · ${nodes.size}", Modifier.padding(vertical = 12.dp), fontWeight = FontWeight.Bold,
             fontSize = 15.sp, color = Muted)
@@ -344,7 +359,7 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
                     Online(n)
                     Spacer(Modifier.width(8.dp))
                     IconButton({ remove = n }, enabled = !busy) {
-                        Icon(Icons.Default.Delete, "移除节点 ${n.name}", Modifier.size(20.dp), tint = Red)
+                        WireIcon(R.drawable.ic_trash2, "移除节点 ${n.name}", tint = Red)
                     }
                 }
             }
@@ -376,15 +391,17 @@ private fun AddNodeButton() {
     val scope = rememberCoroutineScope()
     var command by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    Text(if (busy) "生成中…" else "＋ 添加节点",
-        Modifier.panel(Color.White, 14, false).clickable(enabled = !busy) {
+    Row(Modifier.panel(Color.White, 14, false).clickable(enabled = !busy) {
             busy = true
             scope.launch {
                 try { command = Hub.enroll() }
                 catch (e: Exception) { Toast.makeText(context, e.notice(), Toast.LENGTH_LONG).show() }
                 finally { busy = false }
             }
-        }.padding(horizontal = 14.dp, vertical = 11.dp), color = Muted)
+        }.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!busy) WireIcon(R.drawable.ic_plus, size = 17, tint = Muted)
+        Text(if (busy) "生成中…" else "添加节点", Modifier.padding(start = 4.dp), color = Muted)
+    }
     if (command.isNotEmpty()) AlertDialog({ command = "" }, title = { Text("添加节点") },
         text = { Column {
             Text("在目标设备上运行以下一次性命令。请妥善保管令牌。")
@@ -395,8 +412,10 @@ private fun AddNodeButton() {
 
 @Composable
 private fun CreateButton(modifier: Modifier = Modifier, action: () -> Unit) {
-    Box(modifier.panel(Sun, 12).clickable(onClick = action).padding(12.dp, 11.dp), contentAlignment = Alignment.Center) {
-        Text("＋  创建工作室", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    Row(modifier.panel(Sun, 12).clickable(onClick = action).padding(12.dp, 11.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        WireIcon(R.drawable.ic_plus, size = 18)
+        Text("创建工作室", Modifier.padding(start = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
 

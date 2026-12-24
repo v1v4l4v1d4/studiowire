@@ -11,8 +11,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -129,7 +127,7 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
             }
             if (image == null && !failed) CircularProgressIndicator(color = Sun)
             if (failed) TextButton({ retry++ }) { Text("重新加载", color = Sun) }
-            IconButton({ preview = false }, Modifier.align(Alignment.TopEnd)) { Icon(Icons.Default.Close, "关闭预览", tint = Color.White) }
+            IconButton({ preview = false }, Modifier.align(Alignment.TopEnd)) { WireIcon(R.drawable.ic_x, "关闭预览", tint = Color.White) }
         }
     }
 }
