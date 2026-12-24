@@ -79,7 +79,8 @@ private fun decode(bytes: ByteArray, max: Int): Bitmap? {
 }
 
 @Composable
-fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = false, bytes: suspend () -> ByteArray) {
+fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = false,
+              fit: Boolean = false, onDoubleTap: (() -> Unit)? = null, bytes: suspend () -> ByteArray) {
     var preview by remember(id) { mutableStateOf(false) }
     var retry by remember(id) { mutableIntStateOf(0) }
     var failed by remember(id) { mutableStateOf(false) }
@@ -98,11 +99,15 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
             failed = decoded == null
         } catch (e: Exception) { e.notice(); failed = true }
     }
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(Ink.copy(alpha = .06f))
-        .clickable { if (failed) retry++ else preview = true }, contentAlignment = Alignment.Center) {
-        val bitmap = image
+    val bitmap = image
+    val frame = if (fit) modifier.aspectRatio(bitmap?.let { (it.width.toFloat() / it.height).coerceIn(.6f, 3f) } ?: 1.5f)
+        else modifier
+    Box(frame.clip(RoundedCornerShape(10.dp)).background(Ink.copy(alpha = .06f))
+        .combinedClickable(onDoubleClick = onDoubleTap, onClick = { if (failed) retry++ else preview = true }),
+        contentAlignment = Alignment.Center) {
         when {
-            bitmap != null -> Image(bitmap.asImageBitmap(), name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            bitmap != null -> Image(bitmap.asImageBitmap(), name, Modifier.fillMaxSize(),
+                contentScale = if (fit) ContentScale.Fit else ContentScale.Crop)
             failed -> Text("重试")
             else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         }

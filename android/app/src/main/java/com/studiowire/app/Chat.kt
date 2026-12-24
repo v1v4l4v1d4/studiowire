@@ -1,6 +1,7 @@
 package com.studiowire.app
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
@@ -11,10 +12,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,6 +31,8 @@ import kotlinx.coroutines.launch
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 private val dateFormat = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日")
+private val readerTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private const val readerFontSize = 17
 private fun localTime(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
 private fun status(code: String) = when (code) {
     "posted" -> "已发到工作室"
@@ -63,6 +69,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val markdown = rememberMarkdown()
+    var reading by remember { mutableStateOf<Message?>(null) }
     val atBottom by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset < 36 } }
     val latest by rememberUpdatedState(atBottom)
     LaunchedEffect(feed, room.revision, feed.retry) {
@@ -116,7 +123,11 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                                     Text(localTime(m.time).format(dateFormat), color = Muted, fontSize = 12.sp)
                                 }
                             }
-                            Bubble(m, api, markdown, !room.archived && m.from in room.members) {
+                            Bubble(m, api, markdown, !room.archived && m.from in room.members, open = {
+                                focus.clearFocus()
+                                keyboard?.hide()
+                                reading = m
+                            }) {
                                 draft.insert(m.from)
                                 keyboard?.show()
                             }
@@ -145,6 +156,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             scroll.requestScrollToItem(0)
         }
     }
+    reading?.let { MessageReader(it, api) { reading = null } }
 }
 
 @Composable
@@ -197,7 +209,8 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
 }
 
 @Composable
-private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Boolean, choose: () -> Unit) {
+private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Boolean,
+                   open: () -> Unit, choose: () -> Unit) {
     val context = LocalContext.current
     val user = m.from == "user"
     val bg = when (m.from) {
@@ -222,16 +235,19 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                 WireIcon(R.drawable.ic_arrow_right, size = 13, tint = Muted)
                 Text("  ${label(m.to)}   ${localTime(m.time).format(timeFormat)}", fontSize = 12.sp, color = Muted)
             }
-            Column(Modifier.clip(round).background(bg).border(1.dp, Ink, round).padding(12.dp, 10.dp)) {
+            Column(Modifier.clip(round).background(bg).border(1.dp, Ink, round)
+                .semantics { onClick("全屏查看消息") { open(); true } }
+                .pointerInput(open) { detectTapGestures(onDoubleTap = { open() }) }
+                .padding(12.dp, 10.dp)) {
                 if (m.photos.isNotEmpty()) {
                     for (row in m.photos.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         for (photo in row) key(photo.id) {
                             Thumbnail(photo.id, photo.name, Modifier.width(if (row.size == 1) 185.dp else 116.dp)
-                                .padding(bottom = 5.dp).aspectRatio(1.25f)) { api.image(photo.id) }
+                                .padding(bottom = 5.dp).aspectRatio(1.25f), onDoubleTap = open) { api.image(photo.id) }
                         }
                     }
                 }
-                if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand)
+                if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand, onDoubleTap = open)
                 if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(if (expand) "收起" else "展开全文", color = MentionBlue, fontSize = 13.sp)
@@ -265,4 +281,33 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                 if (d.detail.isNotBlank()) Text(d.detail)
             }
         } }, confirmButton = { TextButton({ details = false }) { Text("关闭") } })
+}
+
+@Composable
+private fun MessageReader(m: Message, api: Hub.Api, close: () -> Unit) {
+    val context = LocalContext.current
+    LightFullscreenDialog(close) {
+        Column(Modifier.screen(Color.White)) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Avatar(m.from, 32)
+                Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
+                    Text("${label(m.from)} → ${label(m.to)}", fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(localTime(m.time).format(readerTime), color = Muted, fontSize = 12.sp)
+                }
+                if (m.body.isNotBlank()) TextButton({ context.copy(m.body) }) { Text("复制") }
+                IconButton(close) { WireIcon(R.drawable.ic_x, "关闭全屏阅读") }
+            }
+            HorizontalDivider(color = Ink.copy(alpha = .12f))
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (photo in m.photos) key(photo.id) {
+                    Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true) { api.image(photo.id) }
+                }
+                if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
+                    modifier = Modifier.fillMaxWidth(), fontSize = readerFontSize)
+            }
+        }
+    }
 }

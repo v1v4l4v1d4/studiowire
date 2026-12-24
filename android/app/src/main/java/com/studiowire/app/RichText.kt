@@ -4,10 +4,14 @@ import android.content.Intent
 import android.net.Uri
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.method.LinkMovementMethod
 import android.text.style.ForegroundColorSpan
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.widget.TextView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -27,9 +31,9 @@ import java.util.concurrent.Executors
 private val mathExecutor = Executors.newFixedThreadPool(2)
 
 @Composable
-fun rememberMarkdown(): Markwon {
+fun rememberMarkdown(fontSize: Int = 15): Markwon {
     val context = LocalContext.current
-    val px = with(LocalDensity.current) { 15.sp.toPx() }
+    val px = with(LocalDensity.current) { fontSize.sp.toPx() }
     return remember(context, px) {
         Markwon.builder(context)
             .usePlugin(MarkwonInlineParserPlugin.create())
@@ -58,7 +62,9 @@ fun rememberMarkdown(): Markwon {
 }
 
 @Composable
-fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modifier = Modifier) {
+fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modifier = Modifier,
+             fontSize: Int = 15, onDoubleTap: (() -> Unit)? = null) {
+    val open = rememberUpdatedState(onDoubleTap)
     val styled = remember(markdown, body) {
         runCatching {
             SpannableStringBuilder(markdown.toMarkdown(markdownMath(body))).also { result ->
@@ -69,11 +75,23 @@ fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modi
     }
     AndroidView(modifier = modifier, factory = { context ->
         TextView(context).apply {
-            textSize = 15f
+            textSize = fontSize.toFloat()
             setTextColor(Ink.toArgb())
             setLineSpacing(0f, 1.18f)
             setTextIsSelectable(true)
+            movementMethod = LinkMovementMethod.getInstance()
             includeFontPadding = false
+            // Selectable TextView handles touches before the surrounding Compose bubble.
+            if (onDoubleTap != null) {
+                val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                    override fun onDoubleTap(e: MotionEvent): Boolean {
+                        open.value?.invoke()
+                        return true
+                    }
+                    override fun onDoubleTapEvent(e: MotionEvent) = true
+                }).apply { setIsLongpressEnabled(false) }
+                setOnTouchListener { _, event -> taps.onTouchEvent(event) }
+            }
         }
     }) { view ->
         val lines = if (collapsed) 12 else Int.MAX_VALUE
