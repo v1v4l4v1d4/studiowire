@@ -60,7 +60,7 @@ private class Timeline {
 
 @Composable
 fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit, edit: () -> Unit,
-         archive: () -> Unit, refresh: () -> Unit, read: (Long) -> Unit) {
+         archive: () -> Unit, refresh: () -> Unit, read: (Long) -> Unit, modifier: Modifier = Modifier) {
     var mine by rememberSaveable { mutableStateOf(false) }
     val feed = remember(mine) { Timeline() }
     val scroll = key(mine) { rememberLazyListState() }
@@ -100,7 +100,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             finally { feed.paging = false }
         }
     }
-    Column(Modifier.screen(Color.White)) {
+    Column(modifier.screen(Color.White)) {
         if (!draft.expanded) {
             if (notice.isNotEmpty() || feed.error.isNotEmpty()) Text((notice.ifBlank { feed.error }) + " · 重试",
                 Modifier.fillMaxWidth().background(Paper).clickable { feed.retry++; refresh() }.padding(8.dp),
@@ -288,7 +288,7 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
 @Composable
 private fun MessageReader(m: Message, api: Hub.Api, close: () -> Unit) {
     val context = LocalContext.current
-    LightFullscreenDialog(close) {
+    FullscreenDialog(close) {
         Column(Modifier.screen(Color.White)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {

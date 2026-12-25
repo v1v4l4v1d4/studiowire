@@ -23,8 +23,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -112,7 +110,7 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
             else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         }
     }
-    if (preview) Dialog({ preview = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    if (preview) FullscreenDialog({ preview = false }, dark = true) {
         var zoom by remember { mutableFloatStateOf(1f) }
         var pan by remember { mutableStateOf(Offset.Zero) }
         Box(Modifier.fillMaxSize().background(Color(0xFF101016)).safeDrawingPadding(), contentAlignment = Alignment.Center) {

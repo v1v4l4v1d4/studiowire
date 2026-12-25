@@ -36,7 +36,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
     LaunchedEffect(retry) {
         if (!readOnly) try { error = ""; catalog = api.catalog() } catch (e: Exception) { error = e.notice() }
     }
-    LightFullscreenDialog({ if (!saving) close() }) {
+    FullscreenDialog(close, enabled = !saving) {
         Column(Modifier.screen(Paper).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(when { old == null -> "创建工作室"; readOnly -> "工作室信息"; else -> "管理工作室" },

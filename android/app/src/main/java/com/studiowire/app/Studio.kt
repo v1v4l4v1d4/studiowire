@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.PersistableBundle
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -16,6 +15,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -166,17 +167,10 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
         node != null && !node.online -> "节点离线，等待重新连接"
         else -> warning
     }
-    BackHandler(console || current.isNotEmpty() || drawer) {
-        when {
-            drawer -> drawer = false
-            current.isNotEmpty() -> current = ""
-            else -> console = false
-        }
-    }
     val list = rooms?.list.orEmpty()
-    if (console) {
-        NodeConsole(account.nodes, error, refresh, close = { console = false }, requestLogout = { leaving = true })
-    } else if (room == null) {
+    val back = rememberBackMotion(current.isNotEmpty() && !drawer && !console) { current = "" }
+    val homeState = rememberSaveableStateHolder()
+    if (room == null || back.previewing) homeState.SaveableStateProvider("home") {
         Column(Modifier.screen(Paper).padding(horizontal = 16.dp)) {
             BrandLine("StudioWire") {
                 TextButton({ console = true }) { Text("控制台") }
@@ -212,8 +206,10 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                 if (node?.online == true) roomRows(list, null, read, ::open)
             }
         }
-    } else key(key, current) {
-        Chat(room, api, key + room.id, notice, menu = { drawer = true }, edit = { editor(room) },
+    }
+    if (room != null) key(key, current) {
+        Chat(room, api, key + room.id, notice, modifier = Modifier.backPage(back),
+            menu = { drawer = true }, edit = { editor(room) },
             archive = { confirm = room }, refresh = { reload++ }, read = { id ->
                 if (id > (read[room.id] ?: 0L)) {
                     read[room.id] = id
@@ -222,10 +218,12 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
             })
     }
     if (drawer && node != null) {
-        BackHandler { drawer = false }
-        Box(Modifier.fillMaxSize().background(Ink.copy(alpha = .35f)).clickable(
+        val slide = rememberBackMotion { drawer = false }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - slide.drawerOffset }
+            .background(Ink.copy(alpha = .35f)).clickable(
             interactionSource = null, indication = null) { drawer = false })
-        Column(Modifier.safeDrawingPadding().padding(8.dp).width(288.dp).fillMaxHeight()
+        Column(Modifier.graphicsLayer { translationX = -size.width * slide.drawerOffset }
+            .safeDrawingPadding().padding(8.dp).width(288.dp).fillMaxHeight()
             .panel(Rail, 24).clickable(interactionSource = null, indication = null) {}.padding(horizontal = 12.dp)) {
             BrandLine("StudioWire") { IconButton({ drawer = false }) { WireIcon(R.drawable.ic_x, "收起侧栏") } }
             if (node.online) CreateButton(Modifier.fillMaxWidth()) { editor(null) }
@@ -248,7 +246,6 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
             Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 NodeSwitcher(account.nodes, node, ::select, openConsole = {
                     drawer = false
-                    current = ""
                     console = true
                 }, modifier = Modifier.weight(1f))
                 val sidecarTint = if (rooms?.sidecar == true) Green else Muted
@@ -257,6 +254,9 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                 Text("Sidecar", Modifier.padding(start = 4.dp), color = sidecarTint, fontSize = 12.sp)
             }
         }
+    }
+    if (console) FullscreenDialog({ console = false }) {
+        NodeConsole(account.nodes, error, refresh, close = { console = false }, requestLogout = { leaving = true })
     }
     if (editing) MemberEditor(api, editTarget, list, { editing = false }) { saved ->
         rooms = Rooms(listOf(saved) + list.filterNot { it.id == saved.id }, rooms?.sidecar == true)

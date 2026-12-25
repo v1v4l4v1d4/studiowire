@@ -23,7 +23,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -110,7 +109,6 @@ private fun ToolButton(label: String, click: () -> Unit, enabled: Boolean = true
 fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String, String, String, List<Photo>) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val field = draft.field
     val text = field.text.toString()
@@ -165,12 +163,9 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
             finally { draft.sending = false }
         }
     }
-    BackHandler(showMenu || expanded || focused) {
-        when {
-            showMenu -> { menu = false; dismissed = text }
-            expanded -> draft.expanded = false
-            else -> focus.clearFocus()
-        }
+    BackHandler(showMenu || expanded) {
+        if (showMenu) { menu = false; dismissed = text }
+        else draft.expanded = false
     }
     val tools: @Composable RowScope.() -> Unit = {
         val toolTint = Color(0xFF524D60)
