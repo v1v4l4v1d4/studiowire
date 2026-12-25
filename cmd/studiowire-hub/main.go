@@ -20,6 +20,23 @@ func tunnelOrigin(addr, origin string) bool {
 	return err == nil && net.ParseIP(host).IsLoopback() && strings.HasPrefix(origin, "https://")
 }
 
+// Only the local tunnel connector supplies the visitor scheme. Build redirects
+// with the configured public origin, never the client-provided Host.
+func tunnelHandler(origin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Forwarded-Proto") == "http" {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				http.Error(w, "HTTPS required", http.StatusForbidden)
+				return
+			}
+			http.Redirect(w, r, origin+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	origin := flag.String("origin", "http://127.0.0.1:12345", "Public HTTPS origin")
 	addr := flag.String("listen", "127.0.0.1:12345", "Listen address")
@@ -81,6 +98,7 @@ func main() {
 		if !tunnelOrigin(*addr, *origin) {
 			log.Fatal("-behind-tunnel requires a loopback listen IP and public HTTPS origin")
 		}
+		srv.Handler = tunnelHandler(*origin, srv.Handler)
 	} else if os.Getenv("SW_INSECURE_LOCAL_TEST") != "1" {
 		log.Fatal("provide -cert and -key")
 	}
