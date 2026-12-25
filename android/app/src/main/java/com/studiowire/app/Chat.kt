@@ -14,6 +14,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -24,7 +26,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.sp
 import io.noties.markwon.Markwon
 import java.time.Instant
@@ -336,6 +340,9 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
     val editable = !room.archived && !draft.sending
     val selection = remember(m.id) { ReaderSelection() }
     val selecting = editable && selection.active
+    val scroll = rememberScrollState()
+    var viewportOrigin by remember { mutableStateOf(IntOffset.Zero) }
+    var textOrigin by remember { mutableStateOf(IntOffset.Zero) }
     FullscreenDialog(close, enabled = !selecting) {
         BackHandler(enabled = selecting, onBack = selection::clear)
         Column(Modifier.screen(Color.White)) {
@@ -356,35 +363,36 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                 IconButton(close) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_reader)) }
             }
             HorizontalDivider(color = Ink.copy(alpha = .12f))
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (photo in m.photos) key(photo.id) {
-                    Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true) { api.image(photo.id) }
+            Box(Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
+                viewportOrigin = it.positionInRoot().round()
+            }) {
+                Column(Modifier.fillMaxSize().verticalScroll(scroll)
+                    .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (photo in m.photos) key(photo.id) {
+                        Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true) { api.image(photo.id) }
+                    }
+                    if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
+                        modifier = Modifier.fillMaxWidth().onGloballyPositioned { textOrigin = it.positionInRoot().round() },
+                        fontSize = readerFontSize, raw = raw, notes = m.comments, onHighlight = { selected = it },
+                        writing = writing, selection = selection.takeIf { editable })
+                    if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
                 }
-                if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
-                    modifier = Modifier.fillMaxWidth(), fontSize = readerFontSize, raw = raw, notes = m.comments,
-                    onHighlight = { selected = it }, writing = writing, selection = selection.takeIf { editable })
-                if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
+                if (selecting && !selection.hidden && !scroll.isScrollInProgress && writing == null && selected == null) {
+                    selection.bounds?.let { bounds ->
+                        ReaderToolbar(selection, bounds.translate(textOrigin - viewportOrigin)) {
+                            val passage = selection.takePassage()
+                            if (passage == null) android.widget.Toast.makeText(context, switchHint, android.widget.Toast.LENGTH_SHORT).show()
+                            else writing = passage
+                        }
+                    }
+                }
             }
             if (m.body.isNotBlank() && (editable || m.comments.isNotEmpty())) Row(
                 Modifier.fillMaxWidth().background(Paper).padding(horizontal = 10.dp, vertical = 6.dp).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (selecting) {
-                    TextButton(selection::selectAll) { Text(stringResource(R.string.select_all)) }
-                    TextButton(selection::copy) { Text(stringResource(R.string.copy)) }
-                    Spacer(Modifier.weight(1f))
-                    Row(Modifier.panel(Sun, 12).clickable {
-                        val passage = selection.takePassage()
-                        if (passage == null) android.widget.Toast.makeText(context, switchHint, android.widget.Toast.LENGTH_SHORT).show()
-                        else writing = passage
-                    }.padding(horizontal = 20.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-                        WireIcon(R.drawable.ic_message_square_text, size = 18)
-                        Text(stringResource(R.string.comment), Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    if (editable) Text(stringResource(R.string.reader_hint), Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
-                    if (m.comments.isNotEmpty()) NoteChip(m.comments.size) { selected = emptyList() }
-                }
+                if (editable) Text(stringResource(if (selecting) R.string.selection_hint else R.string.reader_hint),
+                    Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
+                if (!selecting && m.comments.isNotEmpty()) NoteChip(m.comments.size) { selected = emptyList() }
             }
         }
         writing?.let { passage ->

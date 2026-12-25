@@ -104,7 +104,8 @@
         <item quantity="other">You can attach up to %1$d images per message.</item>
     </plurals>
     <string name="read_only">Archived · Read only</string>
-    <string name="reader_hint">Hold to select text, then tap Comment below</string>
+    <string name="reader_hint">Hold to select text, then tap Comment</string>
+    <string name="selection_hint">Drag the handles to adjust your selection</string>
     <string name="reconnect">Reconnect</string>
     <string name="refresh">Refresh</string>
     <string name="reload">Reload</string>

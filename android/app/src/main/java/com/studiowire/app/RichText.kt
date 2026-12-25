@@ -16,6 +16,7 @@ import android.view.View
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.noties.markwon.AbstractMarkwonPlugin
@@ -57,9 +59,14 @@ private class Highlight : CharacterStyle() {
 internal class ReaderSelection {
     private var view by mutableStateOf<MessageTextView?>(null)
     val active get() = view != null
+    var bounds by mutableStateOf<IntRect?>(null)
+        private set
+    var hidden by mutableStateOf(false)
 
     fun changed(text: MessageTextView) {
         view = text.takeIf { it.hasSelection() }
+        bounds = view?.selectionBounds()
+        if (view == null) hidden = false
     }
 
     fun selectAll() {
@@ -107,6 +114,30 @@ internal class MessageTextView(context: Context) : TextView(context) {
         reader?.changed(this)
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (hasSelection()) reader?.changed(this)
+    }
+
+    // Offsets here belong to the rendered text, not the Markdown source. The
+    // exclusive end can be the first character of the next wrapped line.
+    fun selectionBounds(): IntRect? {
+        val lines = layout ?: return null
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        if (start < 0 || start >= end || end > lines.text.length) return null
+        val first = lines.getLineForOffset(start)
+        val last = lines.getLineForOffset(end - 1)
+        val x = totalPaddingLeft - scrollX
+        val y = totalPaddingTop - scrollY
+        val left = if (first == last) lines.getPrimaryHorizontal(start).toInt() else 0
+        val right = if (first != last) lines.width
+            else if (lines.getLineForOffset(end) != last) lines.getLineRight(last).toInt()
+            else lines.getPrimaryHorizontal(end).toInt()
+        return IntRect(x + minOf(left, right), y + lines.getLineTop(first),
+            x + maxOf(left, right), y + lines.getLineBottom(last))
+    }
+
     // Some ROMs append assistant actions even after onPrepareActionMode clears the menu.
     // Keep TextView's selection lifecycle without asking the window to show a floating bar.
     override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
@@ -129,12 +160,24 @@ internal class MessageTextView(context: Context) : TextView(context) {
         private val actions = PopupMenu(context, this@MessageTextView)
         init { type = TYPE_FLOATING }
 
+        // Android sends these signals while the native handles and magnifier move.
+        private val reveal = Runnable { if (readerMode === this) reader?.hidden = false }
+        override fun hide(duration: Long) {
+            if (readerMode !== this) return
+            removeCallbacks(reveal)
+            reader?.hidden = duration != 0L
+            if (duration != 0L) postDelayed(reveal,
+                if (duration < 0) ViewConfiguration.getDefaultActionModeHideDuration() else duration)
+        }
+
         override fun invalidate() {
             if (readerMode === this) callback.onPrepareActionMode(this, menu)
         }
 
         override fun finish() {
             if (readerMode !== this) return
+            removeCallbacks(reveal)
+            reader?.hidden = false
             readerMode = null
             callback.onDestroyActionMode(this)
         }
