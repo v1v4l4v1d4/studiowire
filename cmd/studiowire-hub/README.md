@@ -16,7 +16,9 @@ studiowire-hub -db hub.db -listen 0.0.0.0:12345 -origin https://hub.example.com:
 
 `-origin` 使用完整 HTTPS 来源，含非标准端口，末尾不带斜线。Google Cloud 中创建 Web 应用 OAuth 客户端，授权重定向 URI 填 `https://hub.example.com:12345/hub/google/callback`，域名和端口与部署一致。将 Google 下载的 JSON 存到受限配置目录。测试模式下添加测试用户。Hub 申请 `openid email`，验证 Google 邮箱与已登记的账号，首次登录绑定 Google 用户 ID。服务器需要访问 Google 的 token 和 userinfo 接口。
 
-省略 `-google` 时只提供一次性登录码。省略 `-apk` 时隐藏下载入口。账号按邮箱隔离，管理命令使用与服务相同的数据库。临时码在 10 分钟内可用一次，登录会话保留 180 天。
+默认只允许预先登记的邮箱登录。对外开放时，给 `-google` 配合 `-google-signup`，Google 验证邮箱后即可创建新账号。已绑定的 Google 用户 ID 不能被同邮箱的另一账号覆盖。省略 `-google` 时只提供一次性登录码。省略 `-apk` 时隐藏下载入口。管理命令使用与服务相同的数据库。临时码在 10 分钟内可用一次，登录会话保留 180 天。
+
+通过 Cloudflare Tunnel 部署时，让同机的 cloudflared 访问 `http://127.0.0.1:12345`。Hub 用 `-behind-tunnel -listen 127.0.0.1:12345 -origin https://console.example.com`，省略证书参数。该模式只接受回环地址和 HTTPS 公网来源。Cloudflare 允许 WebSocket，按响应头缓存 `/assets/`，对 `/hub/` 下的登录、消息和图片保留 `no-store`。Google 控制台和服务器上的客户端 JSON 都需包含完整回调地址 `https://console.example.com/hub/google/callback`。
 
 ```sh
 # 备用登录码，在网页或应用中输入邮箱和码

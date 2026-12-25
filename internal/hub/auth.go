@@ -207,7 +207,19 @@ func (h *Hub) finishGoogle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := mail(user.Email)
-	result, err := h.DB.Exec("UPDATE accounts SET subject=? WHERE email=? AND (subject IS NULL OR subject=?)", user.Sub, email, user.Sub)
+	if !strings.Contains(email, "@") {
+		reject()
+		return
+	}
+	// Keep the allowlist as the default. Never replace a bound Google subject,
+	// even if Google later verifies the same email for a different account.
+	query := "UPDATE accounts SET subject=?1 WHERE email=?2 AND (subject IS NULL OR subject=?1)"
+	if h.GoogleSignup {
+		query = `INSERT INTO accounts(subject,email) VALUES(?1,?2)
+			ON CONFLICT(email) DO UPDATE SET subject=excluded.subject
+			WHERE accounts.subject IS NULL OR accounts.subject=excluded.subject`
+	}
+	result, err := h.DB.Exec(query, user.Sub, email)
 	if err != nil {
 		reject()
 		return

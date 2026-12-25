@@ -140,6 +140,17 @@ func TestRegistrationRoutingRevocation(t *testing.T) {
 	call(t, browser(), root+"rooms", "", 401)
 	call(t, owner, root+"admin", "", 404)
 	call(t, owner, root+"rooms/xx/messages", "{}", 409)
+	large := strings.Repeat("payload\x00", 180000)
+	if got, _ := call(t, owner, root+"rooms/xx/messages", large, 409); got != large {
+		t.Fatal("large binary body changed")
+	}
+	call(t, owner, root+"rooms/xx/name", large, 413)
+	h.uploads <- struct{}{}
+	h.uploads <- struct{}{}
+	call(t, owner, root+"rooms/xx/messages", large, 503)
+	call(t, owner, root+"rooms", "", 200)
+	<-h.uploads
+	<-h.uploads
 	b, _ = call(t, owner, root+"rooms/xx/messages?after=45", "", 200)
 	if b != "/api/rooms/xx/messages?after=45" {
 		t.Fatal(b)
@@ -281,4 +292,48 @@ func TestAccessBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(t, browser(), h.Origin+"/hub/login", fmt.Sprintf(`{"email":"third@example.com","code":%q}`, code), 401)
+}
+
+func TestGoogleRegistration(t *testing.T) {
+	for _, signup := range []bool{false, true} {
+		h := testHub(t)
+		h.GoogleSignup = signup
+		identities := map[string]string{
+			"new":        `{"email":"New@example.com","email_verified":true,"sub":"id-new"}`,
+			"reassigned": `{"email":"new@example.com","email_verified":true,"sub":"id-other"}`,
+			"changed":    `{"email":"other@example.com","email_verified":true,"sub":"id-new"}`,
+			"unverified": `{"email":"unsafe@example.com","email_verified":false,"sub":"unverified"}`,
+			"invalid":    `{"email":"","email_verified":true,"sub":"empty"}`,
+		}
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/token" {
+				fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer"}`, r.FormValue("code"))
+			} else {
+				fmt.Fprint(w, identities[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")])
+			}
+		}))
+		t.Cleanup(provider.Close)
+		h.Google = &Google{Config: oauth2.Config{ClientID: "example", Endpoint: oauth2.Endpoint{AuthURL: provider.URL, TokenURL: provider.URL + "/token"}}, UserInfo: provider.URL + "/info"}
+		check := func(code string, ok bool) {
+			t.Helper()
+			c := browser()
+			_, headers := call(t, c, h.Origin+"/hub/google", "", 302)
+			dest, _ := url.Parse(headers.Get("Location"))
+			_, headers = call(t, c, h.Origin+"/hub/google/callback?state="+dest.Query().Get("state")+"&code="+code, "", 303)
+			if (headers.Get("Location") == "/") != ok {
+				t.Fatalf("signup=%v code=%s location=%s", signup, code, headers.Get("Location"))
+			}
+			me, _ := call(t, c, h.Origin+"/hub/me", "", 200)
+			if ok != strings.Contains(me, "new@example.com") || !strings.Contains(me, `"nodes":[]`) {
+				t.Fatal(me)
+			}
+		}
+		check("new", signup)
+		check("new", signup)
+		check("reassigned", false)
+		check("changed", false)
+		check("unverified", false)
+		check("invalid", false)
+	}
 }

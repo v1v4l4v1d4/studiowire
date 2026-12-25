@@ -11,7 +11,7 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
 ## 接入 Mac
 
 1. [安装节点](#安装)，打开要使用的桌面客户端。单机使用可直接打开[本地工作室](http://localhost:12307/)。
-2. 远程使用时，通过 Google 或一次性登录码登录 [Hub](cmd/studiowire-hub/README.md)，选择「添加节点」，在目标 Mac 上执行接入命令。每台 Mac 都主动连接 Hub，手机只需能访问 Hub。
+2. 远程使用时，通过 Google 登录[托管控制台](https://console.sophist.dev/)，或使用[自建 Hub](cmd/studiowire-hub/README.md)。阅读[隐私政策](https://sophist.dev/privacy/)后选择「添加节点」，在目标 Mac 上执行接入命令。每台 Mac 都主动连接 Hub，手机只需能访问 Hub。
 3. 在网页或 [Android 应用](android/README.md) 登录同一账号，展开侧栏并点击节点名即可切换设备。
 
 ## 使用工作室

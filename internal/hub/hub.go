@@ -29,14 +29,16 @@ import (
 )
 
 type Hub struct {
-	DB     *sql.DB
-	Origin string
-	Google *Google
-	Assets fs.FS
-	APK    string
-	mu     sync.Mutex
-	live   map[string]*peer
-	slots  chan struct{}
+	DB           *sql.DB
+	Origin       string
+	Google       *Google
+	GoogleSignup bool
+	Assets       fs.FS
+	APK          string
+	mu           sync.Mutex
+	live         map[string]*peer
+	slots        chan struct{}
+	uploads      chan struct{}
 }
 
 type peer struct {
@@ -65,7 +67,7 @@ func Open(file, origin string) (*Hub, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Hub{DB: db, Origin: origin, live: map[string]*peer{}, slots: make(chan struct{}, 10)}, nil
+	return &Hub{DB: db, Origin: origin, live: map[string]*peer{}, slots: make(chan struct{}, 10), uploads: make(chan struct{}, 2)}, nil
 }
 
 func random() string {
@@ -327,7 +329,32 @@ func (h *Hub) proxy(w http.ResponseWriter, r *http.Request, email string) {
 		fail(w, 503, "请求较多，请稍后再试")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, link.MaxBody))
+	// Limit memory used by concurrent image uploads independently of chat traffic.
+	limit := int64(1 << 20)
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages") {
+		limit = link.MaxBody
+	}
+	if r.ContentLength > limit {
+		fail(w, 413, "请求过大")
+		return
+	}
+	if limit > 1<<20 && (r.ContentLength < 0 || r.ContentLength > 1<<20) {
+		select {
+		case h.uploads <- struct{}{}:
+			defer func() { <-h.uploads }()
+		default:
+			fail(w, 503, "请求较多，请稍后再试")
+			return
+		}
+	}
+	var body []byte
+	var err error
+	if r.ContentLength > 0 {
+		body = make([]byte, r.ContentLength)
+		_, err = io.ReadFull(r.Body, body)
+	} else {
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	}
 	if err != nil {
 		fail(w, 413, "请求过大")
 		return

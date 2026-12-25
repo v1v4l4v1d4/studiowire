@@ -11,7 +11,7 @@ The web app follows the browser's primary language. Android follows the device l
 ## Connect a Mac
 
 1. [Install the node](#install-the-macos-node) and open the desktop apps you use.
-2. For local access, open [StudioWire on this Mac](http://localhost:12307/). For remote access, sign in to your [Hub](cmd/studiowire-hub/README.md) with Google or a one-time code.
+2. For local access, open [StudioWire on this Mac](http://localhost:12307/). For remote access, sign in with Google at the [hosted console](https://console.sophist.dev/) or use a [self-hosted Hub](cmd/studiowire-hub/README.md). See the [privacy policy](https://sophist.dev/privacy/) before connecting a node.
 3. In the Hub, choose **Add node** and run the enrollment command on the Mac. Repeat for each Mac. The node opens an outbound connection to the Hub, so your phone only needs access to the Hub.
 4. Sign in with the same account on the web or in the [Android app](android/README.md). Open the sidebar and select the node name to switch machines.
 

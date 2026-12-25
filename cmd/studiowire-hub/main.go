@@ -4,13 +4,21 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
-	"github.com/v1v4l4v1d4/studiowire/internal/console"
-	"github.com/v1v4l4v1d4/studiowire/internal/hub"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
+
+	"github.com/v1v4l4v1d4/studiowire/internal/console"
+	"github.com/v1v4l4v1d4/studiowire/internal/hub"
 )
+
+func tunnelOrigin(addr, origin string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	return err == nil && net.ParseIP(host).IsLoopback() && strings.HasPrefix(origin, "https://")
+}
 
 func main() {
 	origin := flag.String("origin", "http://127.0.0.1:12345", "Public HTTPS origin")
@@ -19,6 +27,8 @@ func main() {
 	cert := flag.String("cert", "", "TLS certificate chain")
 	key := flag.String("key", "", "TLS private key")
 	google := flag.String("google", "", "Google OAuth JSON")
+	signup := flag.Bool("google-signup", false, "Allow new verified Google accounts to sign up")
+	tunnel := flag.Bool("behind-tunnel", false, "Serve HTTP on loopback behind a public HTTPS tunnel")
 	apk := flag.String("apk", "", "Android installer path")
 	flag.Parse()
 	h, e := hub.Open(*db, *origin)
@@ -50,6 +60,10 @@ func main() {
 			log.Fatal(e)
 		}
 	}
+	if *signup && h.Google == nil {
+		log.Fatal("-google-signup requires -google")
+	}
+	h.GoogleSignup = *signup
 	h.Assets = console.Assets()
 	h.APK = *apk
 	go func() {
@@ -63,7 +77,11 @@ func main() {
 	if *cert != "" || *key != "" {
 		log.Fatal(srv.ListenAndServeTLS(*cert, *key))
 	}
-	if os.Getenv("SW_INSECURE_LOCAL_TEST") != "1" {
+	if *tunnel {
+		if !tunnelOrigin(*addr, *origin) {
+			log.Fatal("-behind-tunnel requires a loopback listen IP and public HTTPS origin")
+		}
+	} else if os.Getenv("SW_INSECURE_LOCAL_TEST") != "1" {
 		log.Fatal("provide -cert and -key")
 	}
 	log.Fatal(srv.ListenAndServe())

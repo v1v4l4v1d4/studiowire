@@ -14,7 +14,7 @@
 
 工具栏图标与 Web 端共用 Lucide SVG 路径。原生矢量资源已随源码提交，正常构建无需 Node.js。更新图标时，先在 `web/` 运行 `npm ci`，再在 `android/` 运行 `uv run sync_icons.py`。
 
-配置 Android SDK 35 和 JDK 17 或更新版本，在本目录执行以下命令。自行部署时指定与服务器一致的 HTTPS 来源，末尾不带斜线。
+默认安装包连接 [console.sophist.dev](https://console.sophist.dev/)。切换 Hub 后需要重新登录，节点仍归各自的 Hub 管理。配置 Android SDK 35 和 JDK 17 或更新版本，在本目录执行以下命令。自行部署时指定与服务器一致的 HTTPS 来源，末尾不带斜线。
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug

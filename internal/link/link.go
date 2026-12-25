@@ -56,7 +56,23 @@ func Write(ctx context.Context, c *websocket.Conn, p Packet) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.Write(ctx, websocket.MessageBinary, append(append(head, '\n'), p.Body...))
+	head = append(head, '\n')
+	if len(p.Body) <= 64<<10 {
+		return c.Write(ctx, websocket.MessageBinary, append(head, p.Body...))
+	}
+	// Avoid creating a second copy of an entire photo batch just to prepend its header.
+	w, err := c.Writer(ctx, websocket.MessageBinary)
+	if err != nil {
+		return err
+	}
+	if _, err = w.Write(head); err == nil {
+		_, err = w.Write(p.Body)
+	}
+	if err != nil {
+		_ = c.CloseNow()
+		return err
+	}
+	return w.Close()
 }
 func Read(ctx context.Context, c *websocket.Conn) (p Packet, err error) {
 	typ, data, err := c.Read(ctx)
