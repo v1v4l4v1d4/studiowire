@@ -364,12 +364,20 @@ func TestDeviceLoginFlow(t *testing.T) {
 	if !strings.Contains(approvedBody, `"name":"MacBook-Pro"`) {
 		t.Fatalf("unexpected approve response: %s", approvedBody)
 	}
+	var pending string
+	if err := h.DB.QueryRow("SELECT digest FROM nodes WHERE name='MacBook-Pro'").Scan(&pending); err != nil || !strings.HasPrefix(pending, "pending:") {
+		t.Fatal("approval must only reserve a node")
+	}
 	// Re-approving the same code must be rejected.
 	call(t, other, h.Origin+"/hub/device/approve", fmt.Sprintf(`{"code":%q}`, ticket.Code), 404)
 
 	cfg, approved, err := link.PollDevice(ctx, h.Origin, ticket.PollToken)
 	if err != nil || !approved || cfg.ID == "" || cfg.Token == "" {
 		t.Fatalf("PollDevice after approve failed: %+v approved=%v err=%v", cfg, approved, err)
+	}
+	var stored string
+	if err := h.DB.QueryRow("SELECT digest FROM nodes WHERE id=?", cfg.ID).Scan(&stored); err != nil || stored != digest(cfg.Token) {
+		t.Fatal("credential not activated by first poll")
 	}
 	// Replaying poll_token must fail and no transient token may remain in devices.
 	if _, _, err := link.PollDevice(ctx, h.Origin, ticket.PollToken); err == nil {
@@ -396,5 +404,74 @@ func TestDeviceLoginFlow(t *testing.T) {
 	call(t, owner, h.Origin+"/hub/device/cancel", fmt.Sprintf(`{"code":%q}`, t2.Code), 204)
 	if _, _, err := link.PollDevice(ctx, h.Origin, t2.PollToken); err == nil {
 		t.Fatal("cancelled device ticket should fail poll")
+	}
+}
+
+func TestDevicePickup(t *testing.T) {
+	h := testHub(t)
+	owner := login(t, h, "first@example.com")
+	ctx := t.Context()
+	approve := func(name string) (string, string) {
+		ticket, err := link.StartDevice(ctx, h.Origin, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := call(t, owner, h.Origin+"/hub/device/approve", fmt.Sprintf(`{"code":%q}`, ticket.Code), 200)
+		var node Node
+		if err := json.Unmarshal([]byte(b), &node); err != nil || node.ID == "" {
+			t.Fatal("missing reservation")
+		}
+		return node.ID, ticket.PollToken
+	}
+	revoked, poll := approve("revoked")
+	call(t, owner, h.Origin+"/hub/nodes/"+revoked+"/remove", "{}", 204)
+	if _, _, err := link.PollDevice(ctx, h.Origin, poll); err == nil {
+		t.Fatal("removed node could collect credentials")
+	}
+
+	live, livePoll := approve("live")
+	expired, expiredPoll := approve("expired")
+	if _, err := h.DB.Exec("UPDATE devices SET expires=0 WHERE node_id=?", expired); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ExpireDevices(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := link.PollDevice(ctx, h.Origin, expiredPoll); err == nil {
+		t.Fatal("expired node could collect credentials")
+	}
+	b, _ := call(t, owner, h.Origin+"/hub/me", "", 200)
+	if strings.Contains(b, expired) || strings.Contains(b, revoked) || !strings.Contains(b, live) {
+		t.Fatal("incorrect reservations after cleanup")
+	}
+
+	// A failed activation leaves the ticket available for retry.
+	if _, err := h.DB.Exec("CREATE TRIGGER offline BEFORE DELETE ON devices BEGIN SELECT RAISE(ABORT,'test'); END"); err != nil {
+		t.Fatal(err)
+	}
+	call(t, browser(), h.Origin+"/hub/device/poll", fmt.Sprintf(`{"poll_token":%q}`, livePoll), 500)
+	if _, err := h.DB.Exec("DROP TRIGGER offline"); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan link.Config, 2)
+	for range 2 {
+		go func() {
+			cfg, _, _ := link.PollDevice(ctx, h.Origin, livePoll)
+			results <- cfg
+		}()
+	}
+	first, second := <-results, <-results
+	if first.ID == "" {
+		first, second = second, first
+	}
+	if first.ID != live || first.Token == "" || second.Token != "" {
+		t.Fatal("expected exactly one successful pickup")
+	}
+	if err := h.ExpireDevices(); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := h.DB.QueryRow("SELECT digest FROM nodes WHERE id=?", live).Scan(&stored); err != nil || stored != digest(first.Token) {
+		t.Fatal("active node not preserved")
 	}
 }

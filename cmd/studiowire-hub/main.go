@@ -86,7 +86,9 @@ func main() {
 	go func() {
 		for {
 			h.DB.Exec("DELETE FROM codes WHERE expires<=unixepoch()")
-			h.DB.Exec("DELETE FROM devices WHERE expires<=unixepoch()")
+			if err := h.ExpireDevices(); err != nil {
+				log.Printf("expire device requests: %v", err)
+			}
 			h.DB.Exec("DELETE FROM sessions WHERE expires<=unixepoch()")
 			time.Sleep(time.Hour)
 		}

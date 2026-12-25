@@ -31,7 +31,9 @@ studiowire-hub -db hub.db node owner@example.com
 
 ## 节点
 
-在 Dashboard 点击节点名称，再选「添加节点」。复制单次接入命令到目标机器。显示名称默认使用主机名，也可指定 `--name`。使用 `--token -` 可从标准输入读取接入码。
+在已安装 StudioWire 的 Mac 上运行 `studiowire up --hub https://hub.example.com:12345`，登录浏览器并核对设备名后确认接入。Hub 预留节点，待发起请求的设备首次领取时才签发凭据，数据库只保存凭据摘要。接入请求 10 分钟内有效，领取前可在控制台移除节点以撤销授权。
+
+也可以在控制台选择「添加节点」，复制带一次性接入码的命令。显示名称默认使用主机名，可指定 `--name`。使用 `--token -` 可从标准输入读取接入码。
 
 ```sh
 studiowire node join --hub https://hub.example.com:12345 --name desktop --token -

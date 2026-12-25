@@ -1,6 +1,8 @@
 package hub
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +25,14 @@ func validDeviceName(raw string) (string, bool) {
 	return name, true
 }
 
+// Expired approvals that were never collected must not leave phantom nodes.
+func (h *Hub) ExpireDevices() error {
+	_, err := h.DB.Exec(`DELETE FROM devices WHERE expires<=unixepoch();
+		DELETE FROM nodes WHERE digest='pending:'||id
+		AND NOT EXISTS (SELECT 1 FROM devices WHERE node_id=nodes.id)`)
+	return err
+}
+
 func (h *Hub) startDevice(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name string `json:"name"`
@@ -35,7 +45,10 @@ func (h *Hub) startDevice(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "节点名称无效")
 		return
 	}
-	_, _ = h.DB.Exec("DELETE FROM devices WHERE expires<=unixepoch()")
+	if err := h.ExpireDevices(); err != nil {
+		fail(w, 500, "服务暂不可用")
+		return
+	}
 	var pending int
 	if err := h.DB.QueryRow("SELECT COUNT(*) FROM devices").Scan(&pending); err != nil {
 		fail(w, 500, "服务暂不可用")
@@ -109,14 +122,15 @@ func (h *Hub) approveDevice(w http.ResponseWriter, r *http.Request, email string
 		fail(w, 404, "接入请求无效或已过期")
 		return
 	}
-	cfg := link.Config{ID: uuid.NewString(), Token: random(), Hub: h.Origin}
-	if _, err = tx.Exec("INSERT INTO nodes VALUES(?,?,?,?)", cfg.ID, email, name, digest(cfg.Token)); err != nil {
+	// Reserve a visible, revocable node. The marker cannot match a token digest.
+	id := uuid.NewString()
+	if _, err = tx.Exec("INSERT INTO nodes VALUES(?,?,?,?)", id, email, name, "pending:"+id); err != nil {
 		fail(w, 500, "注册失败")
 		return
 	}
 	res, err := tx.Exec(
-		"UPDATE devices SET node_id=?,node_token=? WHERE code_digest=? AND node_id='' AND expires>unixepoch()",
-		cfg.ID, cfg.Token, digest(code),
+		"UPDATE devices SET node_id=? WHERE code_digest=? AND node_id='' AND expires>unixepoch()",
+		id, digest(code),
 	)
 	if err != nil {
 		fail(w, 500, "注册失败")
@@ -126,7 +140,7 @@ func (h *Hub) approveDevice(w http.ResponseWriter, r *http.Request, email string
 		fail(w, 404, "接入请求无效或已过期")
 		return
 	}
-	send(w, map[string]string{"id": cfg.ID, "name": name})
+	send(w, map[string]string{"id": id, "name": name})
 }
 
 func (h *Hub) cancelDevice(w http.ResponseWriter, r *http.Request, _ string) {
@@ -156,20 +170,41 @@ func (h *Hub) pollDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := digest(tok)
-	var id, nodeToken string
-	err := h.DB.QueryRow(
-		"DELETE FROM devices WHERE poll_digest=? AND node_token<>'' AND expires>unixepoch() RETURNING node_id,node_token",
-		hash,
-	).Scan(&id, &nodeToken)
-	if err == nil {
-		send(w, link.Config{ID: id, Token: nodeToken, Hub: h.Origin})
+	tx, err := h.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		fail(w, 500, "服务暂不可用")
 		return
 	}
-	var ok int
-	if h.DB.QueryRow("SELECT 1 FROM devices WHERE poll_digest=? AND node_id='' AND expires>unixepoch()", hash).Scan(&ok) == nil {
+	defer tx.Rollback()
+	var id string
+	err = tx.QueryRow("SELECT node_id FROM devices WHERE poll_digest=? AND expires>unixepoch()", hash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 404, "接入请求无效或已过期")
+		return
+	}
+	if err != nil {
+		fail(w, 500, "服务暂不可用")
+		return
+	}
+	if id == "" {
 		w.WriteHeader(http.StatusAccepted)
 		send(w, map[string]string{"status": "pending"})
 		return
 	}
-	fail(w, 404, "接入请求无效或已过期")
+	// Mint the credential only on pickup. Consumption and activation are atomic.
+	cfg := link.Config{ID: id, Token: random(), Hub: h.Origin}
+	res, err := tx.Exec("UPDATE nodes SET digest=? WHERE id=? AND digest=?", digest(cfg.Token), id, "pending:"+id)
+	if err != nil {
+		fail(w, 500, "注册失败")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		fail(w, 404, "接入请求无效或已过期")
+		return
+	}
+	if _, err := tx.Exec("DELETE FROM devices WHERE poll_digest=?", hash); err != nil || tx.Commit() != nil {
+		fail(w, 500, "注册失败")
+		return
+	}
+	send(w, cfg)
 }

@@ -71,7 +71,6 @@ func Open(file, origin string) (*Hub, error) {
    code_digest TEXT NOT NULL UNIQUE,
    name TEXT NOT NULL,
    node_id TEXT NOT NULL DEFAULT '',
-   node_token TEXT NOT NULL DEFAULT '',
    expires INTEGER NOT NULL
  );
  CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,email TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL UNIQUE);
