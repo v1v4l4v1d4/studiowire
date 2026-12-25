@@ -387,12 +387,11 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                     }
                 }
             }
-            if (m.body.isNotBlank() && (editable || m.comments.isNotEmpty())) Row(
-                Modifier.fillMaxWidth().background(Paper).padding(horizontal = 10.dp, vertical = 6.dp).heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                if (editable) Text(stringResource(if (selecting) R.string.selection_hint else R.string.reader_hint),
-                    Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
-                if (!selecting && m.comments.isNotEmpty()) NoteChip(m.comments.size) { selected = emptyList() }
+            if (m.comments.isNotEmpty()) Box(Modifier.align(Alignment.End).padding(end = 8.dp)) {
+                NoteChip(m.comments.size) {
+                    selection.clear()
+                    selected = emptyList()
+                }
             }
         }
         writing?.let { passage ->
