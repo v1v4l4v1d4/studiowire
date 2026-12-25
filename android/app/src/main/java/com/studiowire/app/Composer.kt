@@ -35,6 +35,7 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 
 val MentionBlue = Color(0xFF3159B5)
+private const val MAX_IMAGES = 9
 
 // A single backspace after a sticky mention should remove the recipient as a unit.
 private val editMessage = InputTransformation.maxLength(12000).then(InputTransformation {
@@ -146,7 +147,10 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     val showMenu = enabled && choices.isNotEmpty() && (menu || (active != null && !mention.matches(active.value)))
     fun add(uris: List<Uri>) {
         if (!enabled || uris.isEmpty()) return
-        if (uris.size + draft.photos.size > 4) { error = "每条消息最多附加 4 张图片"; return }
+        if (uris.size + draft.photos.size > MAX_IMAGES) {
+            error = "每条消息最多附加 $MAX_IMAGES 张图片"
+            return
+        }
         picking = true
         scope.launch {
             try {
@@ -185,8 +189,9 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     val tools: @Composable RowScope.() -> Unit = {
         val toolTint = Color(0xFF524D60)
         ToolButton("提及成员", ::toggleMenu, enabled) { WireIcon(R.drawable.ic_at_sign, "提及成员", 22, toolTint) }
-        ToolButton("添加图片", { picker.launch("image/*") }, enabled && draft.photos.size < 4) {
-            WireIcon(R.drawable.ic_image_plus, "添加图片", 22, toolTint)
+        val canAdd = enabled && draft.photos.size < MAX_IMAGES
+        ToolButton("添加图片", { picker.launch("image/*") }, canAdd) {
+            WireIcon(R.drawable.ic_image_plus, "添加图片", 22, if (canAdd) toolTint else toolTint.copy(alpha = .4f))
         }
     }
     Column(modifier.fillMaxWidth().padding(10.dp, 6.dp, 12.dp, 12.dp)) {
@@ -217,7 +222,10 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
             }) {
             if (picking || draft.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (draft.comments.isNotEmpty()) NoteChip(draft.comments.size, enabled) { inspect = true }
-            if (draft.photos.isNotEmpty()) Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (draft.photos.isNotEmpty()) Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 draft.photos.forEach { photo -> key(photo) {
                     Box {
                         Thumbnail(photo.hashCode().toString(), photo.name, Modifier.size(62.dp), true) { photo.data }

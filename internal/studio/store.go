@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1179,9 +1180,11 @@ type decodedImage struct {
 	raw  []byte
 }
 
+const maxImagesPerMessage = 9
+
 func decodeUploads(uploads []ImageUpload) ([]decodedImage, error) {
-	if len(uploads) > 4 {
-		return nil, errors.New("单条消息最多附加 4 张图片")
+	if len(uploads) > maxImagesPerMessage {
+		return nil, fmt.Errorf("单条消息最多附加 %d 张图片", maxImagesPerMessage)
 	}
 	out := make([]decodedImage, 0, len(uploads))
 	for _, u := range uploads {

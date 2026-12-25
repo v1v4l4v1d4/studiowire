@@ -187,7 +187,7 @@ object Hub {
         }
 
         suspend fun send(id: String, key: String, to: String, body: String, photos: List<Photo>, comments: List<Note>): Message {
-            // Encode directly into the request so four large photos don't require a second full JSON copy.
+            // Stream photo data to avoid a second full JSON copy.
             val bytes = request(roomPath(id) + "/messages") { out ->
                 fun emit(s: String) = out.write(s.toByteArray())
                 val fields = JSONObject().put("to", to).put("body", body).put("key", key)

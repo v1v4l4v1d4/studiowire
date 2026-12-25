@@ -1068,6 +1068,17 @@ h1 {
 .msgImages.withText {
   margin-bottom: 9px;
 }
+.bubble .msgImages:has(> :nth-child(5)) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(360px, 64vw);
+  max-width: 100%;
+  gap: 5px;
+}
+.bubble .msgImages:has(> :nth-child(5)) .msgThumb img {
+  width: 100%;
+  aspect-ratio: 5 / 4;
+}
 .msgThumb {
   padding: 0;
   border-radius: 10px;
@@ -2250,9 +2261,11 @@ footer .closeOnly {
     order: 1;
     flex: none;
     flex-wrap: nowrap;
+    overflow-x: auto;
     margin: 2px 12px 8px;
   }
   .draftThumb {
+    flex: none;
     width: min(58px, calc(var(--view-height) * 0.13));
     height: auto;
     aspect-ratio: 1;

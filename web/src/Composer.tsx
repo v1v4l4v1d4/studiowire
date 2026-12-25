@@ -49,7 +49,7 @@ type Option = {
 }
 
 const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const MAX_IMAGES = 4
+const MAX_IMAGES = 9
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 function readAsDataURL(file: File): Promise<string> {

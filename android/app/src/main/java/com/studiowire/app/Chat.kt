@@ -263,9 +263,15 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                 .pointerInput(open) { detectTapGestures(onDoubleTap = { open() }) }
                 .padding(12.dp, 10.dp)) {
                 if (m.photos.isNotEmpty()) {
-                    for (row in m.photos.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    val columns = if (m.photos.size > 4) 3 else 2
+                    for (row in m.photos.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val width = when {
+                            columns == 3 -> 75.dp
+                            row.size == 1 -> 185.dp
+                            else -> 116.dp
+                        }
                         for (photo in row) key(photo.id) {
-                            Thumbnail(photo.id, photo.name, Modifier.width(if (row.size == 1) 185.dp else 116.dp)
+                            Thumbnail(photo.id, photo.name, Modifier.width(width)
                                 .padding(bottom = 5.dp).aspectRatio(1.25f), onDoubleTap = open) { api.image(photo.id) }
                         }
                     }

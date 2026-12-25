@@ -930,11 +930,34 @@ test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多
     await input.evaluate((el) => el.scrollHeight === el.clientHeight && el.clientHeight > 45),
   ).toBeTruthy()
   const image = await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 250 } })
-  await page
-    .getByLabel('选择图片文件')
-    .setInputFiles({ name: 'mobile.png', mimeType: 'image/png', buffer: image })
+  const picker = page.getByLabel('选择图片文件')
+  const photos = Array.from({ length: 10 }, (_, i) => ({
+    name: `mobile-${i + 1}.png`,
+    mimeType: 'image/png',
+    buffer: image,
+  }))
+  await picker.setInputFiles(photos.slice(0, 4))
+  await expect(page.locator('.draftThumb')).toHaveCount(4)
+  await picker.setInputFiles(photos.slice(4))
+  await expect(page.getByText('单条消息最多附加 9 张图片')).toBeVisible()
+  await expect(page.locator('.draftThumb')).toHaveCount(4)
+  await picker.setInputFiles(photos.slice(4, 9))
+  await expect(page.locator('.draftThumb')).toHaveCount(9)
+  await expect(button('添加图片')).toBeDisabled()
+  const strip = page.locator('.draftImages')
+  expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBeTruthy()
+  await button('移除图片 mobile-9.png').click()
+  await expect(button('添加图片')).toBeEnabled()
+  await picker.setInputFiles(photos[8])
+  await expect(page.locator('.draftThumb')).toHaveCount(9)
   await button('发送消息').click()
-  await button('查看图片 mobile.png').click()
+  const thumbnails = page.locator('.msgImages').last().locator('.msgThumb')
+  await expect(thumbnails).toHaveCount(9)
+  const rows = await thumbnails.evaluateAll(
+    (els) => new Set(els.map((el) => el.getBoundingClientRect().y)).size,
+  )
+  expect(rows).toBe(3)
+  await button('查看图片 mobile-9.png').click()
   const preview = dialog.locator('.lightbox img')
   await expect(preview).toBeVisible()
   expect((await preview.boundingBox())!.height).toBeGreaterThan(100)

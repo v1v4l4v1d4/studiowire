@@ -277,6 +277,35 @@ func TestWebAPI(t *testing.T) {
 	call("POST", comments+"/delete", fmt.Sprintf(`{"id":%d}`, note.ID), 200)
 	call("POST", path, strings.Replace(bundle, "batch", "deleted", 1), 400)
 	check(call("GET", path, "", 200), `"comment_batch":[`)
+
+	// Reject the entire oversized batch, then accept nine images with the same request key.
+	images := make([]studio.ImageUpload, 10)
+	for i := range images {
+		images[i] = studio.ImageUpload{
+			Name: fmt.Sprintf("image-%d.png", i+1),
+			Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+		}
+	}
+	sendImages := func(count, status int) string {
+		t.Helper()
+		data, err := json.Marshal(images[:count])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return call("POST", path, fmt.Sprintf(`{"key":"photos","to":"codex","images":%s}`, data), status)
+	}
+	check(sendImages(10, 400), "最多附加 9 张图片")
+	var album studio.Message
+	if err := json.Unmarshal([]byte(sendImages(9, 200)), &album); err != nil || len(album.Images) != 9 || len(d.sent) != 6 {
+		t.Fatalf("unexpected album: %+v, deliveries: %d, err: %v", album, len(d.sent), err)
+	}
+	for i, image := range album.Images {
+		if image.Name != images[i].Name || image.Path == "" || !strings.Contains(d.sent[5].body, image.Path) {
+			t.Fatalf("missing or out-of-order image %d: %+v", i+1, image)
+		}
+	}
+	check(call("GET", path, "", 200), "image-9.png")
+
 	call("POST", "rooms/"+r.ID+"/archive", "{}", 200)
 	call("POST", path, `{"to":"codex","key":"k3","body":"new"}`, 404)
 	check(call("GET", path, "", 200), "hi")
