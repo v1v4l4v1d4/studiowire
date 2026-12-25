@@ -58,7 +58,12 @@ func Open(file, origin string) (*Hub, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`PRAGMA busy_timeout=5000;
+ PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS accounts(email TEXT PRIMARY KEY,subject TEXT UNIQUE);
+ CREATE TABLE IF NOT EXISTS profiles(
+   email TEXT PRIMARY KEY REFERENCES accounts(email) ON DELETE CASCADE,
+   name TEXT NOT NULL, avatar_id TEXT NOT NULL, avatar BLOB
+ );
  CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,email TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY,email TEXT NOT NULL,kind TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,email TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL UNIQUE);
@@ -122,6 +127,7 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("GET /hub/google/callback", h.finishGoogle)
 	m.HandleFunc("POST /hub/login", h.login)
 	m.HandleFunc("GET /hub/me", h.me)
+	m.HandleFunc("GET /hub/avatar/{id}", h.user(h.avatar))
 	m.HandleFunc("POST /hub/logout", h.logout)
 	m.HandleFunc("POST /hub/enroll", h.user(h.enroll))
 	m.HandleFunc("POST /hub/nodes/{id}/remove", h.user(h.remove))

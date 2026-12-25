@@ -17,7 +17,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class Node(val id: String, val name: String, val online: Boolean)
-data class Account(val email: String, val nodes: List<Node>, val google: Boolean)
+data class Account(val email: String, val nodes: List<Node>, val google: Boolean,
+                   val name: String = "", val avatar: String = "")
 data class Session(val id: String, val project: String, val path: String, val title: String, val projectId: String)
 data class Project(val id: String, val name: String, val path: String, val sessions: List<Session>)
 data class Catalog(val id: String, val available: Boolean, val canCreate: Boolean, val error: String, val projects: List<Project>)
@@ -128,8 +129,9 @@ object Hub {
         val j = json("me")
         return Account(j.optString("email"), j.optJSONArray("nodes").objects {
             Node(it.getString("id"), it.getString("name"), it.getBoolean("online"))
-        }, j.optBoolean("google"))
+        }, j.optBoolean("google"), j.optString("name"), j.optString("avatar"))
     }
+    suspend fun avatar(id: String) = request("avatar/${Uri.encode(id)}")
     suspend fun enroll(): String {
         val j = json("enroll", JSONObject())
         return "studiowire node join --hub " + j.getString("hub") + " --token " + j.getString("token")

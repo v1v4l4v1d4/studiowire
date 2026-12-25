@@ -1,6 +1,6 @@
 # StudioWire Hub
 
-Hub 托管 HTTPS Dashboard，提供 Google 登录、一次性登录码与节点转发。浏览器和 Android 使用同一账号。Hub 终止 TLS，可以处理经过它的消息和图片，数据库只保留账号、登录会话摘要、临时码摘要和节点登记信息。工作室和消息历史由原节点保存，离线时无法读取。
+Hub 托管 HTTPS Dashboard，提供 Google 登录、一次性登录码与节点转发。浏览器和 Android 使用同一账号。Hub 终止 TLS，可以处理经过它的消息和图片，数据库保留账号资料、登录会话摘要、临时码摘要和节点登记信息。工作室和消息历史由原节点保存，离线时无法读取。
 
 ## 部署
 
@@ -14,7 +14,9 @@ studiowire-hub -db hub.db -listen 0.0.0.0:12345 -origin https://hub.example.com:
   -google /etc/studiowire/google.json -apk /opt/studiowire/StudioWire.apk
 ```
 
-`-origin` 使用完整 HTTPS 来源，含非标准端口，末尾不带斜线。Google Cloud 中创建 Web 应用 OAuth 客户端，授权重定向 URI 填 `https://hub.example.com:12345/hub/google/callback`，域名和端口与部署一致。将 Google 下载的 JSON 存到受限配置目录。测试模式下添加测试用户。Hub 申请 `openid email`，验证 Google 邮箱与已登记的账号，首次登录绑定 Google 用户 ID。服务器需要访问 Google 的 token 和 userinfo 接口。
+`-origin` 使用完整 HTTPS 来源，含非标准端口，末尾不带斜线。Google Cloud 中创建 Web 应用 OAuth 客户端，授权重定向 URI 填 `https://hub.example.com:12345/hub/google/callback`，域名和端口与部署一致。将 Google 下载的 JSON 存到受限配置目录。测试模式下添加测试用户。在「数据访问」中配置 `openid email profile`。服务器需要访问 Google 的 token 和 userinfo 接口。
+
+首次登录绑定已验证的 Google 用户 ID 与邮箱。每次 Google 登录会刷新显示名称和头像。Hub 从 Google 下载头像，保存最长边 128 像素的缩略图，仅登录本人可读取。Google 访问令牌不落库。一次性登录码沿用已有资料，缺少资料时显示邮箱和首字母。
 
 默认只允许预先登记的邮箱登录。对外开放时，给 `-google` 配合 `-google-signup`，Google 验证邮箱后即可创建新账号。已绑定的 Google 用户 ID 不能被同邮箱的另一账号覆盖。省略 `-google` 时只提供一次性登录码。省略 `-apk` 时隐藏下载入口。管理命令使用与服务相同的数据库。临时码在 10 分钟内可用一次，登录会话保留 180 天。
 

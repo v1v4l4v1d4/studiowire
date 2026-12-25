@@ -22,8 +22,8 @@ android {
         applicationId = "com.studiowire.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "1.4.1"
+        versionCode = 23
+        versionName = "1.4.2"
         buildConfigField("String", "GIT_COMMIT", "\"" + commit + (if (modified) "-dirty" else "") + "\"")
         buildConfigField("String", "HUB", "\"" + providers.gradleProperty("studioHub").getOrElse("https://console.sophist.dev") + "\"")
     }

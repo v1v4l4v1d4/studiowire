@@ -14,7 +14,14 @@ import { CopyText, Mark, Modal, type Backend } from './shared'
 import './hub.css'
 
 type Node = { id: string; name: string; online: boolean }
-type Identity = { email: string; nodes: Node[]; google: boolean; android: boolean }
+type Identity = {
+  email: string
+  name?: string
+  avatar?: string
+  nodes: Node[]
+  google: boolean
+  android: boolean
+}
 export type Cloud = Identity & { backends: Backend[]; reload: () => Promise<void> }
 
 async function request<T>(path: string, data?: object): Promise<T> {
@@ -275,6 +282,29 @@ export function NodeDialog({
     </Modal>
   )
 }
+function AccountProfile({ email, name, avatar }: Identity) {
+  const [failed, setFailed] = useState(false)
+  return (
+    <div className="hubProfile">
+      <div className="hubAvatar" aria-hidden="true">
+        {avatar && !failed ? (
+          <img
+            src={'/hub/avatar/' + encodeURIComponent(avatar)}
+            alt=""
+            onError={() => setFailed(true)}
+          />
+        ) : (
+          Array.from(name || email)[0]?.toUpperCase()
+        )}
+      </div>
+      <div className="hubIdentity">
+        {name && <strong dir="auto">{name}</strong>}
+        <span dir="ltr">{email}</span>
+      </div>
+    </div>
+  )
+}
+
 function NodeList({
   cloud,
   active,
@@ -308,7 +338,7 @@ function NodeList({
   }, [command])
   return (
     <div className="hubNodes">
-      <p className="muted">{cloud.email}</p>
+      <AccountProfile key={cloud.email + ':' + cloud.avatar} {...cloud} />
       {cloud.nodes.map((n) => (
         <div key={n.id} className={'hubRow' + (active?.id === n.id ? ' current' : '')}>
           <button className="hubPick" onClick={() => select?.(n.id)}>

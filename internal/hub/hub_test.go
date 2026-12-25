@@ -184,7 +184,7 @@ func TestGoogleAndAndroid(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"access_token":"example","token_type":"Bearer"}`)
 		} else if r.Header.Get("Authorization") == "Bearer example" {
-			fmt.Fprint(w, `{"email":"first@example.com","email_verified":true,"sub":"001"}`)
+			fmt.Fprint(w, `{"email":"first@example.com","email_verified":true,"sub":"001","name":"  Alice 李  "}`)
 		} else {
 			w.WriteHeader(403)
 		}
@@ -220,7 +220,7 @@ func TestGoogleAndAndroid(t *testing.T) {
 			call(t, browser(), h.Origin+"/hub/login", body, 401)
 		}
 		b, _ := call(t, c, h.Origin+"/hub/me", "", 200)
-		if !strings.Contains(b, "first@example.com") {
+		if !strings.Contains(b, "first@example.com") || !strings.Contains(b, `"name":"Alice 李"`) {
 			t.Fatal("oauth sign in failed")
 		}
 	}

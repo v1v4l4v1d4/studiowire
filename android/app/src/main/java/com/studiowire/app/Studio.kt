@@ -4,12 +4,14 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -23,7 +25,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -263,7 +267,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
         }
     }
     if (console) FullscreenDialog({ console = false }) {
-        NodeConsole(account.nodes, error, refresh, close = { console = false }, requestLogout = { leaving = true })
+        NodeConsole(account, error, refresh, close = { console = false }, requestLogout = { leaving = true })
     }
     if (editing) MemberEditor(api, editTarget, list, { editing = false }) { saved ->
         rooms = Rooms(listOf(saved) + list.filterNot { it.id == saved.id }, rooms?.sidecar == true)
@@ -338,8 +342,41 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
 }
 
 @Composable
-private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () -> Unit,
+private fun AccountProfile(account: Account) {
+    val photo by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, account.email, account.avatar) {
+        value = null
+        if (account.avatar.isNotEmpty()) {
+            value = runCatching {
+                val bytes = Hub.avatar(account.avatar)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(48.dp).clip(CircleShape).background(Lilac).border(stroke, CircleShape),
+            contentAlignment = Alignment.Center) {
+            val bitmap = photo
+            if (bitmap != null) {
+                Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                val label = account.name.ifBlank { account.email }
+                Text(String(Character.toChars(label.codePointAt(0))).uppercase(), color = Ink,
+                    fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            if (account.name.isNotBlank()) Text(account.name, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(account.email, fontSize = 13.sp, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun NodeConsole(account: Account, connectionError: String, refresh: () -> Unit,
                         close: () -> Unit, requestLogout: () -> Unit) {
+    val nodes = account.nodes
     val scope = rememberCoroutineScope()
     var remove by remember { mutableStateOf<Node?>(null) }
     var error by remember { mutableStateOf("") }
@@ -350,6 +387,7 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
         BrandLine(stringResource(R.string.console)) {
             IconButton(close) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_console)) }
         }
+        AccountProfile(account)
         Text(stringResource(R.string.console_count, nodes.size), Modifier.padding(vertical = 12.dp), fontWeight = FontWeight.Bold,
             fontSize = 15.sp, color = Muted)
         val notice = error.ifBlank { connectionError }

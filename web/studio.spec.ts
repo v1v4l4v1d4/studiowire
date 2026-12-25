@@ -892,6 +892,35 @@ test('DSH 会话加入工作室、在已有项目下新建对话、更换/移除
   expect(errors).toEqual([])
 })
 
+test('控制台展示 Google 资料，头像不可用时显示首字母，旧账号保留邮箱', async ({ page }) => {
+  const email = 'long.personal.account.name.for.mobile@example.com'
+  let profile = { name: '高海 High', avatar: 'photo1' }
+  await page.route('**/hub/me', (route) => route.fulfill({ json: { email, nodes: [], ...profile } }))
+  await page.route('**/hub/avatar/photo1', (route) =>
+    route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    }),
+  )
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('http://127.0.0.1:22310/')
+  const photo = page.locator('.hubAvatar')
+  await expect(page.getByText(profile.name)).toBeVisible()
+  await expect(page.getByText(email)).toBeVisible()
+  await expect(photo.locator('img')).toHaveJSProperty('naturalWidth', 1)
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360)
+  profile = { name: 'Alice', avatar: 'not-found' }
+  await page.reload()
+  await expect(photo).toHaveText('A')
+  profile = { name: '', avatar: '' }
+  await page.reload()
+  await expect(photo).toHaveText('L')
+  await expect(page.getByText(email)).toBeVisible()
+})
+
 test('同一图片 ID 在不同节点和账号间隔离，切回时命中缓存', async ({ page }) => {
   const nodes = ['one', 'two'].map((id) => ({ id, name: id, online: true }))
   let email = 'first@example.com'

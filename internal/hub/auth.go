@@ -17,8 +17,9 @@ import (
 )
 
 type Google struct {
-	Config   oauth2.Config
-	UserInfo string
+	Config         oauth2.Config
+	UserInfo       string
+	photoTransport http.RoundTripper
 }
 
 func LoadGoogle(file, origin string) (*Google, error) {
@@ -40,7 +41,7 @@ func LoadGoogle(file, origin string) (*Google, error) {
 	for _, uri := range credentials.Web.URIs {
 		if uri == redirect {
 			return &Google{Config: oauth2.Config{
-				ClientID: credentials.Web.ID, ClientSecret: credentials.Web.Secret, RedirectURL: redirect, Scopes: []string{"openid", "email"},
+				ClientID: credentials.Web.ID, ClientSecret: credentials.Web.Secret, RedirectURL: redirect, Scopes: []string{"openid", "email", "profile"},
 				Endpoint: oauth2.Endpoint{AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token", AuthStyle: oauth2.AuthStyleInParams},
 			}, UserInfo: "https://openidconnect.googleapis.com/v1/userinfo"}, nil
 		}
@@ -106,8 +107,10 @@ type Node struct {
 
 func (h *Hub) me(w http.ResponseWriter, r *http.Request) {
 	email := h.session(r)
+	var name, avatar string
 	list := []Node{}
 	if email != "" {
+		_ = h.DB.QueryRow("SELECT name,avatar_id FROM profiles WHERE email=?", email).Scan(&name, &avatar)
 		rows, err := h.DB.Query("SELECT id,name FROM nodes WHERE email=? ORDER BY rowid", email)
 		if err != nil {
 			fail(w, 500, "读取节点失败")
@@ -127,7 +130,7 @@ func (h *Hub) me(w http.ResponseWriter, r *http.Request) {
 		}
 		h.mu.Unlock()
 	}
-	send(w, map[string]any{"email": email, "nodes": list, "google": h.Google != nil, "android": h.APK != ""})
+	send(w, map[string]any{"email": email, "name": name, "avatar": avatar, "nodes": list, "google": h.Google != nil, "android": h.APK != ""})
 }
 
 // An administrative login code is scoped to an existing account and single-use.
@@ -199,8 +202,8 @@ func (h *Hub) finishGoogle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer res.Body.Close()
 	var user struct {
-		Email, Sub string
-		Verified   bool `json:"email_verified"`
+		Email, Sub, Name, Picture string
+		Verified                  bool `json:"email_verified"`
 	}
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 16384)).Decode(&user) != nil || !user.Verified || user.Sub == "" {
 		reject()
@@ -219,12 +222,31 @@ func (h *Hub) finishGoogle(w http.ResponseWriter, r *http.Request) {
 			ON CONFLICT(email) DO UPDATE SET subject=excluded.subject
 			WHERE accounts.subject IS NULL OR accounts.subject=excluded.subject`
 	}
-	result, err := h.DB.Exec(query, user.Sub, email)
+	// Resolve the optional photo before opening a transaction on the single DB connection.
+	photo := h.Google.photo(ctx, user.Picture)
+	tx, err := h.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		reject()
+		return
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(query, user.Sub, email)
 	if err != nil {
 		reject()
 		return
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
+		reject()
+		return
+	}
+	var avatarID string
+	if len(photo) != 0 {
+		avatarID = digest(string(photo))
+	}
+	_, err = tx.Exec(`INSERT INTO profiles(email,name,avatar_id,avatar) VALUES(?,?,?,?)
+		ON CONFLICT(email) DO UPDATE SET name=excluded.name, avatar_id=excluded.avatar_id, avatar=excluded.avatar`,
+		email, strings.TrimSpace(user.Name), avatarID, photo)
+	if err != nil || tx.Commit() != nil {
 		reject()
 		return
 	}
