@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -81,7 +82,8 @@ object Hub {
     fun verifier() = encode(ByteArray(32).also { SecureRandom().nextBytes(it) })
     fun challenge(verifier: String) = encode(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
 
-    private suspend fun request(path: String, write: ((OutputStream) -> Unit)? = null): ByteArray = withContext(Dispatchers.IO) {
+    private suspend fun request(path: String, contentType: String = "application/json",
+                                write: ((OutputStream) -> Unit)? = null): ByteArray = withContext(Dispatchers.IO) {
         val connection = URL("$origin/hub/$path").openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 12000
@@ -94,7 +96,7 @@ object Hub {
             if (write != null) {
                 connection.doOutput = true
                 connection.setChunkedStreamingMode(65536)
-                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setRequestProperty("Content-Type", contentType)
                 connection.outputStream.buffered().use(write)
             }
             val status = connection.responseCode
@@ -134,12 +136,14 @@ object Hub {
     }
     suspend fun remove(node: String) { json("nodes/${Uri.encode(node)}/remove", JSONObject()) }
 
-    class Api(node: String) {
+    class Api(node: String, private val images: ImageCache) {
+        private var binaryUpload = false
         private val base = "nodes/${Uri.encode(node)}/api/"
         private fun roomPath(id: String) = base + "rooms/" + Uri.encode(id)
 
         suspend fun rooms(): Rooms {
             val j = json(base + "rooms")
+            binaryUpload = j.optBoolean("binary_upload")
             return Rooms(j.optJSONArray("rooms").objects(::room), j.optBoolean("sidecar"))
         }
         suspend fun catalog() = withContext(Dispatchers.Default) {
@@ -177,9 +181,10 @@ object Hub {
             val raw = String(request(url))
             if (raw == "null") emptyList() else JSONArray(raw).objects(::message)
         }
-        suspend fun image(id: String): ByteArray {
+        suspend fun image(id: String, full: Boolean): ByteArray {
             require(id.matches(Regex("""[\d-]+/[\w-]+\.\w+""")))
-            return request(base + "media/" + id)
+            val path = base + "media/" + id + if (full) "" else "?thumb=1"
+            return images.load(path) { request(path) }
         }
         suspend fun comment(room: String, message: Long, selection: Passage, text: String): Note =
             note(json(roomPath(room) + "/comments", JSONObject().put("message_id", message)
@@ -191,11 +196,28 @@ object Hub {
         }
 
         suspend fun send(id: String, key: String, to: String, body: String, photos: List<Photo>, comments: List<Note>): Message {
-            // Stream photo data to avoid a second full JSON copy.
-            val bytes = request(roomPath(id) + "/messages") { out ->
+            val fields = JSONObject().put("to", to).put("body", body).put("key", key)
+            if (comments.isNotEmpty()) fields.put("comment_ids", JSONArray(comments.map { it.id }))
+            val path = roomPath(id) + "/messages"
+            if (photos.isEmpty()) return message(json(path, fields))
+            val bytes = if (binaryUpload) {
+                val boundary = "StudioWire-" + UUID.randomUUID()
+                request(path, "multipart/form-data; boundary=$boundary") { out ->
+                    fun emit(s: String) = out.write(s.toByteArray())
+                    emit("--$boundary\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\n$fields\r\n")
+                    for (photo in photos) {
+                        val name = photo.name.replace("\r", "%0D").replace("\n", "%0A")
+                            .replace("\"", "%22").replace("\\", "_")
+                        emit("--$boundary\r\nContent-Disposition: form-data; name=\"images\"; filename=\"$name\"\r\n")
+                        emit("Content-Type: application/octet-stream\r\n\r\n")
+                        out.write(photo.data)
+                        emit("\r\n")
+                    }
+                    emit("--$boundary--\r\n")
+                }
+            } else request(path) { out ->
+                // Legacy nodes only accept JSON.
                 fun emit(s: String) = out.write(s.toByteArray())
-                val fields = JSONObject().put("to", to).put("body", body).put("key", key)
-                if (comments.isNotEmpty()) fields.put("comment_ids", JSONArray(comments.map { it.id }))
                 emit(fields.toString().dropLast(1) + ",\"images\":[")
                 photos.forEachIndexed { i, photo ->
                     if (i > 0) emit(",")

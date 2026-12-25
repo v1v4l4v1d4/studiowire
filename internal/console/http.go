@@ -9,7 +9,6 @@ import (
 	"io"
 	"io/fs"
 	"mime"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -52,10 +51,14 @@ func reply(c *app.RequestContext, v any, err error) {
 	c.JSON(code, map[string]string{"error": language(c).Text(err.Error())})
 }
 
-func body(c *app.RequestContext, v any) bool {
-	d := json.NewDecoder(bytes.NewReader(c.Request.Body()))
+func decodeJSON(data []byte, v any) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+	return d.Decode(v) == nil && d.Decode(new(any)) == io.EOF
+}
+
+func body(c *app.RequestContext, v any) bool {
+	if !decodeJSON(c.Request.Body(), v) {
 		reply(c, nil, errors.New("请求格式错误"))
 		return false
 	}
@@ -71,7 +74,7 @@ func setCORS(c *app.RequestContext) {
 }
 
 func HTTP(addr, key string, s *studio.Service) *server.Hertz {
-	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(25*1024*1024), server.WithWriteTimeout(45*time.Second))
+	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(25*1024*1024), server.WithDisablePreParseMultipartForm(true), server.WithWriteTimeout(45*time.Second))
 	h.Use(func(ctx context.Context, c *app.RequestContext) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("Content-Security-Policy", "default-src 'self'; connect-src http: https:; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -108,7 +111,7 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		for i := range rooms {
 			localRoom(&rooms[i], language(c))
 		}
-		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready()}, e)
+		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready(), "binary_upload": true}, e)
 	})
 	api.POST("/rooms", func(_ context.Context, c *app.RequestContext) {
 		var q struct {
@@ -213,14 +216,9 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		reply(c, map[string]bool{"deleted": true}, s.DeleteComment(c.Param("id"), q.ID))
 	})
 	api.POST("/rooms/:id/messages", func(_ context.Context, c *app.RequestContext) {
-		var q struct {
-			To         string               `json:"to"`
-			Body       string               `json:"body"`
-			Key        string               `json:"key"`
-			Images     []studio.ImageUpload `json:"images"`
-			CommentIDs []int64              `json:"comment_ids"`
-		}
-		if !body(c, &q) {
+		q, err := messageBody(c)
+		if err != nil {
+			reply(c, nil, err)
 			return
 		}
 		msg, e := s.WithLanguage(language(c)).FromUserWithComments(c.Param("id"), q.To, q.Key, q.Body, q.Images, q.CommentIDs)
@@ -228,14 +226,9 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		reply(c, msg, e)
 	})
 	api.GET("/media/:day/:file", func(_ context.Context, c *app.RequestContext) {
-		full, mimeType, err := s.MediaPath(c.Param("day"), c.Param("file"))
+		data, mimeType, err := s.Media(c.Param("day"), c.Param("file"), c.Query("thumb") == "1")
 		if err != nil {
 			reply(c, nil, err)
-			return
-		}
-		data, err := os.ReadFile(full)
-		if err != nil {
-			reply(c, nil, studio.ErrMissing)
 			return
 		}
 		c.Data(200, mimeType, data)

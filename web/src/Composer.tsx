@@ -1,4 +1,5 @@
 import { t } from './i18n'
+import { Picture, type DraftImage } from './Media'
 import {
   forwardRef,
   useEffect,
@@ -21,12 +22,6 @@ import {
 import { getStickyMention, setStickyMention } from './Backends'
 
 export type MentionTarget = 'all' | Agent
-
-export type DraftImage = {
-  id: string
-  name: string
-  dataUrl: string
-}
 
 export type ComposerHandle = {
   insertMention: (who: Agent) => void
@@ -52,15 +47,6 @@ type Option = {
 const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const MAX_IMAGES = 9
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
-
-function readAsDataURL(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader()
-    r.onload = () => resolve(String(r.result || ''))
-    r.onerror = () => reject(new Error(t('read_image')))
-    r.readAsDataURL(file)
-  })
-}
 
 function isMentionEl(n: Node | null): n is HTMLElement {
   return !!n && n.nodeType === Node.ELEMENT_NODE && !!(n as HTMLElement).dataset.mention
@@ -284,7 +270,7 @@ export const Composer = forwardRef<
     posting: boolean
     commentAttachment?: React.ReactNode
     onError: (msg: string) => void
-    onPreview: (src: string, name: string) => void
+    onPreview: (image: DraftImage) => void
     onTargetChange?: (to: MentionTarget) => void
     onSend: (
       body: string,
@@ -431,7 +417,7 @@ export const Composer = forwardRef<
     }
   }, [backendId, room.id])
 
-  async function addFiles(list: FileList | File[]) {
+  function addFiles(list: FileList | File[]) {
     const files = Array.from(list)
     if (!files.length) return
     if (images.length + files.length > MAX_IMAGES) {
@@ -448,13 +434,7 @@ export const Composer = forwardRef<
         onError(t('image_size'))
         return
       }
-      try {
-        const dataUrl = await readAsDataURL(f)
-        added.push({ id: nonce(), name: f.name || 'image.png', dataUrl })
-      } catch {
-        onError(t('read_image_retry'))
-        return
-      }
+      added.push({ id: nonce(), name: f.name || 'image.png', preview: f })
     }
     onError('')
     setImages((old) => [...old, ...added].slice(0, MAX_IMAGES))
@@ -739,9 +719,9 @@ export const Composer = forwardRef<
                 type="button"
                 className="previewThumb"
                 aria-label={t('preview_image', img.name)}
-                onClick={() => onPreview(img.dataUrl, img.name)}
+                onClick={() => onPreview(img)}
               >
-                <img src={img.dataUrl} alt={img.name} />
+                <Picture image={img} />
               </button>
               <button
                 type="button"

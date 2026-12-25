@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -34,6 +36,17 @@ var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|m
 // No arbitrary URLs, request headers, methods, or local administration endpoints.
 func Allowed(method, path string) bool {
 	return (method == http.MethodGet && readPath.MatchString(path)) || (method == http.MethodPost && writePath.MatchString(path))
+}
+
+// Only forward the multipart boundary, and only on message uploads.
+func UploadType(method, path, contentType string) string {
+	if method == http.MethodPost && strings.HasSuffix(path, "/messages") {
+		kind, params, err := mime.ParseMediaType(contentType)
+		if b := params["boundary"]; err == nil && kind == "multipart/form-data" && len(b) > 0 && len(b) <= 70 {
+			return mime.FormatMediaType(kind, map[string]string{"boundary": b})
+		}
+	}
+	return "application/json"
 }
 
 func Write(ctx context.Context, c *websocket.Conn, p Packet) error {

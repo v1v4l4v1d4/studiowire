@@ -5,10 +5,12 @@ go 1.26.4
 require (
 	github.com/cloudwego/hertz v0.10.4
 	github.com/coder/websocket v1.8.14
+	github.com/disintegration/imaging v1.6.2
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.6.0
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/image v0.43.0
 	golang.org/x/oauth2 v0.35.0
 	modernc.org/sqlite v1.50.0
 )

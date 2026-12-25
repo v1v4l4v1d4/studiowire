@@ -892,6 +892,62 @@ test('DSH 会话加入工作室、在已有项目下新建对话、更换/移除
   expect(errors).toEqual([])
 })
 
+test('同一图片 ID 在不同节点和账号间隔离，切回时命中缓存', async ({ page }) => {
+  const nodes = ['one', 'two'].map((id) => ({ id, name: id, online: true }))
+  let email = 'first@example.com'
+  await page.route('**/hub/me', (route) => route.fulfill({ json: { email, nodes } }))
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({
+      json: {
+        rooms: [{ id: 'room', name: 'Room', members: { codex: { id: 'c1', project: 'work' } } }],
+        sidecar: true,
+      },
+    }),
+  )
+  await page.route('**/api/rooms/room/messages*', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: 1,
+          time: 1,
+          from: 'codex',
+          to: 'user',
+          status: 'posted',
+          body: 'test',
+          images: [{ id: '2026-12-25/a.png', name: 'a.png' }],
+        },
+      ],
+    }),
+  )
+  const requests: string[] = []
+  await page.route('**/api/media/**', (route) => {
+    const node = route.request().url().split('/nodes/')[1].split('/')[0]
+    requests.push(email + '/' + node)
+    return route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    })
+  })
+  await page.goto('http://127.0.0.1:22310/')
+  const thumb = page.locator('.msgThumb img')
+  await expect(thumb).toBeVisible()
+  for (const node of ['two', 'one']) {
+    await page.getByRole('button', { name: /管理节点/ }).click()
+    await page.getByRole('button', { name: new RegExp(node + '.*在线') }).click()
+    await expect(page.getByRole('button', { name: '管理节点 · ' + node })).toBeVisible()
+    await expect(thumb).toBeVisible()
+  }
+  expect(requests).toEqual(['first@example.com/one', 'first@example.com/two'])
+  email = 'next@example.com'
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect
+    .poll(() => requests)
+    .toEqual(['first@example.com/one', 'first@example.com/two', 'next@example.com/one'])
+})
+
 test('Hub 登录、节点切换、发消息、持久登录和移除', async ({ page }) => {
   const endpoint = 'http://127.0.0.1:22310/'
   const urls: string[] = []
@@ -969,6 +1025,7 @@ test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多
   await button('管理节点 · mini').click()
   await expect(dialog.getByRole('heading', { name: '我的节点' })).toBeVisible()
   expect((await dialog.boundingBox())!.height).toBeGreaterThan(180)
+  const screenshot = await page.screenshot()
   await page.setViewportSize({ width: 390, height: 455 })
   await expect
     .poll(async () => dialog.evaluate((el) => parseFloat(getComputedStyle(el).maxHeight)))
@@ -987,7 +1044,7 @@ test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多
   const photos = Array.from({ length: 10 }, (_, i) => ({
     name: `mobile-${i + 1}.png`,
     mimeType: 'image/png',
-    buffer: image,
+    buffer: i === 8 ? screenshot : image,
   }))
   await picker.setInputFiles(photos.slice(0, 4))
   await expect(page.locator('.draftThumb')).toHaveCount(4)
@@ -1003,9 +1060,21 @@ test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多
   await expect(button('添加图片')).toBeEnabled()
   await picker.setInputFiles(photos[8])
   await expect(page.locator('.draftThumb')).toHaveCount(9)
+  const mediaRequests: string[] = []
+  page.on('request', (req) => {
+    if (req.url().includes('/api/media/')) mediaRequests.push(req.url())
+  })
+  const upload = page.waitForRequest(
+    (req) => req.method() === 'POST' && req.url().endsWith('/messages'),
+  )
   await button('发送消息').click()
+  expect((await upload).headers()['content-type']).toContain('multipart/form-data; boundary=')
   const thumbnails = page.locator('.msgImages').last().locator('.msgThumb')
   await expect(thumbnails).toHaveCount(9)
+  await expect.poll(() => mediaRequests.length).toBe(9)
+  expect(mediaRequests.every((url) => url.endsWith('?thumb=1'))).toBe(true)
+  const height = (el: HTMLImageElement) => el.naturalHeight
+  await expect.poll(() => thumbnails.last().locator('img').evaluate(height)).toBe(512)
   const rows = await thumbnails.evaluateAll(
     (els) => new Set(els.map((el) => el.getBoundingClientRect().y)).size,
   )
@@ -1014,6 +1083,13 @@ test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多
   const preview = dialog.locator('.lightbox img')
   await expect(preview).toBeVisible()
   expect((await preview.boundingBox())!.height).toBeGreaterThan(100)
+  expect(await preview.evaluate(height)).toBe(820)
+  expect(mediaRequests).toHaveLength(10)
+  expect(mediaRequests[9]).not.toContain('?thumb')
+  await button('关闭').click()
+  await button('查看图片 mobile-9.png').click()
+  await expect.poll(() => preview.evaluate(height)).toBe(820)
+  expect(mediaRequests).toHaveLength(10)
 })
 
 test('紧凑侧栏容纳十个工作室，项目去重、头像对齐和长列表滚动', async ({ page }) => {
@@ -1171,7 +1247,9 @@ test.describe('手机消息编辑器', () => {
       (r) => r.method() === 'POST' && r.url().endsWith('/messages'),
     )
     await send.tap()
-    expect((await message).postDataJSON()).toMatchObject({
+    const requestSent = await message
+    expect(requestSent.headers()['content-type']).toContain('multipart/form-data; boundary=')
+    expect(await (await requestSent.response())!.json()).toMatchObject({
       body: draft + '完',
       to: 'antigravity',
       images: [{ name: '随附截图.png' }],

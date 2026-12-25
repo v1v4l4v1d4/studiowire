@@ -59,15 +59,11 @@ export type Delivery = {
   status: DeliveryStatus
   detail?: string
 }
-export type ImageUpload = {
-  name: string
-  data: string
-}
 export type ImageAttachment = {
   id: string
   name: string
   path?: string
-  preview?: string
+  preview?: File
 }
 export type Note = {
   id: number
@@ -94,7 +90,7 @@ export type Message = {
   deliveries?: Delivery[]
   time: number
 }
-export type State = { rooms: Room[]; sidecar: boolean }
+export type State = { rooms: Room[]; sidecar: boolean; binary_upload?: boolean }
 export type Backend = {
   id: string
   name: string
@@ -151,10 +147,10 @@ export async function api<T>(
       headers: {
         'X-StudioWire': '1',
         'Accept-Language': locale,
-        ...(data ? { 'Content-Type': 'application/json' } : {}),
+        ...(data && !(data instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
         ...(backend.key ? { Authorization: 'Bearer ' + backend.key } : {}),
       },
-      body: data ? JSON.stringify(data) : undefined,
+      body: data instanceof FormData ? data : data ? JSON.stringify(data) : undefined,
     })
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') throw e

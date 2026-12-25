@@ -237,7 +237,7 @@ func forward(ctx context.Context, local, key string, p Packet) Packet {
 	r.Header.Set("X-StudioWire", "1")
 	r.Header.Set("Accept-Language", string(lang))
 	r.Header.Set("Authorization", "Bearer "+key)
-	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Content-Type", UploadType(p.Method, u.Path, p.Type))
 	res, e := client.Do(r)
 	if e != nil {
 		return bad

@@ -120,7 +120,8 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
     val node = account.nodes.find { it.id == selected } ?: account.nodes.firstOrNull { it.online } ?: account.nodes.firstOrNull()
     val nodeId = node?.id.orEmpty()
     val key = prefix + nodeId + "/"
-    val api = remember(nodeId) { Hub.Api(nodeId) }
+    val images = remember(prefix) { ImageCache() }
+    val api = remember(key) { Hub.Api(nodeId, images) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var console by rememberSaveable { mutableStateOf(false) }
     var current by rememberSaveable(nodeId) { mutableStateOf("") }

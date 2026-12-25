@@ -140,6 +140,7 @@ type Delivery struct {
 type ImageUpload struct {
 	Name string `json:"name"`
 	Data string `json:"data"`
+	Raw  []byte `json:"-"`
 }
 
 type Image struct {
@@ -183,6 +184,7 @@ type Service struct {
 	lang     i18n.Language
 	db       *sql.DB
 	mediaDir string
+	thumbMu  *sync.Mutex
 	Desktop  Desktop
 }
 
@@ -391,7 +393,7 @@ func Open(path string, d Desktop) (*Service, error) {
 	if err != nil {
 		absBase = filepath.Dir(path)
 	}
-	return &Service{db: db, mediaDir: filepath.Join(absBase, "media"), Desktop: d}, nil
+	return &Service{db: db, mediaDir: filepath.Join(absBase, "media"), thumbMu: new(sync.Mutex), Desktop: d}, nil
 }
 
 func (s *Service) Close() error { return s.db.Close() }
@@ -1036,10 +1038,13 @@ func (s *Service) Delete(id string) error {
 		return err
 	}
 
+	s.thumbMu.Lock()
+	defer s.thumbMu.Unlock()
 	for _, mid := range mediaIDs {
 		day, file, ok := strings.Cut(mid, "/")
 		if ok && dayPattern.MatchString(day) && filePattern.MatchString(file) {
 			_ = os.Remove(filepath.Join(s.mediaDir, day, file))
+			_ = os.Remove(s.thumbPath(day, file))
 		}
 	}
 	return nil
@@ -1193,23 +1198,31 @@ type decodedImage struct {
 	raw  []byte
 }
 
-const maxImagesPerMessage = 9
+const MaxImagesPerMessage = 9
+const MaxImageBytes = 10 << 20
 
 func decodeUploads(uploads []ImageUpload) ([]decodedImage, error) {
-	if len(uploads) > maxImagesPerMessage {
-		return nil, fmt.Errorf("单条消息最多附加 %d 张图片", maxImagesPerMessage)
+	if len(uploads) > MaxImagesPerMessage {
+		return nil, fmt.Errorf("单条消息最多附加 %d 张图片", MaxImagesPerMessage)
 	}
 	out := make([]decodedImage, 0, len(uploads))
 	for _, u := range uploads {
-		payload := strings.TrimSpace(u.Data)
-		if idx := strings.Index(payload, ";base64,"); idx >= 0 && strings.HasPrefix(payload, "data:") {
-			payload = payload[idx+8:]
+		raw := u.Raw
+		if raw == nil {
+			payload := strings.TrimSpace(u.Data)
+			if idx := strings.Index(payload, ";base64,"); idx >= 0 && strings.HasPrefix(payload, "data:") {
+				payload = payload[idx+8:]
+			}
+			var err error
+			raw, err = base64.StdEncoding.DecodeString(payload)
+			if err != nil {
+				return nil, errors.New("图片数据格式不正确")
+			}
 		}
-		raw, err := base64.StdEncoding.DecodeString(payload)
-		if err != nil || len(raw) == 0 {
+		if len(raw) == 0 {
 			return nil, errors.New("图片数据格式不正确")
 		}
-		if len(raw) > 10<<20 {
+		if len(raw) > MaxImageBytes {
 			return nil, errors.New("单张图片大小不能超过 10MB")
 		}
 		ext := map[string]string{

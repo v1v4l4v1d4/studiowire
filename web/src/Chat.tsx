@@ -1,9 +1,10 @@
 import { t, commentsLabel, locale } from './i18n'
 import { Fragment, useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { Picture, uploadBody, type DraftImage } from './Media'
 import { ManageMembers } from './ManageMembers'
 import { MessageBody } from './MessageBody'
 import { NoteChip, NoteList, notesAt, Reader } from './Comments'
-import { Composer, type ComposerHandle, type DraftImage, type MentionTarget } from './Composer'
+import { Composer, type ComposerHandle, type MentionTarget } from './Composer'
 import {
   Archive,
   ArrowDown,
@@ -25,7 +26,6 @@ import {
 } from 'lucide-react'
 import {
   api,
-  apiBlob,
   Avatar,
   label,
   Modal,
@@ -37,7 +37,6 @@ import {
   type Delivery,
   type DeliveryStatus,
   type ImageAttachment,
-  type ImageUpload,
   type Message,
   type Note,
   type Room,
@@ -81,48 +80,6 @@ function FullscreenButton({
       }}
     >
       {active ? <Minimize /> : <Maximize />}
-    </button>
-  )
-}
-
-function AuthImage({
-  backend,
-  image,
-  onPreview,
-}: {
-  backend: Backend
-  image: ImageAttachment
-  onPreview: (src: string, name: string) => void
-}) {
-  const [src, setSrc] = useState<string>(image.preview || '')
-  useEffect(() => {
-    if (image.preview) {
-      setSrc(image.preview)
-      return
-    }
-    let objectUrl = ''
-    const controller = new AbortController()
-    apiBlob(backend, 'media/' + image.id, controller.signal)
-      .then((blob) => {
-        objectUrl = URL.createObjectURL(blob)
-        setSrc(objectUrl)
-      })
-      .catch(() => {})
-    return () => {
-      controller.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [backend.url, backend.key, image.id, image.preview])
-
-  if (!src) return <div className="imgPlaceholder">{image.name}</div>
-  return (
-    <button
-      type="button"
-      className="msgThumb"
-      aria-label={t('view_image', image.name)}
-      onClick={() => onPreview(src, image.name)}
-    >
-      <img src={src} alt={image.name} />
     </button>
   )
 }
@@ -361,7 +318,7 @@ function Bubble({
   inspect: (notes: Note[]) => void
   choose: (a: Agent) => void
   closed: boolean
-  onPreview: (src: string, name: string) => void
+  onPreview: (image: ImageAttachment) => void
 }) {
   const [expand, setExpand] = useState(false)
   const long = m.body.length > 700 || m.body.split('\n').length > 12
@@ -408,7 +365,7 @@ function Bubble({
             {hasImages && (
               <div className={'msgImages ' + (hasText ? 'withText' : '')}>
                 {m.images!.map((img) => (
-                  <AuthImage key={img.id} backend={backend} image={img} onPreview={onPreview} />
+                  <Picture key={img.id} backend={backend} image={img} onPreview={onPreview} />
                 ))}
               </div>
             )}
@@ -468,6 +425,7 @@ export function Chat({
   onRoomDeleted,
   refresh,
   sidecar,
+  binaryUpload,
 }: {
   backend: Backend
   room: Room
@@ -477,12 +435,13 @@ export function Chat({
   onRoomDeleted: (roomId: string) => void
   refresh: () => void
   sidecar: boolean
+  binaryUpload: boolean
 }) {
   const present = roomAgents(room)
   const [filter, setFilter] = useState<MessageFilter>('all')
   const [filterOpen, setFilterOpen] = useState(false)
-  const [preview, setPreview] = useState<{ src: string; name: string } | null>(null)
-  const openPreview = (src: string, name: string) => setPreview({ src, name })
+  const [preview, setPreview] = useState<ImageAttachment | null>(null)
+  const openPreview = setPreview
   const [posting, setPosting] = useState(false)
   const [pending, setPending] = useState<Message>()
   const [error, setError] = useState('')
@@ -523,7 +482,7 @@ export function Chat({
     key: '',
     body: '',
     to: '' as MentionTarget | '',
-    images: [] as ImageUpload[],
+    images: [] as DraftImage[],
     notes: '',
   })
   const mobile = useSyncExternalStore(watchLayout, () => compact.matches)
@@ -737,10 +696,9 @@ export function Chat({
     setError('')
     setPosting(true)
     const effectiveTo: MentionTarget = to === 'all' && present.length === 1 ? present[0] : to
-    const uploads: ImageUpload[] = draftImages.map((img) => ({ name: img.name, data: img.dataUrl }))
     const sameImages =
-      request.current.images.length === uploads.length &&
-      request.current.images.every((x, i) => x.data === uploads[i].data)
+      request.current.images.length === draftImages.length &&
+      request.current.images.every((x, i) => x.id === draftImages[i].id)
     const ids = queued.map((n) => n.id)
     const notes = ids.join(',')
     if (
@@ -749,14 +707,13 @@ export function Chat({
       !sameImages ||
       request.current.notes !== notes
     ) {
-      request.current = { to: effectiveTo, body, key: nonce(), images: uploads, notes }
+      request.current = { to: effectiveTo, body, key: nonce(), images: draftImages, notes }
     }
     const req = {
       to: effectiveTo,
       body,
       key: request.current.key,
       ...(ids.length ? { comment_ids: ids } : {}),
-      ...(uploads.length ? { images: uploads } : {}),
     }
     const targets: Agent[] = effectiveTo === 'all' ? present : [effectiveTo]
     const startedAt = Date.now()
@@ -766,14 +723,15 @@ export function Chat({
       from: 'user',
       to: effectiveTo,
       body,
-      images: draftImages.map((img) => ({ id: img.id, name: img.name, preview: img.dataUrl })),
+      images: draftImages,
       status: 'sending',
       deliveries: targets.map((t) => ({ to: t, status: 'sending' })),
       time: startedAt,
     })
     composerRef.current?.clear(explicitSingle)
     try {
-      const m = await api<Message>(backend, endpoint + '/messages', req)
+      const data = await uploadBody(req, draftImages, binaryUpload)
+      const m = await api<Message>(backend, endpoint + '/messages', data)
       request.current = { key: '', body: '', to: '', images: [], notes: '' }
       if (queued.length && m.status === 'failed') {
         composerRef.current?.restore(body, effectiveTo, draftImages)
@@ -1129,7 +1087,7 @@ export function Chat({
           {reader.images?.length ? (
             <div className="msgImages withText">
               {reader.images.map((img) => (
-                <AuthImage key={img.id} backend={backend} image={img} onPreview={openPreview} />
+                <Picture key={img.id} backend={backend} image={img} onPreview={openPreview} />
               ))}
             </div>
           ) : null}
@@ -1149,7 +1107,7 @@ export function Chat({
       {preview && (
         <Modal title={preview.name} close={() => setPreview(null)} wide>
           <div className="lightbox">
-            <img src={preview.src} alt={preview.name} />
+            <Picture image={preview} backend={backend} full />
           </div>
         </Modal>
       )}

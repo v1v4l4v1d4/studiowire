@@ -32,6 +32,7 @@ import {
   type SeenMap,
 } from './Backends'
 import { Chat } from './Chat'
+import { ImageCache, MediaContext } from './Media'
 import { Create } from './Create'
 import './style.css'
 import { HubRoot, HubDashboard, NodeDialog, SwitchNode, type Cloud } from './Hub'
@@ -85,6 +86,7 @@ type NodeView = {
 function App({ cloud }: { cloud?: Cloud }) {
   const [localBackends, setBackends] = useState<Backend[]>(() => (cloud ? [] : loadBackends()))
   const backends = cloud?.backends ?? localBackends
+  const [images] = useState(() => new ImageCache())
   const params = new URLSearchParams(location.search)
   const linked = cloud?.nodes.find((n) => n.id === params.get('node'))
   // Android opens the console with room=, and a chat with room=<id>.
@@ -326,6 +328,7 @@ function App({ cloud }: { cloud?: Cloud }) {
         state: {
           rooms: exists ? prevRooms.map((x) => (x.id === r.id ? r : x)) : [r, ...prevRooms],
           sidecar: old?.backendId === targetId ? !!old.state?.sidecar : false,
+          binary_upload: old?.backendId === targetId && !!old.state?.binary_upload,
         },
       }
     })
@@ -557,17 +560,20 @@ function App({ cloud }: { cloud?: Cloud }) {
             </div>
           </aside>
           {current ? (
-            <Chat
-              key={'chat:' + active.id + ':' + current.id}
-              backend={active}
-              room={current}
-              rooms={rooms}
-              openMenu={() => setMenu(true)}
-              onRoomUpdated={applyRoom}
-              onRoomDeleted={handleRoomDeleted}
-              refresh={refresh}
-              sidecar={!!state?.sidecar}
-            />
+            <MediaContext.Provider value={images}>
+              <Chat
+                binaryUpload={!!state?.binary_upload}
+                key={'chat:' + active.id + ':' + current.id}
+                backend={active}
+                room={current}
+                rooms={rooms}
+                openMenu={() => setMenu(true)}
+                onRoomUpdated={applyRoom}
+                onRoomDeleted={handleRoomDeleted}
+                refresh={refresh}
+                sidecar={!!state?.sidecar}
+              />
+            </MediaContext.Provider>
           ) : (
             <main className="blank">
               <button

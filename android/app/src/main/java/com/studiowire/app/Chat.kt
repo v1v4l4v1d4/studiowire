@@ -285,7 +285,7 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                         }
                         for (photo in row) key(photo.id) {
                             Thumbnail(photo.id, photo.name, Modifier.width(width)
-                                .padding(bottom = 5.dp).aspectRatio(1.25f), onDoubleTap = open) { api.image(photo.id) }
+                                .padding(bottom = 5.dp).aspectRatio(1.25f), onDoubleTap = open) { full -> api.image(photo.id, full) }
                         }
                     }
                 }
@@ -369,7 +369,7 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)
                     .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (photo in m.photos) key(photo.id) {
-                        Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true) { api.image(photo.id) }
+                        Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true) { full -> api.image(photo.id, full) }
                     }
                     if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
                         modifier = Modifier.fillMaxWidth().onGloballyPositioned { textOrigin = it.positionInRoot().round() },

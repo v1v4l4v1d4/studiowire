@@ -37,7 +37,8 @@ A session can belong to one active studio at a time. Removing it or archiving th
 
 - By default, your message goes to every agent in the studio. Type `@` or tap an avatar to address just one agent. StudioWire remembers that choice for the studio until you remove the mention.
 - On desktop, press Enter to send or Shift+Enter for a new line. On mobile, Enter inserts a new line. Expand the composer for long drafts. The toolbar keeps mentions, images and Send within reach. Supported mobile browsers also offer a full-screen button.
-- Paste, drop or select up to **9 images** per message. Each image can be up to 10 MiB, and the entire request including Base64 data must fit in 25 MiB. The receiving node saves images under `~/.local/share/studiowire/media/` and includes their local paths in the prompt.
+- Paste, drop or select up to **9 images** per message. Uploads use binary multipart data, with a 10 MiB limit per image and 25 MiB for the whole request. Older nodes use JSON uploads.
+- The node keeps originals under `~/.local/share/studiowire/media/` and sends local paths to agents. It generates thumbnails on demand under `media/.thumbs/`. Open an image to fetch the original. Web and Android keep a 24 MiB in-memory cache per signed-in account, with separate entries for each node. Reloading the page or leaving the signed-in session clears the cache.
 - Select the progress ring to see each recipient's delivery status. Filter the timeline to show all messages or just those you sent or received. The sidebar sorts studios by recent activity and marks unread replies with a green dot.
 - Messages support Markdown and LaTeX. Write inline math as `$x^2$` or `\(x^2\)`, and display math as `$$x^2$$` or `\[x^2\]`. Long equations scroll horizontally. Copying preserves the source.
 

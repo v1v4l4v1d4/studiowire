@@ -335,6 +335,7 @@ func (h *Hub) proxy(w http.ResponseWriter, r *http.Request, email string) {
 	ctx, stop := context.WithTimeout(r.Context(), 70*time.Second)
 	defer stop()
 	req := link.Packet{ID: p.seq.Add(1), Method: r.Method, Path: route, Body: body, Language: i18n.Parse(r.Header.Get("Accept-Language"))}
+	req.Type = link.UploadType(r.Method, r.URL.Path, r.Header.Get("Content-Type"))
 	ch := make(chan link.Packet, 1)
 	p.waiting.Store(req.ID, ch)
 	defer p.waiting.Delete(req.ID)

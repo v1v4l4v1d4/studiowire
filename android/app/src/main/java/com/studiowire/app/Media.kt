@@ -27,9 +27,27 @@ import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class Photo(val name: String, val data: ByteArray)
+
+// One per signed-in account. Paths include the node, media ID and variant.
+class ImageCache {
+    private val entries = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray) = value.size
+    }
+    // Coalesce identical requests and leave node workers available for chat.
+    private val locks = Array(4) { Mutex() }
+
+    suspend fun load(path: String, fetch: suspend () -> ByteArray): ByteArray {
+        entries.get(path)?.let { return it }
+        return locks[Math.floorMod(path.hashCode(), locks.size)].withLock {
+            entries.get(path) ?: fetch().also { entries.put(path, it) }
+        }
+    }
+}
 
 suspend fun readPhoto(context: Context, uri: Uri): Photo = withContext(Dispatchers.IO) {
     if (uri.scheme != "content") throw HubError(context.getString(R.string.device_image))
@@ -79,7 +97,7 @@ private fun decode(bytes: ByteArray, max: Int): Bitmap? {
 
 @Composable
 fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = false,
-              fit: Boolean = false, onDoubleTap: (() -> Unit)? = null, bytes: suspend () -> ByteArray) {
+              fit: Boolean = false, onDoubleTap: (() -> Unit)? = null, bytes: suspend (full: Boolean) -> ByteArray) {
     var preview by remember(id) { mutableStateOf(false) }
     var retry by remember(id) { mutableIntStateOf(0) }
     var failed by remember(id) { mutableStateOf(false) }
@@ -92,7 +110,7 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
         }
         failed = false
         try {
-            val data = bytes()
+            val data = bytes(preview)
             val decoded = withContext(Dispatchers.Default) { decode(data, if (preview) 2560 else if (draft) 224 else 768) }
             if (preview) fullSize = decoded else image = decoded
             failed = decoded == null
@@ -129,7 +147,7 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
                         }
                     }.graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y })
             }
-            if (image == null && !failed) CircularProgressIndicator(color = Sun)
+            if (fullSize == null && !failed) CircularProgressIndicator(color = Sun)
             if (failed) TextButton({ retry++ }) { Text(stringResource(R.string.reload), color = Sun) }
             IconButton({ preview = false }, Modifier.align(Alignment.TopEnd)) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_preview), tint = Color.White) }
         }
