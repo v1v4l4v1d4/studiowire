@@ -1,0 +1,76 @@
+// Package link connects a StudioWire node to its Hub over an outbound WebSocket.
+// A frame has one JSON header, LF, and raw bytes (including binary image data).
+package link
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const MaxBody = 25 << 20
+const MaxFrame = MaxBody + 4096
+
+type Packet struct {
+	ID     uint64 `json:"id"`
+	Method string `json:"method,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Status int    `json:"status,omitempty"`
+	Type   string `json:"type,omitempty"`
+	Body   []byte `json:"-"`
+}
+
+var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/messages|media/[0-9-]+/[a-zA-Z0-9-]+\.(png|jpe?g|webp|gif))$`)
+var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|members|messages|name))?$`)
+
+// No arbitrary URLs, request headers, methods, or local administration endpoints.
+func Allowed(method, path string) bool {
+	return (method == http.MethodGet && readPath.MatchString(path)) || (method == http.MethodPost && writePath.MatchString(path))
+}
+
+func Write(ctx context.Context, c *websocket.Conn, p Packet) error {
+	head, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.Write(ctx, websocket.MessageBinary, append(append(head, '\n'), p.Body...))
+}
+func Read(ctx context.Context, c *websocket.Conn) (p Packet, err error) {
+	typ, data, err := c.Read(ctx)
+	if err != nil {
+		return p, err
+	}
+	h, b, ok := bytes.Cut(data, []byte{'\n'})
+	if typ != websocket.MessageBinary || !ok || len(h) > 4095 || len(b) > MaxBody || json.Unmarshal(h, &p) != nil || p.ID == 0 {
+		return p, errors.New("invalid frame")
+	}
+	p.Body = b
+	return p, nil
+}
+
+func Heartbeat(ctx context.Context, c *websocket.Conn) {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			ping, stop := context.WithTimeout(ctx, 10*time.Second)
+			err := c.Ping(ping)
+			stop()
+			if err != nil {
+				c.CloseNow()
+				return
+			}
+		}
+	}
+}

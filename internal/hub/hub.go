@@ -1,0 +1,359 @@
+// Package hub manages signed-in users and outbound node connections.
+// The only persisted user data here is account and node metadata.
+package hub
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+	"github.com/v1v4l4v1d4/studiowire/internal/link"
+	_ "modernc.org/sqlite"
+)
+
+type Hub struct {
+	DB     *sql.DB
+	Origin string
+	Google *Google
+	Assets fs.FS
+	APK    string
+	mu     sync.Mutex
+	live   map[string]*peer
+	slots  chan struct{}
+}
+
+type peer struct {
+	conn    *websocket.Conn
+	done    chan struct{}
+	seq     atomic.Uint64
+	waiting sync.Map
+}
+
+func Open(file, origin string) (*Hub, error) {
+	if !link.ValidHub(origin) {
+		return nil, errors.New("invalid Hub origin")
+	}
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`PRAGMA busy_timeout=5000;
+ CREATE TABLE IF NOT EXISTS accounts(email TEXT PRIMARY KEY,subject TEXT UNIQUE);
+ CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,email TEXT NOT NULL,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY,email TEXT NOT NULL,kind TEXT NOT NULL,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,email TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL UNIQUE);
+ CREATE INDEX IF NOT EXISTS owner ON nodes(email);`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Hub{DB: db, Origin: origin, live: map[string]*peer{}, slots: make(chan struct{}, 10)}, nil
+}
+
+func random() string {
+	var b [32]byte
+	rand.Read(b[:])
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+func digest(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return base64.RawURLEncoding.EncodeToString(h[:])
+}
+func mail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+func (h *Hub) Allow(email string) error {
+	if !strings.Contains(email, "@") {
+		return errors.New("需要邮箱地址")
+	}
+	_, err := h.DB.Exec("INSERT OR IGNORE INTO accounts(email) VALUES(?)", mail(email))
+	return err
+}
+func (h *Hub) Issue(email, kind string) (string, error) {
+	var ok int
+	if err := h.DB.QueryRow("SELECT 1 FROM accounts WHERE email=?", mail(email)).Scan(&ok); err != nil {
+		return "", errors.New("请先添加账号")
+	}
+	code := random()
+	_, err := h.DB.Exec("INSERT INTO codes VALUES(?,?,?,unixepoch()+600)", digest(code), mail(email), kind)
+	return code, err
+}
+func send(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(data)
+}
+func fail(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	send(w, map[string]string{"error": msg})
+}
+func parse(w http.ResponseWriter, r *http.Request, v any) bool {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(v)
+	if err != nil {
+		fail(w, 400, "请求无效")
+	}
+	return err == nil
+}
+
+func (h *Hub) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /hub/connect", h.connect)
+	m.HandleFunc("POST /hub/join", h.join)
+	m.HandleFunc("POST /hub/leave", h.leave)
+	m.HandleFunc("GET /hub/google", h.startGoogle)
+	m.HandleFunc("GET /hub/google/callback", h.finishGoogle)
+	m.HandleFunc("POST /hub/login", h.login)
+	m.HandleFunc("GET /hub/me", h.me)
+	m.HandleFunc("POST /hub/logout", h.logout)
+	m.HandleFunc("POST /hub/enroll", h.user(h.enroll))
+	m.HandleFunc("POST /hub/nodes/{id}/remove", h.user(h.remove))
+	m.HandleFunc("GET /hub/nodes/{id}/api/{rest...}", h.user(h.proxy))
+	m.HandleFunc("POST /hub/nodes/{id}/api/{rest...}", h.user(h.proxy))
+	m.HandleFunc("GET /StudioWire.apk", func(w http.ResponseWriter, r *http.Request) {
+		if h.APK == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+		w.Header().Set("Content-Disposition", "attachment; filename=StudioWire.apk")
+		http.ServeFile(w, r, h.APK)
+	})
+	m.HandleFunc("GET /", h.static)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+		if o := r.Header.Get("Origin"); o != "" && o != h.Origin {
+			fail(w, 403, "来源无效")
+			return
+		}
+		if r.Method == "POST" && r.URL.Path != "/hub/join" && r.URL.Path != "/hub/leave" && r.Header.Get("X-StudioWire") != "1" {
+			fail(w, 403, "请求无效")
+			return
+		}
+		m.ServeHTTP(w, r)
+	})
+}
+func (h *Hub) static(w http.ResponseWriter, r *http.Request) {
+	p := strings.TrimPrefix(r.URL.Path, "/")
+	if p == "" {
+		p = "index.html"
+	} else if !strings.HasPrefix(p, "assets/") {
+		http.NotFound(w, r)
+		return
+	}
+	if h.Assets == nil {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := fs.ReadFile(h.Assets, p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if p == "index.html" {
+		data = bytes.Replace(data, []byte("<head>"), []byte(`<head><meta name="studiowire-hub" content="1">`), 1)
+	} else {
+		w.Header().Set("Cache-Control", "public,max-age=3600")
+	}
+	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(p)))
+	w.Write(data)
+}
+func (h *Hub) enroll(w http.ResponseWriter, r *http.Request, email string) {
+	code, err := h.Issue(email, "node")
+	if err != nil {
+		fail(w, 500, "无法生成接入码")
+		return
+	}
+	send(w, map[string]string{"token": code, "hub": h.Origin})
+}
+func (h *Hub) join(w http.ResponseWriter, r *http.Request) {
+	var in link.Registration
+	if !parse(w, r, &in) {
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if len(name) < 1 || len(name) > 120 {
+		fail(w, 400, "节点名称无效")
+		return
+	}
+	tx, err := h.DB.Begin()
+	if err != nil {
+		fail(w, 500, "服务暂不可用")
+		return
+	}
+	defer tx.Rollback()
+	var email string
+	err = tx.QueryRow("DELETE FROM codes WHERE digest=? AND kind='node' AND expires>unixepoch() RETURNING email", digest(in.Token)).Scan(&email)
+	if err != nil {
+		fail(w, 401, "接入码无效或已使用")
+		return
+	}
+	cfg := link.Config{ID: uuid.NewString(), Token: random(), Hub: h.Origin}
+	_, err = tx.Exec("INSERT INTO nodes VALUES(?,?,?,?)", cfg.ID, email, name, digest(cfg.Token))
+	if err != nil || tx.Commit() != nil {
+		fail(w, 500, "注册失败")
+		return
+	}
+	send(w, cfg)
+}
+func bearer(r *http.Request) string {
+	s, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return digest(s)
+}
+func (h *Hub) drop(w http.ResponseWriter, query string, args ...any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var id string
+	if err := h.DB.QueryRow(query, args...).Scan(&id); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			fail(w, 503, "无法移除节点，请重试")
+			return
+		}
+		fail(w, 401, "无权操作该节点")
+		return
+	}
+	if p := h.live[id]; p != nil {
+		delete(h.live, id)
+		go p.conn.CloseNow()
+	}
+	w.WriteHeader(204)
+}
+func (h *Hub) remove(w http.ResponseWriter, r *http.Request, email string) {
+	h.drop(w, "DELETE FROM nodes WHERE email=? AND id=? RETURNING id", email, r.PathValue("id"))
+}
+func (h *Hub) leave(w http.ResponseWriter, r *http.Request) {
+	h.drop(w, "DELETE FROM nodes WHERE digest=? RETURNING id", bearer(r))
+}
+
+func (h *Hub) connect(w http.ResponseWriter, r *http.Request) {
+	var id string
+	hash := bearer(r)
+	if err := h.DB.QueryRow("SELECT id FROM nodes WHERE digest=?", hash).Scan(&id); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			fail(w, 503, "服务暂不可用")
+			return
+		}
+		fail(w, 401, "节点身份无效")
+		return
+	}
+	ws, e := websocket.Accept(w, r, nil)
+	if e != nil {
+		return
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(link.MaxFrame)
+	p := &peer{conn: ws, done: make(chan struct{})}
+	h.mu.Lock()
+	if h.DB.QueryRow("SELECT id FROM nodes WHERE digest=?", hash).Scan(&id) != nil {
+		h.mu.Unlock()
+		return
+	}
+	if prev := h.live[id]; prev != nil {
+		go prev.conn.CloseNow()
+	}
+	h.live[id] = p
+	h.mu.Unlock()
+	defer func() {
+		close(p.done)
+		h.mu.Lock()
+		if h.live[id] == p {
+			delete(h.live, id)
+		}
+		h.mu.Unlock()
+	}()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go link.Heartbeat(ctx, ws)
+	for {
+		packet, e := link.Read(ctx, ws)
+		if e != nil {
+			return
+		}
+		if ch, ok := p.waiting.LoadAndDelete(packet.ID); ok {
+			ch.(chan link.Packet) <- packet
+		}
+	}
+}
+func (h *Hub) proxy(w http.ResponseWriter, r *http.Request, email string) {
+	id := r.PathValue("id")
+	route := "/api/" + r.PathValue("rest")
+	if !link.Allowed(r.Method, route) || len(r.RequestURI) > 2048 || r.URL.RawPath != "" {
+		fail(w, 404, "接口不存在")
+		return
+	}
+	if r.URL.RawQuery != "" {
+		route += "?" + r.URL.RawQuery
+	}
+	var ok int
+	if h.DB.QueryRow("SELECT 1 FROM nodes WHERE email=? AND id=?", email, id).Scan(&ok) != nil {
+		fail(w, 404, "节点不存在")
+		return
+	}
+	h.mu.Lock()
+	p := h.live[id]
+	h.mu.Unlock()
+	if p == nil {
+		fail(w, 503, "节点离线，请检查节点服务")
+		return
+	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	default:
+		fail(w, 503, "请求较多，请稍后再试")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, link.MaxBody))
+	if err != nil {
+		fail(w, 413, "请求过大")
+		return
+	}
+	ctx, stop := context.WithTimeout(r.Context(), 70*time.Second)
+	defer stop()
+	req := link.Packet{ID: p.seq.Add(1), Method: r.Method, Path: route, Body: body}
+	ch := make(chan link.Packet, 1)
+	p.waiting.Store(req.ID, ch)
+	defer p.waiting.Delete(req.ID)
+	// A browser navigation cancels only the wait, not the shared node socket.
+	if link.Write(context.WithoutCancel(ctx), p.conn, req) == nil {
+		select {
+		case res := <-ch:
+			if res.Status < 200 || res.Status > 599 {
+				break
+			}
+			kind, _, _ := mime.ParseMediaType(res.Type)
+			switch kind {
+			case "image/jpeg", "image/png", "image/gif", "image/webp":
+			default:
+				kind = "application/json"
+			}
+			w.Header().Set("Content-Type", kind)
+			w.WriteHeader(res.Status)
+			w.Write(res.Body)
+			return
+		case <-p.done:
+		case <-ctx.Done():
+		}
+	}
+	fail(w, 502, "连接中断，请先核对投递结果")
+}

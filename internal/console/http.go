@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"mime"
 	"os"
 	"path"
@@ -22,6 +23,14 @@ import (
 
 //go:embed static
 var web embed.FS
+
+func Assets() fs.FS {
+	assets, err := fs.Sub(web, "static/dist")
+	if err != nil {
+		panic(err)
+	}
+	return assets
+}
 
 func reply(c *app.RequestContext, v any, err error) {
 	if err == nil {

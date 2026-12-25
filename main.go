@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/v1v4l4v1d4/studiowire/internal/agent"
 	"github.com/v1v4l4v1d4/studiowire/internal/console"
 	"github.com/v1v4l4v1d4/studiowire/internal/desktop"
+	"github.com/v1v4l4v1d4/studiowire/internal/link"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
 
@@ -87,6 +89,9 @@ func run(home, dir string) error {
 			}
 		}()
 		h := console.HTTP(fmt.Sprintf("0.0.0.0:%d", *port), strings.TrimSpace(string(raw)), s)
+		ctx, cancel := context.WithCancel(cmd.Context())
+		defer cancel()
+		go link.Run(ctx, dir, fmt.Sprintf("http://127.0.0.1:%d", *port), strings.TrimSpace(string(raw)))
 		h.Spin()
 		return nil
 	}
@@ -106,7 +111,7 @@ func run(home, dir string) error {
 		fmt.Print(out)
 		return err
 	}
-	root.AddCommand(serve, peers, send, &cobra.Command{Use: "mcp", Short: "启动 Antigravity stdio MCP", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
+	root.AddCommand(serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: "启动 Antigravity stdio MCP", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
 	return root.Execute()
 }
 

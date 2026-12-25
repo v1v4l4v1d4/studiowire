@@ -1,0 +1,284 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/v1v4l4v1d4/studiowire/internal/link"
+	"golang.org/x/oauth2"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testHub(t *testing.T) *Hub {
+	t.Helper()
+	h, err := Open(filepath.Join(t.TempDir(), "hub.db"), "http://127.0.0.1:12345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.DB.Close() })
+	for _, user := range []string{"first@example.com", "second@example.com"} {
+		if err = h.Allow(user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(h.Handler())
+	h.Origin = srv.URL
+	t.Cleanup(srv.Close)
+	return h
+}
+func browser() *http.Client {
+	jar, _ := cookiejar.New(nil)
+	return &http.Client{Jar: jar, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+func call(t *testing.T, c *http.Client, endpoint, body string, status int) (string, http.Header) {
+	t.Helper()
+	method := "GET"
+	if body != "" {
+		method = "POST"
+	}
+	req, err := http.NewRequest(method, endpoint, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-StudioWire", "1")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != status {
+		t.Fatalf("%s got %d, want %d: %v", req.URL.Path, res.StatusCode, status, err)
+	}
+	return string(b), res.Header
+}
+func login(t *testing.T, h *Hub, user string) *http.Client {
+	c := browser()
+	code, e := h.Issue(user, "login")
+	if e != nil {
+		t.Fatal(e)
+	}
+	body := fmt.Sprintf(`{"email":%q,"code":%q}`, user, code)
+	call(t, browser(), h.Origin+"/hub/login", strings.Replace(body, user, "wrong@example.com", 1), 401)
+	_, headers := call(t, c, h.Origin+"/hub/login", body, 200)
+	if !strings.Contains(headers.Get("Set-Cookie"), "Path=/hub/") {
+		t.Fatal("incorrect session scope")
+	}
+	root, _ := url.Parse(h.Origin)
+	if len(c.Jar.Cookies(root)) != 0 {
+		t.Fatal("sent cookie outside Hub")
+	}
+	call(t, browser(), h.Origin+"/hub/login", body, 401)
+	return c
+}
+func TestRegistrationRoutingRevocation(t *testing.T) {
+	h := testHub(t)
+	owner := login(t, h, "first@example.com")
+	other := login(t, h, "second@example.com")
+	url := h.Origin
+	call(t, browser(), url+"/hub/enroll", "{}", 401)
+	b, _ := call(t, owner, url+"/hub/enroll", "{}", 200)
+	var enroll struct{ Token string }
+	if json.Unmarshal([]byte(b), &enroll) != nil {
+		t.Fatal("bad enrollment")
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	cfg, err := link.Join(ctx, url, "mini", enroll.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = link.Join(ctx, url, "replay", enroll.Token); err == nil {
+		t.Fatal("accepted reused enrollment")
+	}
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer local" || r.Header.Get("Cookie") != "" || r.Header.Get("X-StudioWire") != "1" {
+			t.Error("invalid local headers")
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/media/") {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte{0, 10, 255})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "POST" {
+			w.WriteHeader(409)
+			io.Copy(w, r.Body)
+			return
+		}
+		fmt.Fprint(w, r.RequestURI)
+	}))
+	defer local.Close()
+	root := url + "/hub/nodes/" + cfg.ID + "/api/"
+	call(t, owner, root+"rooms", "", 503)
+	ended := make(chan struct{})
+	go func() { defer close(ended); link.Connect(ctx, cfg, local.URL, "local") }()
+	for end := time.Now().Add(3 * time.Second); ; {
+		b, _ = call(t, owner, url+"/hub/me", "", 200)
+		if strings.Contains(b, `"online":true`) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("node did not connect")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	b, _ = call(t, other, url+"/hub/me", "", 200)
+	if strings.Contains(b, cfg.ID) {
+		t.Fatal("other account sees node")
+	}
+	call(t, other, root+"rooms", "", 404)
+	call(t, browser(), root+"rooms", "", 401)
+	call(t, owner, root+"admin", "", 404)
+	call(t, owner, root+"rooms/xx/messages", "{}", 409)
+	b, _ = call(t, owner, root+"rooms/xx/messages?after=45", "", 200)
+	if b != "/api/rooms/xx/messages?after=45" {
+		t.Fatal(b)
+	}
+	b, headers := call(t, owner, root+"media/2026-12-24/a.png", "", 200)
+	if b != "\x00\x0a\xff" || headers.Get("Content-Type") != "image/png" {
+		t.Fatal("binary image lost")
+	}
+	remove := url + "/hub/nodes/" + cfg.ID + "/remove"
+	call(t, other, remove, "{}", 401)
+	call(t, owner, remove, "{}", 204)
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("revocation did not disconnect node")
+	}
+	if link.Connect(ctx, cfg, local.URL, "local") != 401 {
+		t.Fatal("revoked node connected")
+	}
+	call(t, owner, root+"rooms", "", 404)
+	call(t, owner, url+"/hub/logout", "{}", 204)
+	call(t, owner, url+"/hub/enroll", "{}", 401)
+}
+func TestGoogleAndAndroid(t *testing.T) {
+	h := testHub(t)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/token" {
+			if r.FormValue("code_verifier") == "" {
+				t.Error("no PKCE verifier")
+			}
+			fmt.Fprint(w, `{"access_token":"example","token_type":"Bearer"}`)
+		} else if r.Header.Get("Authorization") == "Bearer example" {
+			fmt.Fprint(w, `{"email":"first@example.com","email_verified":true,"sub":"001"}`)
+		} else {
+			w.WriteHeader(403)
+		}
+	}))
+	defer provider.Close()
+	h.Google = &Google{Config: oauth2.Config{ClientID: "example", Endpoint: oauth2.Endpoint{AuthURL: provider.URL, TokenURL: provider.URL + "/token"}}, UserInfo: provider.URL + "/info"}
+	for _, android := range []bool{false, true} {
+		c := browser()
+		start := h.Origin + "/hub/google"
+		v := random()
+		if android {
+			start += "?android=" + digest(v)
+		}
+		_, header := call(t, c, start, "", 302)
+		dest, _ := url.Parse(header.Get("Location"))
+		if dest.Query().Get("code_challenge") == "" {
+			t.Fatal("missing challenge")
+		}
+		cb := h.Origin + "/hub/google/callback?code=test&state="
+		_, bad := call(t, browser(), cb+dest.Query().Get("state"), "", 303)
+		if bad.Get("Location") != "/?login=failed" {
+			t.Fatal("unbound state accepted")
+		}
+		_, header = call(t, c, cb+dest.Query().Get("state"), "", 303)
+		if android {
+			u, _ := url.Parse(header.Get("Location"))
+			if u.Scheme != "studiowire" || u.Query().Get("challenge") != digest(v) {
+				t.Fatal("invalid handoff")
+			}
+			body := fmt.Sprintf(`{"code":%q,"verifier":%q}`, u.Query().Get("code"), v)
+			call(t, browser(), h.Origin+"/hub/login", strings.Replace(body, v, "invalid", 1), 401)
+			call(t, c, h.Origin+"/hub/login", body, 200)
+			call(t, browser(), h.Origin+"/hub/login", body, 401)
+		}
+		b, _ := call(t, c, h.Origin+"/hub/me", "", 200)
+		if !strings.Contains(b, "first@example.com") {
+			t.Fatal("oauth sign in failed")
+		}
+	}
+}
+
+func TestNodeCLI(t *testing.T) {
+	h := testHub(t)
+	dir := t.TempDir()
+	const email = "first@example.com"
+	code, err := h.Issue(email, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	join := link.NodeCommand(dir)
+	join.SetArgs([]string{"join", "--hub", h.Origin, "--name", "test", "--token", "-"})
+	join.SetIn(strings.NewReader(code + "\n"))
+	if err = join.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "node.json")
+	fi, err := os.Stat(file)
+	if err != nil || fi.Mode().Perm() != 0600 {
+		t.Fatal("config must be private")
+	}
+	owner := login(t, h, email)
+	b, _ := call(t, owner, h.Origin+"/hub/me", "", 200)
+	if !strings.Contains(b, `"name":"test"`) {
+		t.Fatal("missing joined node")
+	}
+	leave := link.NodeCommand(dir)
+	leave.SetArgs([]string{"leave"})
+	if err = leave.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("credential remains")
+	}
+	b, _ = call(t, owner, h.Origin+"/hub/me", "", 200)
+	if !strings.Contains(b, `"nodes":[]`) {
+		t.Fatal("node still in account")
+	}
+}
+func TestAccessBoundaries(t *testing.T) {
+	h := testHub(t)
+	c := login(t, h, "first@example.com")
+	for _, origin := range []string{"", "https://other.example.com"} {
+		req, _ := http.NewRequest("POST", h.Origin+"/hub/enroll", strings.NewReader("{}"))
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+			req.Header.Set("X-StudioWire", "1")
+		}
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 403 {
+			t.Fatal("accepted cross-origin or simple POST")
+		}
+	}
+	if _, err := h.Issue("unknown@example.com", "login"); err == nil {
+		t.Fatal("unexpected unregistered account")
+	}
+	if err := h.Allow("third@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := h.Issue("third@example.com", "login")
+	if _, err := h.DB.Exec("UPDATE codes SET expires=0"); err != nil {
+		t.Fatal(err)
+	}
+	call(t, browser(), h.Origin+"/hub/login", fmt.Sprintf(`{"email":"third@example.com","code":%q}`, code), 401)
+}
