@@ -12,11 +12,11 @@ import android.text.method.ArrowKeyMovementMethod
 import android.text.TextPaint
 import android.text.style.CharacterStyle
 import android.view.ActionMode
-import android.view.Menu
-import android.view.MenuItem
+import android.view.View
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.isEmpty
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
@@ -54,9 +53,8 @@ private class Highlight : CharacterStyle() {
 }
 
 // The reader owns the actions. TextView still manages drag handles and magnification.
-internal class ReaderSelection : ActionMode.Callback {
+internal class ReaderSelection {
     private var view by mutableStateOf<MessageTextView?>(null)
-    private var actionMode: ActionMode? = null
     val active get() = view != null
 
     fun changed(text: MessageTextView) {
@@ -84,37 +82,63 @@ internal class ReaderSelection : ActionMode.Callback {
 
     fun clear() {
         val text = view ?: return
-        actionMode?.finish()
+        text.finishReaderMode()
         if (text.hasSelection()) (text.text as? Spannable)?.let(Selection::removeSelection)
     }
-
-    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-        actionMode = mode
-        return true
-    }
-    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-        // Android can repopulate the menu after creation and on each selection change.
-        if (menu.isEmpty()) return false
-        menu.clear()
-        return true
-    }
-    override fun onDestroyActionMode(mode: ActionMode) {
-        if (actionMode === mode) actionMode = null
-    }
-    override fun onActionItemClicked(mode: ActionMode, item: MenuItem) = false
 }
 
 internal class MessageTextView(context: Context) : TextView(context) {
     var offsets: SourceOffsets? = null
     var reader: ReaderSelection? = null
-        set(value) {
-            field = value
-            customSelectionActionModeCallback = value
-        }
+    private var readerMode: ReaderMode? = null
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
         reader?.changed(this)
+    }
+
+    // Some ROMs append assistant actions even after onPrepareActionMode clears the menu.
+    // Keep TextView's selection lifecycle without asking the window to show a floating bar.
+    override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
+        if (reader == null || type != ActionMode.TYPE_FLOATING || !hasSelection()) {
+            return super.startActionMode(callback, type)
+        }
+        val mode = ReaderMode(callback)
+        if (!callback.onCreateActionMode(mode, mode.menu)) return null
+        readerMode = mode
+        mode.invalidate()
+        return mode
+    }
+
+    fun finishReaderMode() {
+        readerMode?.finish()
+    }
+
+    private inner class ReaderMode(private val callback: Callback) : ActionMode() {
+        // PopupMenu provides a framework Menu for TextView's callbacks. Never show it.
+        private val actions = PopupMenu(context, this@MessageTextView)
+        init { type = TYPE_FLOATING }
+
+        override fun invalidate() {
+            if (readerMode === this) callback.onPrepareActionMode(this, menu)
+        }
+
+        override fun finish() {
+            if (readerMode !== this) return
+            readerMode = null
+            callback.onDestroyActionMode(this)
+        }
+
+        override fun getMenu() = actions.menu
+        override fun getMenuInflater() = actions.menuInflater
+        override fun setTitle(title: CharSequence?) = Unit
+        override fun setTitle(resId: Int) = Unit
+        override fun getTitle(): CharSequence? = null
+        override fun setSubtitle(subtitle: CharSequence?) = Unit
+        override fun setSubtitle(resId: Int) = Unit
+        override fun getSubtitle(): CharSequence? = null
+        override fun setCustomView(view: View?) = Unit
+        override fun getCustomView(): View? = null
     }
 }
 
