@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronsUpDown, Pencil, Plus, Radio, Settings2, Trash2 } from 'lucide-react'
 import {
@@ -156,7 +157,7 @@ function BackendForm({
         try {
           parsed = parseBackendURL(url)
           if (editing && backends.some((b) => b.id !== editing.id && b.url === parsed.url)) {
-            throw Error('该后端地址已存在')
+            throw Error(t('duplicate_endpoint'))
           }
         } catch (err) {
           setError((err as Error).message)
@@ -181,16 +182,16 @@ function BackendForm({
             setName('')
           }
         } catch (err) {
-          setError((err as Error).message || '连接失败，请重试')
+          setError((err as Error).message || t('connect_again'))
         } finally {
           setBusy(false)
         }
       }}
     >
       <label className="field">
-        <span>后端地址</span>
+        <span>{t('endpoint')}</span>
         <input
-          aria-label="后端地址"
+          aria-label={t('endpoint')}
           type="text"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
@@ -201,25 +202,25 @@ function BackendForm({
         />
       </label>
       <label className="field">
-        <span>访问密钥</span>
+        <span>{t('access_key')}</span>
         <input
-          aria-label="访问密钥"
+          aria-label={t('access_key')}
           type="password"
           value={key}
           onChange={(e) => setKey(e.target.value)}
-          placeholder="本机 localhost 可留空，远程填 access-key"
+          placeholder={t('key_placeholder')}
           autoComplete="off"
         />
       </label>
       <label className="field">
-        <span>节点名称</span>
+        <span>{t('node_name')}</span>
         <input
-          aria-label="节点名称"
+          aria-label={t('node_name')}
           type="text"
           value={name}
           maxLength={40}
           onChange={(e) => setName(e.target.value)}
-          placeholder="选填，默认使用主机地址"
+          placeholder={t('node_placeholder')}
           autoComplete="off"
         />
       </label>
@@ -227,11 +228,11 @@ function BackendForm({
       <div className="formActions">
         {editing && onCancelEdit && (
           <button type="button" className="bare" onClick={onCancelEdit} disabled={busy}>
-            取消编辑
+            {t('cancel_edit')}
           </button>
         )}
         <button className="primary" disabled={busy}>
-          {busy ? '正在连接…' : submitLabel}
+          {busy ? t('connecting_wait') : submitLabel}
         </button>
       </div>
     </form>
@@ -245,13 +246,13 @@ export function BackendSetup({ onSaved }: { onSaved: (backend: Backend, initial:
         <div className="setupHead">
           <Mark />
           <h1>StudioWire</h1>
-          <p>添加后端节点，在一个页面管理不同机器上的工作室</p>
-          <code>密钥文件：~/.local/share/studiowire/access-key</code>
+          <p>{t('setup_hint')}</p>
+          <code>{t('key_file')}</code>
         </div>
         <BackendForm
           backends={[]}
           initialUrl={defaultOriginURL()}
-          submitLabel="添加并连接"
+          submitLabel={t('add_connect')}
           onSaved={onSaved}
         />
       </div>
@@ -298,7 +299,7 @@ export function BackendSwitcher({
       <button
         type="button"
         className={'nodeTrigger ' + (offline ? 'off' : '')}
-        aria-label="切换后端节点"
+        aria-label={t('switch_backend')}
         aria-expanded={open}
         title={`${active.name} (${active.url}) · ${statusText}`}
         onClick={() => setOpen(!open)}
@@ -308,8 +309,8 @@ export function BackendSwitcher({
         <ChevronsUpDown size={14} />
       </button>
       {open && (
-        <div className="nodePopover" role="menu" aria-label="后端节点列表">
-          <div className="nodePopoverHead">后端节点 · {backends.length}</div>
+        <div className="nodePopover" role="menu" aria-label={t('backend_list')}>
+          <div className="nodePopoverHead">{t('node_count', backends.length)}</div>
           <div className="nodeList">
             {backends.map((b) => {
               const current = b.id === active.id
@@ -344,7 +345,7 @@ export function BackendSwitcher({
               }}
             >
               <Plus size={15} />
-              添加节点
+              {t('add_node')}
             </button>
             <button
               type="button"
@@ -355,7 +356,7 @@ export function BackendSwitcher({
               }}
             >
               <Settings2 size={15} />
-              管理节点
+              {t('manage_nodes')}
             </button>
           </div>
         </div>
@@ -384,13 +385,13 @@ export function BackendModal({
   const [editing, setEditing] = useState<Backend | undefined>(initialEdit)
 
   return (
-    <Modal title="后端节点" close={close}>
+    <Modal title={t('backends')} close={close}>
       <section className="nodeFormSection">
-        <h3>{editing ? '编辑节点 · ' + editing.name : '添加新节点'}</h3>
+        <h3>{editing ? t('edit_node', editing.name) : t('new_node')}</h3>
         <BackendForm
           backends={backends}
           editing={editing}
-          submitLabel={editing ? '保存并连接' : '添加并连接'}
+          submitLabel={editing ? t('save_connect') : t('add_connect')}
           onCancelEdit={() => setEditing(undefined)}
           onSaved={(b, initial) => {
             setEditing(undefined)
@@ -400,7 +401,7 @@ export function BackendModal({
         />
       </section>
       <section className="savedNodesSection">
-        <h3>已保存节点（{backends.length}）</h3>
+        <h3>{t('saved_nodes', backends.length)}</h3>
         <div className="savedNodes">
           {backends.map((b) => {
             const current = b.id === activeId
@@ -409,8 +410,8 @@ export function BackendModal({
                 <div className="savedNodeMeta">
                   <div className="savedNodeTitle">
                     <b>{b.name}</b>
-                    {current && <span className="badge">当前</span>}
-                    <span className="keyBadge">{b.key ? '密钥' : '免密'}</span>
+                    {current && <span className="badge">{t('active')}</span>}
+                    <span className="keyBadge">{b.key ? t('key_tag') : t('keyless')}</span>
                   </div>
                   <code>{b.url}</code>
                 </div>
@@ -424,14 +425,14 @@ export function BackendModal({
                         close()
                       }}
                     >
-                      切换
+                      {t('switch_to')}
                     </button>
                   )}
                   <button
                     type="button"
                     className="icon"
-                    aria-label={'编辑 ' + b.name}
-                    title="编辑"
+                    aria-label={t('edit_named', b.name)}
+                    title={t('edit')}
                     onClick={() => setEditing(b)}
                   >
                     <Pencil size={16} />
@@ -439,8 +440,8 @@ export function BackendModal({
                   <button
                     type="button"
                     className="icon danger"
-                    aria-label={'删除 ' + b.name}
-                    title="删除"
+                    aria-label={t('delete_named', b.name)}
+                    title={t('delete')}
                     onClick={() => {
                       if (editing?.id === b.id) setEditing(undefined)
                       onRemove(b.id)

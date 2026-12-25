@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	_ "modernc.org/sqlite"
 )
 
@@ -172,7 +173,14 @@ type Desktop interface {
 	Ready() bool
 }
 
+// WithLanguage shares the database and desktop, but scopes generated text to one request.
+func (s Service) WithLanguage(lang i18n.Language) *Service {
+	s.lang = lang
+	return &s
+}
+
 type Service struct {
+	lang     i18n.Language
 	db       *sql.DB
 	mediaDir string
 	Desktop  Desktop
@@ -518,26 +526,30 @@ func (s *Service) resolveSpec(provider string, spec MemberSpec, catalog Catalog)
 	return created, true, nil
 }
 
-func defaultRoomName(members Members) string {
+func defaultRoomName(members Members, lang i18n.Language) string {
 	names := []string{}
 	for _, at := range AgentTypes {
 		sess, ok := members[at.ID]
 		if !ok || sess.Project == "" {
 			continue
 		}
+		project := sess.Project
+		if project == "未关联项目" {
+			project = lang.Text(project)
+		}
 		seen := false
 		for _, n := range names {
-			if n == sess.Project {
+			if n == project {
 				seen = true
 				break
 			}
 		}
 		if !seen {
-			names = append(names, sess.Project)
+			names = append(names, project)
 		}
 	}
 	if len(names) == 0 {
-		return "未命名工作室"
+		return lang.Text("未命名工作室")
 	}
 	return strings.Join(names, " × ")
 }
@@ -610,7 +622,7 @@ func (s *Service) CreateRoom(name string, specs map[string]MemberSpec, initialPr
 		return Room{}, err
 	}
 	if name == "" {
-		name = defaultRoomName(members)
+		name = defaultRoomName(members, s.lang)
 	}
 	now := time.Now().UnixMilli()
 	room := Room{ID: uuid.NewString(), Name: name, Members: members, LastTime: now}
@@ -788,11 +800,12 @@ func (s *Service) UpdateMembers(roomID string, changes map[string]MemberSpec, in
 
 func (s *Service) dispatchOnboarding(room Room, targets []string, initialPrompt string) error {
 	clean := strings.TrimSpace(initialPrompt)
-	displayBody := initHint
+	hint := s.lang.Text(initHint)
+	displayBody := hint
 	wirePrefix := ""
 	if clean != "" {
 		displayBody = clean
-		wirePrefix = initHint + "\n\n"
+		wirePrefix = hint + "\n\n"
 	}
 	for _, target := range targets {
 		if _, err := s.sendWithPrefix(room, User, target, []string{target}, "init-"+uuid.NewString(), displayBody, wirePrefix, nil); err != nil {
@@ -1245,16 +1258,16 @@ func (s *Service) persistImages(decoded []decodedImage) ([]Image, error) {
 	return saved, nil
 }
 
-func formatDeliveryBody(body string, images []Image) string {
+func (s *Service) formatDeliveryBody(body string, images []Image) string {
 	if len(images) == 0 {
 		return body
 	}
 	var b strings.Builder
 	if len(images) == 1 {
-		b.WriteString("附带图片已保存在本机，可直接读取查看：")
+		b.WriteString(s.lang.Text("附带图片已保存在本机，可直接读取查看："))
 		b.WriteString(images[0].Path)
 	} else {
-		b.WriteString("附带图片已保存在本机，可直接读取查看：")
+		b.WriteString(s.lang.Text("附带图片已保存在本机，可直接读取查看："))
 		for _, img := range images {
 			b.WriteString("\n- ")
 			b.WriteString(img.Path)
@@ -1432,7 +1445,7 @@ func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, k
 		_ = tx.Rollback()
 		return Message{}, err
 	}
-	attached, err := snapshotComments(tx, room.ID, msgID, ids)
+	attached, err := snapshotComments(tx, room.ID, msgID, ids, s.lang)
 	if err != nil {
 		_ = tx.Rollback()
 		for _, img := range savedImages {
@@ -1453,7 +1466,7 @@ func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, k
 		return s.loadMessageWhere("WHERE id=?", msgID)
 	}
 
-	deliveredText := formatDeliveryBody(wirePrefix+body+attached, savedImages)
+	deliveredText := s.formatDeliveryBody(wirePrefix+body+attached, savedImages)
 	receipts := make([]Receipt, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {

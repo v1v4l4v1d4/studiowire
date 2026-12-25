@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import {
   forwardRef,
   useEffect,
@@ -56,7 +57,7 @@ function readAsDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader()
     r.onload = () => resolve(String(r.result || ''))
-    r.onerror = () => reject(new Error('读取图片失败'))
+    r.onerror = () => reject(new Error(t('read_image')))
     r.readAsDataURL(file)
   })
 }
@@ -70,7 +71,7 @@ function createMentionSpan(target: MentionTarget) {
   span.className = 'mentionToken'
   span.contentEditable = 'false'
   span.dataset.mention = target
-  span.textContent = '@' + (target === 'all' ? '所有人' : label[target])
+  span.textContent = '@' + label[target]
   return span
 }
 
@@ -333,8 +334,8 @@ export const Composer = forwardRef<
       ? [
           {
             id: 'all' as const,
-            title: '所有人',
-            subtitle: '通知工作室所有成员',
+            title: t('everyone'),
+            subtitle: t('notify_all'),
             keywords: 'all 所有人 全部',
           },
         ]
@@ -344,7 +345,8 @@ export const Composer = forwardRef<
       return {
         id: a,
         title: label[a],
-        subtitle: a === 'antigravity' && !sidecar ? project + ' · Sidecar 离线' : project,
+        subtitle:
+          a === 'antigravity' && !sidecar ? project + ' · ' + t('sidecar_offline') : project,
         keywords: `${a} ${agentAliases[a]} ${label[a].toLowerCase()} ${project.toLowerCase()}`,
       }
     }),
@@ -433,24 +435,24 @@ export const Composer = forwardRef<
     const files = Array.from(list)
     if (!files.length) return
     if (images.length + files.length > MAX_IMAGES) {
-      onError(`单条消息最多附加 ${MAX_IMAGES} 张图片`)
+      onError(t('photo_limit', MAX_IMAGES))
       return
     }
     const added: DraftImage[] = []
     for (const f of files) {
       if (!ALLOWED_TYPES.has(f.type)) {
-        onError('仅支持 PNG、JPG、WEBP 或 GIF 图片')
+        onError(t('image_types'))
         return
       }
       if (f.size > MAX_IMAGE_BYTES) {
-        onError('单张图片大小不能超过 10MB')
+        onError(t('image_size'))
         return
       }
       try {
         const dataUrl = await readAsDataURL(f)
         added.push({ id: nonce(), name: f.name || 'image.png', dataUrl })
       } catch {
-        onError('读取图片失败，请重试')
+        onError(t('read_image_retry'))
         return
       }
     }
@@ -540,7 +542,7 @@ export const Composer = forwardRef<
     }
     const { body } = extractDraft(el, present)
     const onlyOtherMention = new RegExp(
-      `^@(?:${agents.map((a) => label[a]).join('|')}|所有人)$`,
+      `^@(?:${agents.map((a) => label[a]).join('|')}|所有人|all)$`,
       'i',
     ).test(body.trim())
     if (onlyOtherMention) {
@@ -625,8 +627,8 @@ export const Composer = forwardRef<
     <button
       type="button"
       className="icon attachBtn"
-      aria-label="添加图片"
-      title="上传或粘贴图片"
+      aria-label={t('add_photo')}
+      title={t('upload_photo')}
       disabled={posting || images.length >= MAX_IMAGES}
       onClick={() => fileRef.current?.click()}
     >
@@ -636,10 +638,10 @@ export const Composer = forwardRef<
 
   const placeholderText =
     present.length === 1
-      ? `发给 ${label[present[0]]}…`
+      ? t('send_to', label[present[0]])
       : mobile
-        ? '输入消息…'
-        : `默认发给所有人，输入 @ 指定 ${present.map((a) => label[a]).join('、')}…`
+        ? t('input_hint')
+        : t('default_to', present.map((a) => label[a]).join(t('separator')))
   const compact = mobile && empty && !expanded && !images.length && !commentAttachment
 
   return (
@@ -678,7 +680,7 @@ export const Composer = forwardRef<
         <button
           type="button"
           className="composerBackdrop"
-          aria-label="返回聊天"
+          aria-label={t('back_chat')}
           tabIndex={-1}
           onMouseDown={(e) => e.preventDefault()}
           onClick={toggleSize}
@@ -687,7 +689,7 @@ export const Composer = forwardRef<
       <input
         ref={fileRef}
         type="file"
-        aria-label="选择图片文件"
+        aria-label={t('choose_photos')}
         accept="image/png,image/jpeg,image/webp,image/gif"
         multiple
         hidden
@@ -697,13 +699,13 @@ export const Composer = forwardRef<
         }}
       />
       {menuOpen && (
-        <div className="mentionMenu" role="listbox" aria-label="选择提及对象">
+        <div className="mentionMenu" role="listbox" aria-label={t('choose_mention')}>
           {filtered.map((opt, idx) => {
             const active = idx === activeIndex % filtered.length
             const isFirstAgent = opt.id !== 'all' && (idx === 0 || filtered[idx - 1]?.id === 'all')
             return (
               <div key={opt.id}>
-                {isFirstAgent && <div className="mentionSection">工作室成员</div>}
+                {isFirstAgent && <div className="mentionSection">{t('members')}</div>}
                 <button
                   type="button"
                   role="option"
@@ -736,14 +738,14 @@ export const Composer = forwardRef<
               <button
                 type="button"
                 className="previewThumb"
-                aria-label={'预览图片 ' + img.name}
+                aria-label={t('preview_image', img.name)}
                 onClick={() => onPreview(img.dataUrl, img.name)}
               >
                 <img src={img.dataUrl} alt={img.name} />
               </button>
               <button
                 type="button"
-                aria-label={'移除图片 ' + img.name}
+                aria-label={t('remove_image', img.name)}
                 className="removeThumb"
                 onClick={() => {
                   setImages((old) => old.filter((x) => x.id !== img.id))
@@ -760,7 +762,7 @@ export const Composer = forwardRef<
           ref={editorRef}
           role="textbox"
           aria-multiline="true"
-          aria-label="消息正文"
+          aria-label={t('body')}
           enterKeyHint={mobile ? 'enter' : 'send'}
           contentEditable
           suppressContentEditableWarning
@@ -924,7 +926,7 @@ export const Composer = forwardRef<
           <button
             type="button"
             className="icon composerSize"
-            aria-label={expanded ? '收起输入框' : '展开输入框'}
+            aria-label={expanded ? t('shrink_input') : t('expand_input')}
             aria-expanded={expanded}
             onMouseDown={(e) => e.preventDefault()}
             onClick={toggleSize}
@@ -938,7 +940,7 @@ export const Composer = forwardRef<
           <button
             type="button"
             className="icon mentionBtn"
-            aria-label="提及成员"
+            aria-label={t('mention')}
             aria-haspopup="listbox"
             aria-expanded={menuOpen}
             onMouseDown={(e) => e.preventDefault()}
@@ -948,10 +950,10 @@ export const Composer = forwardRef<
           </button>
         )}
         {attachButton}
-        {!mobile && <span className="hint">Shift + Enter 换行</span>}
+        {!mobile && <span className="hint">{t('new_line')}</span>}
         <button
           type="button"
-          aria-label="发送消息"
+          aria-label={t('send_message')}
           disabled={!canSend}
           className="send"
           onMouseDown={(e) => e.preventDefault()}

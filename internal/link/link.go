@@ -12,18 +12,20 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 )
 
 const MaxBody = 25 << 20
 const MaxFrame = MaxBody + 4096
 
 type Packet struct {
-	ID     uint64 `json:"id"`
-	Method string `json:"method,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Status int    `json:"status,omitempty"`
-	Type   string `json:"type,omitempty"`
-	Body   []byte `json:"-"`
+	Language i18n.Language `json:"lang,omitempty"`
+	ID       uint64        `json:"id"`
+	Method   string        `json:"method,omitempty"`
+	Path     string        `json:"path,omitempty"`
+	Status   int           `json:"status,omitempty"`
+	Type     string        `json:"type,omitempty"`
+	Body     []byte        `json:"-"`
 }
 
 var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/messages|media/[0-9-]+/[a-zA-Z0-9-]+\.(png|jpe?g|webp|gif))$`)

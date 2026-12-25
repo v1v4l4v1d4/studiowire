@@ -1,3 +1,4 @@
+import { locale, t } from './i18n'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { X, Check, Copy } from 'lucide-react'
 
@@ -9,8 +10,8 @@ export const label: Record<Recipient, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
   dsh: 'DSH',
-  user: '我',
-  all: '所有人',
+  user: t('me'),
+  all: t('everyone'),
 }
 export const agentAliases: Record<Agent, string> = {
   codex: 'codex',
@@ -111,13 +112,13 @@ export class ApiError extends Error {
 
 export function parseBackendURL(raw: string): { url: string; defaultName: string } {
   let input = raw.trim()
-  if (!input) throw Error('请输入后端地址')
+  if (!input) throw Error(t('enter_endpoint'))
   if (!/^https?:\/\//i.test(input)) input = 'http://' + input
   let u: URL
   try {
     u = new URL(input)
   } catch {
-    throw Error('后端地址格式不正确')
+    throw Error(t('bad_endpoint'))
   }
   if (
     (u.protocol !== 'http:' && u.protocol !== 'https:') ||
@@ -126,7 +127,7 @@ export function parseBackendURL(raw: string): { url: string; defaultName: string
     u.search ||
     u.hash
   ) {
-    throw Error('后端地址格式不正确，请填写如 http://127.0.0.1:12307')
+    throw Error(t('endpoint_example'))
   }
   const cleanPath = u.pathname.replace(/\/+$/, '').replace(/\/api(?:\/studiowire)?$/, '')
   return {
@@ -149,6 +150,7 @@ export async function api<T>(
       signal,
       headers: {
         'X-StudioWire': '1',
+        'Accept-Language': locale,
         ...(data ? { 'Content-Type': 'application/json' } : {}),
         ...(backend.key ? { Authorization: 'Bearer ' + backend.key } : {}),
       },
@@ -156,18 +158,18 @@ export async function api<T>(
     })
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') throw e
-    throw new ApiError('无法连接到该后端，请检查地址与服务状态', 0)
+    throw new ApiError(t('unreachable'), 0)
   }
   const body = await res.json().catch(() => null)
   if (!res.ok) {
     throw new ApiError(
       (body && typeof body.error === 'string' && body.error) ||
-        (res.status === 401 ? '需要有效的访问密钥' : '连接失败'),
+        (res.status === 401 ? t('need_key') : t('connect_failed')),
       res.status,
     )
   }
   if (!body || typeof body !== 'object') {
-    throw new ApiError('该地址返回的不是有效的 StudioWire 响应', res.status)
+    throw new ApiError(t('invalid_response'), res.status)
   }
   return body as T
 }
@@ -183,10 +185,11 @@ export async function apiBlob(
     signal,
     headers: {
       'X-StudioWire': '1',
+      'Accept-Language': locale,
       ...(backend.key ? { Authorization: 'Bearer ' + backend.key } : {}),
     },
   })
-  if (!res.ok) throw new ApiError('读取图片失败', res.status)
+  if (!res.ok) throw new ApiError(t('read_image'), res.status)
   return res.blob()
 }
 
@@ -196,12 +199,12 @@ export async function probeBackend(target: Pick<Backend, 'url' | 'key'>): Promis
   try {
     const data = await api<State>(target, 'rooms', undefined, controller.signal)
     if (!Array.isArray(data.rooms) || typeof data.sidecar !== 'boolean') {
-      throw new ApiError('该地址不是有效的 StudioWire 后端服务')
+      throw new ApiError(t('invalid_service'))
     }
     return data
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') {
-      throw new ApiError('连接超时，请检查后端地址与网络')
+      throw new ApiError(t('timeout'))
     }
     throw e
   } finally {
@@ -219,7 +222,7 @@ export function roomSubtitle(room: Room): string {
     const project = room.members[a]?.project
     if (project && !names.includes(project)) names.push(project)
   }
-  return names.length ? names.join(' × ') : '未关联项目'
+  return names.length ? names.join(' × ') : t('unlinked')
 }
 
 export function nonce() {
@@ -331,7 +334,7 @@ export function Modal({
       <div className="modal">
         <header>
           <h2>{title}</h2>
-          <button aria-label="关闭" className="icon" onClick={close}>
+          <button aria-label={t('dismiss')} className="icon" onClick={close}>
             <X />
           </button>
         </header>
@@ -344,8 +347,8 @@ export function CopyText({ text }: { text: string }) {
   const [done, set] = useState(false)
   return (
     <button
-      aria-label="复制"
-      title="复制"
+      aria-label={t('copy')}
+      title={t('copy')}
       className="copy icon"
       onClick={async () => {
         if (navigator.clipboard) await navigator.clipboard.writeText(text)

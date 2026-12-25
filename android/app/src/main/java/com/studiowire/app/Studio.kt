@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -42,9 +43,14 @@ val Green = Color(0xFF00664E)
 val Rail = Color(0xFFF1EDFF)
 val Red = Color(0xFFB42335)
 val agents = listOf("codex", "antigravity", "dsh")
+@Composable
 fun label(id: String) = when (id) {
-    "user" -> "我"
-    "all" -> "所有人"
+    "user" -> stringResource(R.string.me)
+    "all" -> stringResource(R.string.everyone)
+    else -> agentName(id)
+}
+
+fun agentName(id: String) = when (id) {
     "codex" -> "Codex"
     "antigravity" -> "Antigravity"
     "dsh" -> "DSH"
@@ -64,7 +70,7 @@ fun Context.copy(text: String, secret: Boolean = false) {
         putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
     }
     getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-    if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+    if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(this, getString(R.string.copied), Toast.LENGTH_SHORT).show()
 }
 
 @Composable
@@ -89,7 +95,7 @@ fun Confirm(title: String, note: String, action: String, dismiss: () -> Unit, co
     AlertDialog(onDismissRequest = dismiss, containerColor = Color.White,
         title = { Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold) }, text = { Text(note) },
         confirmButton = { TextButton(onClick = confirm) { Text(action, color = Red) } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } })
 }
 
 @Composable
@@ -164,7 +170,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
     }
     val notice = when {
         error.isNotBlank() -> error
-        node != null && !node.online -> "节点离线，等待重新连接"
+        node != null && !node.online -> stringResource(R.string.waiting_node)
         else -> warning
     }
     val list = rooms?.list.orEmpty()
@@ -173,7 +179,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
     if (room == null || back.previewing) homeState.SaveableStateProvider("home") {
         Column(Modifier.screen(Paper).padding(horizontal = 16.dp)) {
             BrandLine("StudioWire") {
-                TextButton({ console = true }) { Text("控制台") }
+                TextButton({ console = true }) { Text(stringResource(R.string.console)) }
             }
             Text(account.email, color = Muted, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
@@ -193,15 +199,15 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                     }
                     FlowRow(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween,
                         itemVerticalAlignment = Alignment.CenterVertically) {
-                        Text("工作室", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.studios), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton({ refresh(); reload++ }) { WireIcon(R.drawable.ic_refresh_cw, "刷新") }
+                            IconButton({ refresh(); reload++ }) { WireIcon(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) }
                             if (node?.online == true) CreateButton { editor(null) }
                         }
                     }
                     if (notice.isNotEmpty()) Text(notice, color = Red)
                     else if (node != null && rooms == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else if (list.isEmpty()) Text(if (node == null) "尚未添加节点" else "还没有工作室", color = Muted)
+                    else if (list.isEmpty()) Text(if (node == null) stringResource(R.string.no_nodes_yet) else stringResource(R.string.no_studios), color = Muted)
                 }
                 if (node?.online == true) roomRows(list, null, read, ::open)
             }
@@ -225,15 +231,15 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
         Column(Modifier.graphicsLayer { translationX = -size.width * slide.drawerOffset }
             .safeDrawingPadding().padding(8.dp).width(288.dp).fillMaxHeight()
             .panel(Rail, 24).clickable(interactionSource = null, indication = null) {}.padding(horizontal = 12.dp)) {
-            BrandLine("StudioWire") { IconButton({ drawer = false }) { WireIcon(R.drawable.ic_x, "收起侧栏") } }
+            BrandLine("StudioWire") { IconButton({ drawer = false }) { WireIcon(R.drawable.ic_x, stringResource(R.string.collapse_drawer)) } }
             if (node.online) CreateButton(Modifier.fillMaxWidth()) { editor(null) }
-            Text("工作室  ${list.count { !it.archived }}", Modifier.padding(6.dp, 8.dp), fontSize = 12.sp, color = Muted)
+            Text(stringResource(R.string.studio_count, list.count { !it.archived }), Modifier.padding(6.dp, 8.dp), fontSize = 12.sp, color = Muted)
             key(nodeId) {
                 LazyColumn(Modifier.weight(1f)) {
                     when {
                         notice.isNotEmpty() -> item { Text(notice, color = Red, fontSize = 13.sp) }
                         rooms == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        list.isEmpty() -> item { Text("还没有工作室", color = Muted) }
+                        list.isEmpty() -> item { Text(stringResource(R.string.no_studios), color = Muted) }
                     }
                     if (node.online) roomRows(list, current, read, ::open)
                 }
@@ -241,7 +247,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
             HorizontalDivider()
             TextButton({ help = true }) {
                 WireIcon(R.drawable.ic_circle_help, size = 17)
-                Text("使用说明", Modifier.padding(start = 6.dp))
+                Text(stringResource(R.string.guide), Modifier.padding(start = 6.dp))
             }
             Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 NodeSwitcher(account.nodes, node, ::select, openConsole = {
@@ -250,7 +256,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                 }, modifier = Modifier.weight(1f))
                 val sidecarTint = if (rooms?.sidecar == true) Green else Muted
                 Spacer(Modifier.width(10.dp))
-                WireIcon(R.drawable.ic_waypoints, if (rooms?.sidecar == true) "已连接" else "未连接", 16, sidecarTint)
+                WireIcon(R.drawable.ic_waypoints, if (rooms?.sidecar == true) stringResource(R.string.connected) else stringResource(R.string.disconnected), 16, sidecarTint)
                 Text("Sidecar", Modifier.padding(start = 4.dp), color = sidecarTint, fontSize = 12.sp)
             }
         }
@@ -264,13 +270,13 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
         open(saved.id)
         reload++
     }
-    if (help) AlertDialog({ help = false }, title = { Text("使用说明") },
-        text = { Text("在首页或侧边栏左下角切换节点。控制台可查看和移除节点。每个 Agent 可绑定一个会话。\n\n默认发送给全体成员，点头像或输入 @ 可指定收件人。发送后保留单个提及，删掉即可恢复群发。\n\n点消息的投递状态查看详情。归档会保留消息并释放绑定。") },
-        confirmButton = { TextButton({ help = false }) { Text("知道了") } })
-    if (leaving) Confirm("退出登录？", account.email, "退出", { leaving = false }) { leaving = false; logout() }
+    if (help) AlertDialog({ help = false }, title = { Text(stringResource(R.string.guide)) },
+        text = { Text(stringResource(R.string.mobile_guide)) },
+        confirmButton = { TextButton({ help = false }) { Text(stringResource(R.string.got_it)) } })
+    if (leaving) Confirm(stringResource(R.string.confirm_logout), account.email, stringResource(R.string.leave), { leaving = false }) { leaving = false; logout() }
     confirm?.let { r ->
-        val action = if (r.archived) "永久删除" else "归档"
-        Confirm("$action「${r.name}」？", if (r.archived) "全部聊天记录将被删除，无法恢复。" else "保留历史消息，释放已绑定的会话。",
+        val action = if (r.archived) stringResource(R.string.delete_forever) else stringResource(R.string.archive)
+        Confirm(stringResource(R.string.confirm_action, action, r.name), if (r.archived) stringResource(R.string.irreversible) else stringResource(R.string.archive_help),
             action, { confirm = null }) {
             confirm = null
             scope.launch {
@@ -286,7 +292,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
 
 @Composable
 private fun Online(node: Node) {
-    Text(if (node.online) "● 在线" else "○ 离线", color = if (node.online) Green else Muted, fontSize = 12.sp)
+    Text(if (node.online) stringResource(R.string.online_dot) else stringResource(R.string.offline_dot), color = if (node.online) Green else Muted, fontSize = 12.sp)
 }
 
 @Composable
@@ -298,7 +304,7 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
             .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(active.name, Modifier.weight(1f), fontWeight = FontWeight.Bold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
-            WireIcon(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_up, "切换节点")
+            WireIcon(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_up, stringResource(R.string.switch_node))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
             modifier = Modifier.width(258.dp).heightIn(max = 360.dp), offset = DpOffset(0.dp, 6.dp),
@@ -314,7 +320,7 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
                         }
                     },
                     leadingIcon = {
-                        if (current) WireIcon(R.drawable.ic_check, "当前节点")
+                        if (current) WireIcon(R.drawable.ic_check, stringResource(R.string.current_node))
                     },
                     modifier = Modifier.background(if (current) Rail else Color.Transparent),
                     onClick = {
@@ -323,7 +329,7 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
                     })
             }
             HorizontalDivider()
-            DropdownMenuItem(text = { Text("控制台") },
+            DropdownMenuItem(text = { Text(stringResource(R.string.console)) },
                 leadingIcon = { WireIcon(R.drawable.ic_settings) },
                 onClick = { expanded = false; openConsole() })
         }
@@ -340,16 +346,16 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
     LaunchedEffect(Unit) { refresh() }
 
     Column(Modifier.screen(DashboardPaper).padding(horizontal = 16.dp)) {
-        BrandLine("控制台") {
-            IconButton(close) { WireIcon(R.drawable.ic_x, "关闭控制台") }
+        BrandLine(stringResource(R.string.console)) {
+            IconButton(close) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_console)) }
         }
-        Text("我的节点 · ${nodes.size}", Modifier.padding(vertical = 12.dp), fontWeight = FontWeight.Bold,
+        Text(stringResource(R.string.console_count, nodes.size), Modifier.padding(vertical = 12.dp), fontWeight = FontWeight.Bold,
             fontSize = 15.sp, color = Muted)
         val notice = error.ifBlank { connectionError }
         if (notice.isNotEmpty()) Text(notice, Modifier.padding(bottom = 8.dp), color = Red)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 12.dp)) {
-            if (nodes.isEmpty()) item { Text("暂无节点", color = Muted) }
+            if (nodes.isEmpty()) item { Text(stringResource(R.string.no_nodes), color = Muted) }
             items(nodes, key = { it.id }) { n ->
                 Row(Modifier.fillMaxWidth().panel(Color.White, 14, false)
                     .padding(start = 16.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
@@ -359,7 +365,7 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
                     Online(n)
                     Spacer(Modifier.width(8.dp))
                     IconButton({ remove = n }, enabled = !busy) {
-                        WireIcon(R.drawable.ic_trash2, "移除节点 ${n.name}", tint = Red)
+                        WireIcon(R.drawable.ic_trash2, stringResource(R.string.remove_node, n.name), tint = Red)
                     }
                 }
             }
@@ -367,7 +373,7 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
         OutlinedButton(onClick = requestLogout, enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = round, border = stroke,
             colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = Red)) {
-            Text("退出登录", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.logout), fontSize = 15.sp, fontWeight = FontWeight.Bold)
         }
         SelectionContainer(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp)) {
             Text("StudioWire v${BuildConfig.VERSION_NAME}  ·  Commit ${BuildConfig.GIT_COMMIT}",
@@ -375,7 +381,7 @@ private fun NodeConsole(nodes: List<Node>, connectionError: String, refresh: () 
         }
     }
     remove?.let { n ->
-        Confirm("移除 ${n.name}？", "该设备将断开连接，重新加入时需要新的授权。", "移除", { remove = null }) {
+        Confirm(stringResource(R.string.confirm_node, n.name), stringResource(R.string.remove_explain), stringResource(R.string.remove), { remove = null }) {
             remove = null
             busy = true
             error = ""
@@ -405,14 +411,14 @@ private fun AddNodeButton() {
             }
         }.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!busy) WireIcon(R.drawable.ic_plus, size = 17, tint = Muted)
-        Text(if (busy) "生成中…" else "添加节点", Modifier.padding(start = 4.dp), color = Muted)
+        Text(if (busy) stringResource(R.string.generating) else stringResource(R.string.add_node), Modifier.padding(start = 4.dp), color = Muted)
     }
-    if (command.isNotEmpty()) AlertDialog({ command = "" }, title = { Text("添加节点") },
+    if (command.isNotEmpty()) AlertDialog({ command = "" }, title = { Text(stringResource(R.string.add_node)) },
         text = { Column {
-            Text("在目标设备上运行以下一次性命令。请妥善保管令牌。")
+            Text(stringResource(R.string.command_info))
             SelectionContainer { Text(command, Modifier.padding(top = 10.dp), fontSize = 13.sp) }
-        } }, confirmButton = { TextButton({ context.copy(command, true); command = "" }) { Text("复制命令") } },
-        dismissButton = { TextButton({ command = "" }) { Text("关闭") } })
+        } }, confirmButton = { TextButton({ context.copy(command, true); command = "" }) { Text(stringResource(R.string.copy_command)) } },
+        dismissButton = { TextButton({ command = "" }) { Text(stringResource(R.string.dismiss)) } })
 }
 
 @Composable
@@ -420,7 +426,7 @@ private fun CreateButton(modifier: Modifier = Modifier, action: () -> Unit) {
     Row(modifier.panel(Sun, 12).clickable(onClick = action).padding(12.dp, 11.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         WireIcon(R.drawable.ic_plus, size = 18)
-        Text("创建工作室", Modifier.padding(start = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.create_studio), Modifier.padding(start = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -432,7 +438,7 @@ private fun LazyListScope.roomRows(rooms: List<Room>, selected: String?, read: M
     if (archived.isNotEmpty()) item("archive") {
         var visible by rememberSaveable { mutableStateOf(archived.any { it.id == selected }) }
         Column {
-            TextButton({ visible = !visible }) { Text((if (visible) "收起已归档" else "显示已归档") + "  ${archived.size}") }
+            TextButton({ visible = !visible }) { Text((if (visible) stringResource(R.string.hide_archived) else stringResource(R.string.show_archived)) + "  ${archived.size}") }
             if (visible) archived.forEach { RoomRow(it, selected, false, open) }
         }
     }

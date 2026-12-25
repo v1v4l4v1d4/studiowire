@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,12 +40,12 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
     FullscreenDialog(close, enabled = !saving) {
         Column(Modifier.screen(Paper).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(when { old == null -> "创建工作室"; readOnly -> "工作室信息"; else -> "管理工作室" },
+                Text(when { old == null -> stringResource(R.string.create_studio); readOnly -> stringResource(R.string.studio_info); else -> stringResource(R.string.manage_studio) },
                     Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                IconButton(close, enabled = !saving) { WireIcon(R.drawable.ic_x, "关闭") }
+                IconButton(close, enabled = !saving) { WireIcon(R.drawable.ic_x, stringResource(R.string.dismiss)) }
             }
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), enabled = !saving && !readOnly,
-                label = { Text(if (old == null) "工作室名称（可选）" else "工作室名称") }, singleLine = true, shape = round)
+                label = { Text(if (old == null) stringResource(R.string.optional_name) else stringResource(R.string.studio_name)) }, singleLine = true, shape = round)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (id in agents) if (!readOnly || selection.containsKey(id)) {
                     Row(Modifier.panel(if (id == tab) Lilac else Color.White, 12, id == tab)
@@ -52,7 +53,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
                         verticalAlignment = Alignment.CenterVertically) {
                         Avatar(id, 20)
                         Text(label(id), Modifier.padding(start = 4.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        if (id in selection) WireIcon(R.drawable.ic_check, "已选择", 16, Green)
+                        if (id in selection) WireIcon(R.drawable.ic_check, stringResource(R.string.session_selected), 16, Green)
                     }
                 }
             }
@@ -66,29 +67,29 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
                         if (s.id.isNotBlank()) Text(s.id, fontSize = 11.sp, color = Green)
                     }
                     if (!readOnly) IconButton({ selection = selection - tab }, enabled = !saving) {
-                        WireIcon(R.drawable.ic_x, "移除 " + label(tab))
+                        WireIcon(R.drawable.ic_x, stringResource(R.string.remove_named, label(tab)))
                     }
                 }
             }
             if (error.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(error, Modifier.weight(1f), color = Red, maxLines = 4)
-                if (catalog == null) TextButton({ retry++ }) { Text("重试") }
+                if (catalog == null) TextButton({ retry++ }) { Text(stringResource(R.string.retry)) }
             }
             val agent = catalog?.find { it.id == tab }
             Box(Modifier.weight(1f)) {
                 when {
-                    readOnly -> Text("已归档 · 点会话 ID 可复制", color = Muted)
+                    readOnly -> Text(stringResource(R.string.archived_id), color = Muted)
                     catalog == null && error.isEmpty() -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     catalog == null -> Unit
                     agent == null || !agent.available -> Text(agent?.error?.takeIf { it.isNotEmpty() }
-                        ?: "当前节点未连接 " + label(tab), color = Muted)
+                        ?: stringResource(R.string.not_connected, label(tab)), color = Muted)
                     else -> key(tab) {
                         Picker(agent, selection[tab], occupied) { if (!saving) selection = selection + (tab to it) }
                     }
                 }
             }
             if (creating) OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), enabled = !saving,
-                maxLines = 3, shape = round, label = { Text("新对话的初始提示（可选）") })
+                maxLines = 3, shape = round, label = { Text(stringResource(R.string.initial_mobile)) })
             if (!readOnly) Button({
                 saving = true
                 scope.launch {
@@ -99,7 +100,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
             }, enabled = !saving && selection.isNotEmpty() && (old == null || name.isNotBlank()),
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).height(48.dp), shape = round, border = stroke,
                 colors = ButtonDefaults.buttonColors(containerColor = Sun, contentColor = Ink)) {
-                Text(when { saving -> "正在保存…"; old == null -> "创建工作室"; else -> "保存修改" }, fontWeight = FontWeight.Bold)
+                Text(when { saving -> stringResource(R.string.saving_changes); old == null -> stringResource(R.string.create_studio); else -> stringResource(R.string.save_changes) }, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -107,6 +108,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
 
 @Composable
 private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, String>, pick: (Session) -> Unit) {
+    val newTitle = stringResource(R.string.new_conversation)
     var search by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(setOf<String>()) }
     val query = search.trim()
@@ -121,8 +123,8 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
     Column {
         OutlinedTextField(search, { search = it; expanded = emptySet() }, Modifier.fillMaxWidth(), shape = round,
             singleLine = true, leadingIcon = { WireIcon(R.drawable.ic_search, null) },
-            placeholder = { Text("搜索项目、会话或 ID") })
-        if (projects.isEmpty()) Text("没有匹配的项目或会话", Modifier.padding(12.dp), color = Muted)
+            placeholder = { Text(stringResource(R.string.find_mobile)) })
+        if (projects.isEmpty()) Text(stringResource(R.string.nothing_found), Modifier.padding(12.dp), color = Muted)
         LazyColumn(Modifier.fillMaxSize()) {
             for (p in projects) {
                 val open = (p.id in expanded) != query.isNotEmpty()
@@ -131,7 +133,7 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
                         expanded = if (p.id in expanded) expanded - p.id else expanded + p.id
                     }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         WireIcon(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right,
-                            if (open) "收起" else "展开", 16)
+                            if (open) stringResource(R.string.collapse) else stringResource(R.string.expand), 16)
                         Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                             Text(p.name, fontWeight = FontWeight.Bold)
                             Text(p.path, fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -142,19 +144,19 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
                 if (open) {
                     if (agent.canCreate) item {
                         Row(Modifier.fillMaxWidth().clip(round).background(Mint)
-                            .clickable { pick(Session("", p.name, p.path, "新对话", p.id)) }.padding(14.dp),
+                            .clickable { pick(Session("", p.name, p.path, newTitle, p.id)) }.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             WireIcon(R.drawable.ic_plus, size = 16)
-                            Text("在此项目新建对话", Modifier.padding(start = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.start_in_project), Modifier.padding(start = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     items(p.sessions) { s ->
                         val locked = occupied[s.id]
                         Column(Modifier.fillMaxWidth().clip(round).background(if (s.id == selected?.id) Lilac else Color.White)
                             .clickable(enabled = locked == null) { pick(s) }.padding(12.dp)) {
-                            Text(s.title.ifBlank { "未命名对话" }, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            Text(s.title.ifBlank { stringResource(R.string.untitled) }, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 fontSize = 14.sp, color = if (locked != null) Muted else Ink)
-                            Text(locked?.let { "已绑定 · $it" } ?: s.id, fontSize = 11.sp, color = Muted)
+                            Text(locked?.let { stringResource(R.string.linked_to, it) } ?: s.id, fontSize = 11.sp, color = Muted)
                         }
                         Spacer(Modifier.height(4.dp))
                     }

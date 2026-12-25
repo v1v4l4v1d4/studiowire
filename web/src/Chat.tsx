@@ -1,3 +1,4 @@
+import { t, commentsLabel, locale } from './i18n'
 import { Fragment, useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
 import { ManageMembers } from './ManageMembers'
 import { MessageBody } from './MessageBody'
@@ -64,7 +65,7 @@ function FullscreenButton({
     return () => document.removeEventListener('fullscreenchange', sync)
   }, [])
   if (!document.fullscreenEnabled || (!mobile && !active)) return null
-  const name = active ? '退出全屏' : '进入全屏'
+  const name = active ? t('leave_fullscreen') : t('enter_fullscreen')
   return (
     <button
       className="icon"
@@ -75,7 +76,7 @@ function FullscreenButton({
           if (document.fullscreenElement) await document.exitFullscreen()
           else await document.documentElement.requestFullscreen({ navigationUI: 'hide' })
         } catch {
-          onError('浏览器未能切换全屏，请重试')
+          onError(t('fullscreen_error'))
         }
       }}
     >
@@ -118,7 +119,7 @@ function AuthImage({
     <button
       type="button"
       className="msgThumb"
-      aria-label={'查看图片 ' + image.name}
+      aria-label={t('view_image', image.name)}
       onClick={() => onPreview(src, image.name)}
     >
       <img src={src} alt={image.name} />
@@ -127,12 +128,12 @@ function AuthImage({
 }
 
 const status: Record<DeliveryStatus, string> = {
-  posted: '已发到工作室',
-  sending: '发送中',
-  queued: '已入队',
-  accepted: '已提交',
-  failed: '发送失败',
-  unknown: '待核对',
+  posted: t('posted'),
+  sending: t('sending'),
+  queued: t('queued'),
+  accepted: t('accepted'),
+  failed: t('failed'),
+  unknown: t('unconfirmed'),
 }
 
 function isDelivered(s: DeliveryStatus) {
@@ -241,10 +242,10 @@ function DeliveryStatusBadge({ m }: { m: Message }) {
 
   const ratio = sentList.length > 0 ? sentList.length / total : 0.22
   const ariaLabel = allDone
-    ? `全部已发送（${sentList.length}/${total}）`
+    ? t('all_sent', sentList.length, total)
     : allFailed
-      ? `未发送（0/${total}）`
-      : `已发送 ${sentList.length}/${total}`
+      ? t('none_sent', total)
+      : t('part_sent', sentList.length, total)
 
   return (
     <div
@@ -301,12 +302,12 @@ function DeliveryStatusBadge({ m }: { m: Message }) {
           ref={cardRef}
           className={'deliveryCard ' + (upward ? 'up' : '')}
           role="region"
-          aria-label="消息投递详情"
+          aria-label={t('message_delivery')}
         >
           <div className="deliveryCol">
             <div className="deliveryHead">
               <strong>{sentList.length}</strong>
-              <span>已发送</span>
+              <span>{t('sent')}</span>
             </div>
             {sentList.map((d) => (
               <div key={d.to} className="deliveryRow">
@@ -321,7 +322,7 @@ function DeliveryStatusBadge({ m }: { m: Message }) {
           <div className="deliveryCol">
             <div className="deliveryHead">
               <strong>{unsentList.length}</strong>
-              <span>未发送</span>
+              <span>{t('unsent')}</span>
             </div>
             {unsentList.map((d) => (
               <div key={d.to} className="deliveryRow">
@@ -343,7 +344,7 @@ function DeliveryStatusBadge({ m }: { m: Message }) {
 
 const time = (t: number) => new Date(t).toTimeString().slice(0, 5)
 const date = (t: number) =>
-  new Date(t).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+  new Date(t).toLocaleDateString(locale, { year: 'numeric', month: 'long', day: 'numeric' })
 
 function Bubble({
   backend,
@@ -387,7 +388,7 @@ function Bubble({
           <b>{label[who]}</b>
           <ArrowRight size={13} />
           <span>{label[m.to]}</span>
-          <time title={new Date(m.time).toLocaleString()}>{time(m.time)}</time>
+          <time title={new Date(m.time).toLocaleString(locale)}>{time(m.time)}</time>
         </div>
         <div className="bubbleRow">
           {user && <DeliveryStatusBadge m={m} />}
@@ -421,7 +422,7 @@ function Bubble({
             )}
             {long && (
               <button className="bare more" onClick={() => setExpand(!expand)}>
-                {expand ? '收起' : '展开全文'}
+                {expand ? t('collapse') : t('expand_full')}
                 {expand ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
             )}
@@ -433,7 +434,8 @@ function Bubble({
               <CopyText text={m.body} />
               {m.id > 0 && (
                 <button className="openReader" onClick={() => open()}>
-                  详情{m.comments?.length ? ' · ' + m.comments.length + ' 条评论' : ''}
+                  {t('details')}
+                  {m.comments?.length ? ' · ' + commentsLabel(m.comments.length) : ''}
                 </button>
               )}
             </div>
@@ -446,7 +448,8 @@ function Bubble({
             {hasText && <CopyText text={m.body} />}
             {hasText && m.id > 0 && (
               <button className="openReader" onClick={() => open()}>
-                详情{m.comments?.length ? ' · ' + m.comments.length + ' 条评论' : ''}
+                {t('details')}
+                {m.comments?.length ? ' · ' + commentsLabel(m.comments.length) : ''}
               </button>
             )}
           </div>
@@ -539,7 +542,7 @@ export function Chat({
   }, [editingTitle])
 
   function closeManager() {
-    if (manageDirty && !window.confirm('有尚未保存的更改，确定放弃吗？')) return
+    if (manageDirty && !window.confirm(t('discard'))) return
     setManageDirty(false)
     setInfo(false)
   }
@@ -547,7 +550,7 @@ export function Chat({
   async function renameRoom(rawName: string, onFail: (msg: string) => void): Promise<Room | null> {
     const next = rawName.trim()
     if (!next) {
-      onFail('工作室名称不能为空')
+      onFail(t('empty_name'))
       return null
     }
     if (next === room.name) return room
@@ -774,7 +777,7 @@ export function Chat({
       request.current = { key: '', body: '', to: '', images: [], notes: '' }
       if (queued.length && m.status === 'failed') {
         composerRef.current?.restore(body, effectiveTo, draftImages)
-        setError('有收件人投递失败，已保留评论附件。请核对投递详情后重试。')
+        setError(t('partial_delivery'))
       } else {
         setQueued((old) => old.filter((n) => !ids.includes(n.id)))
       }
@@ -839,48 +842,46 @@ export function Chat({
     confirm ? (
       <>
         <span className="footerConfirmText">
-          {present.length === 1
-            ? '释放当前会话，保留工作室历史。'
-            : `释放全部 ${present.length} 个会话，保留工作室历史。`}
+          {present.length === 1 ? t('release_one') : t('release_many', present.length)}
         </span>
         <button className="primary smallBtn" onClick={archive}>
-          确认归档
+          {t('confirm_archive')}
         </button>
       </>
     ) : (
       <button className="bare smallBtn" onClick={() => setConfirm(true)}>
         <Archive size={16} />
-        归档工作室
+        {t('archive_studio')}
       </button>
     )
   ) : confirm ? (
     <>
-      <span className="footerConfirmText">永久删除该工作室及历史消息，不影响原客户端会话。</span>
+      <span className="footerConfirmText">{t('delete_warning')}</span>
       <button
         className="primary smallBtn dangerPrimary"
         disabled={deleting}
         onClick={() => void removeRoom()}
       >
-        确认删除
+        {t('confirm_delete')}
       </button>
     </>
   ) : (
     <button className="bare smallBtn dangerText" onClick={() => setConfirm(true)}>
       <Trash2 size={16} />
-      删除工作室
+      {t('delete_studio')}
     </button>
   )
 
   return (
     <main className="chat">
       <header className="title">
-        <button aria-label="工作室菜单" className="icon mobile" onClick={openMenu}>
+        <button aria-label={t('studio_menu')} className="icon mobile" onClick={openMenu}>
           <Menu />
         </button>
         {editingTitle ? (
           <input
             ref={titleInputRef}
-            aria-label="编辑工作室名称"
+            aria-label={t('edit_name')}
             className="titleEditInput"
             value={titleDraft}
             maxLength={100}
@@ -902,33 +903,33 @@ export function Chat({
           <>
             <h1
               className="editableTitle"
-              title={mobile ? '点击修改工作室名称' : '双击修改工作室名称'}
+              title={mobile ? t('tap_name') : t('double_tap_name')}
               onClick={mobile ? startEditTitle : undefined}
               onDoubleClick={startEditTitle}
             >
               {room.name}
             </h1>
-            <span className="memberCount" aria-label={`成员人数 ${1 + present.length}`}>
-              （{1 + present.length}）
+            <span className="memberCount" aria-label={t('member_count', 1 + present.length)}>
+              {t('parenthesized', 1 + present.length)}
             </span>
           </>
         )}
-        {room.archived && <span className="badge">已归档</span>}
+        {room.archived && <span className="badge">{t('archived')}</span>}
         <div className="titleTools">
           <div className="filterWrap" ref={filterRef}>
             <button
               type="button"
               className={'icon filterBtn ' + (filter === 'mine' ? 'active' : '')}
-              aria-label="筛选消息"
+              aria-label={t('filter')}
               aria-expanded={filterOpen}
-              title={filter === 'mine' ? '消息筛选：我参与' : '筛选消息'}
+              title={filter === 'mine' ? t('filter_mine') : t('filter')}
               onClick={() => setFilterOpen((v) => !v)}
             >
               <ListFilter />
-              {filter === 'mine' && <span className="filterTag">我参与</span>}
+              {filter === 'mine' && <span className="filterTag">{t('mine')}</span>}
             </button>
             {filterOpen && (
-              <div className="filterMenu" role="menu" aria-label="消息筛选">
+              <div className="filterMenu" role="menu" aria-label={t('filter_label')}>
                 <button
                   type="button"
                   role="menuitemradio"
@@ -940,8 +941,8 @@ export function Chat({
                   }}
                 >
                   <span className="filterOptionText">
-                    <b>全部</b>
-                    <small>显示工作室全部消息</small>
+                    <b>{t('all_filter')}</b>
+                    <small>{t('show_all')}</small>
                   </span>
                   {filter === 'all' && <Check size={15} />}
                 </button>
@@ -956,8 +957,8 @@ export function Chat({
                   }}
                 >
                   <span className="filterOptionText">
-                    <b>我参与</b>
-                    <small>仅我发送和发送给我的消息</small>
+                    <b>{t('mine')}</b>
+                    <small>{t('show_mine')}</small>
                   </span>
                   {filter === 'mine' && <Check size={15} />}
                 </button>
@@ -974,8 +975,8 @@ export function Chat({
               setInfo(true)
               setConfirm(false)
             }}
-            aria-label="管理工作室"
-            title="管理工作室"
+            aria-label={t('manage_studio')}
+            title={t('manage_studio')}
           >
             <Ellipsis />
           </button>
@@ -987,7 +988,7 @@ export function Chat({
             {older && (
               <button className="bare earlier" onClick={loadEarlier} disabled={loading}>
                 <ArrowUp size={15} />
-                加载更早消息
+                {t('earlier')}
               </button>
             )}
             {!visibleMessages.length && loaded && (
@@ -1002,23 +1003,21 @@ export function Chat({
                 </div>
                 <h2>
                   {filter === 'mine'
-                    ? '暂无我参与的消息'
+                    ? t('no_mine')
                     : room.archived
-                      ? '没有历史消息'
+                      ? t('no_history')
                       : present.length === 1
-                        ? '工作室已创建'
-                        : '会话已配对'}
+                        ? t('studio_created')
+                        : t('paired')}
                 </h2>
                 {filter === 'mine' ? (
                   <button className="bare" onClick={() => setFilter('all')}>
-                    查看全部消息
+                    {t('view_all')}
                   </button>
                 ) : (
                   !room.archived && (
                     <p>
-                      {present.length === 1
-                        ? `直接发送即可投递给 ${label[present[0]]}，也可从右上角「…」管理工作室成员。`
-                        : '直接发送会同时投递给所有成员，输入 @ 可指定单个成员。'}
+                      {present.length === 1 ? t('one_hint', label[present[0]]) : t('send_hint')}
                     </p>
                   )
                 )}
@@ -1048,7 +1047,7 @@ export function Chat({
         {jump && (
           <button className="jump primary" onClick={bottom}>
             <ArrowDown size={16} />
-            回到最新
+            {t('latest')}
           </button>
         )}
         {error && (
@@ -1058,9 +1057,7 @@ export function Chat({
         )}
         {room.archived ? (
           <div className="archived">
-            <span>
-              {present.length === 1 ? '已归档 · 会话已释放' : '已归档 · 两个会话均已释放'}
-            </span>
+            <span>{present.length === 1 ? t('released') : t('released_all')}</span>
             {confirmDelete ? (
               <div className="archivedActions">
                 <button
@@ -1069,7 +1066,7 @@ export function Chat({
                   disabled={deleting}
                   onClick={() => setConfirmDelete(false)}
                 >
-                  取消
+                  {t('cancel')}
                 </button>
                 <button
                   type="button"
@@ -1077,7 +1074,7 @@ export function Chat({
                   disabled={deleting}
                   onClick={() => void removeRoom()}
                 >
-                  确认删除
+                  {t('confirm_delete')}
                 </button>
               </div>
             ) : (
@@ -1087,7 +1084,7 @@ export function Chat({
                 onClick={() => setConfirmDelete(true)}
               >
                 <Trash2 size={15} />
-                删除工作室
+                {t('delete_studio')}
               </button>
             )}
           </div>
@@ -1143,7 +1140,7 @@ export function Chat({
       )}
       {review && (
         <NoteList
-          title={review === 'draft' ? '待发送的评论' : '随消息发送的评论'}
+          title={review === 'draft' ? t('draft_comments') : t('sent_comments')}
           notes={review === 'draft' ? queued : review}
           close={() => setReview(undefined)}
           detach={review === 'draft' && !posting ? detach : undefined}
@@ -1157,7 +1154,7 @@ export function Chat({
         </Modal>
       )}
       {info && (
-        <Modal title="管理工作室" close={closeManager} className="studioDialog">
+        <Modal title={t('manage_studio')} close={closeManager} className="studioDialog">
           <ManageMembers
             backend={backend}
             room={room}

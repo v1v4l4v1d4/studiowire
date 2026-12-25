@@ -18,6 +18,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/route"
+	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
 
@@ -32,6 +33,10 @@ func Assets() fs.FS {
 	return assets
 }
 
+func language(c *app.RequestContext) i18n.Language {
+	return i18n.Parse(string(c.GetHeader("Accept-Language")))
+}
+
 func reply(c *app.RequestContext, v any, err error) {
 	if err == nil {
 		c.JSON(200, v)
@@ -44,7 +49,7 @@ func reply(c *app.RequestContext, v any, err error) {
 	case errors.Is(err, studio.ErrConflict), errors.Is(err, studio.ErrReuse), errors.Is(err, studio.ErrNotArchived):
 		code = 409
 	}
-	c.JSON(code, map[string]string{"error": err.Error()})
+	c.JSON(code, map[string]string{"error": language(c).Text(err.Error())})
 }
 
 func body(c *app.RequestContext, v any) bool {
@@ -60,7 +65,7 @@ func body(c *app.RequestContext, v any) bool {
 func setCORS(c *app.RequestContext) {
 	c.Header("Access-Control-Allow-Origin", "*")
 	c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-StudioWire")
+	c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-StudioWire, Accept-Language")
 	c.Header("Access-Control-Allow-Private-Network", "true")
 	c.Header("Access-Control-Max-Age", "600")
 }
@@ -74,6 +79,7 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 		c.Header("Cache-Control", "no-store")
 		if strings.HasPrefix(string(c.Path()), "/api/") {
 			setCORS(c)
+			c.Header("Content-Language", string(language(c)))
 			if string(c.Method()) == "OPTIONS" {
 				c.AbortWithStatus(204)
 				return
@@ -84,6 +90,7 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 	auth := webAuth{key: key}
 	h.OPTIONS("/api/*any", func(_ context.Context, c *app.RequestContext) {
 		setCORS(c)
+		c.Header("Content-Language", string(language(c)))
 		c.Status(204)
 	})
 	registerAPI(h.Group("/api", auth.requireAccess), s)
@@ -93,9 +100,14 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 }
 
 func registerAPI(api *route.RouterGroup, s *studio.Service) {
-	api.GET("/sessions", func(_ context.Context, c *app.RequestContext) { c.JSON(200, s.Desktop.Sessions()) })
+	api.GET("/sessions", func(_ context.Context, c *app.RequestContext) {
+		c.JSON(200, localCatalog(s.Desktop.Sessions(), language(c)))
+	})
 	api.GET("/rooms", func(_ context.Context, c *app.RequestContext) {
 		rooms, e := s.Rooms()
+		for i := range rooms {
+			localRoom(&rooms[i], language(c))
+		}
 		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready()}, e)
 	})
 	api.POST("/rooms", func(_ context.Context, c *app.RequestContext) {
@@ -122,7 +134,8 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 				members[studio.Agy] = studio.MemberSpec{SessionID: q.Antigravity, ProjectID: q.AgyProject}
 			}
 		}
-		room, e := s.CreateRoom(q.Name, members, q.InitialPrompt)
+		room, e := s.WithLanguage(language(c)).CreateRoom(q.Name, members, q.InitialPrompt)
+		localRoom(&room, language(c))
 		reply(c, room, e)
 	})
 	api.POST("/rooms/:id/members", func(_ context.Context, c *app.RequestContext) {
@@ -141,7 +154,8 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		if changes == nil && q.Side != "" {
 			changes = map[string]studio.MemberSpec{q.Side: {SessionID: q.SessionID, ProjectID: q.ProjectID}}
 		}
-		room, e := s.UpdateMembers(c.Param("id"), changes, q.InitialPrompt)
+		room, e := s.WithLanguage(language(c)).UpdateMembers(c.Param("id"), changes, q.InitialPrompt)
+		localRoom(&room, language(c))
 		reply(c, room, e)
 	})
 	api.POST("/rooms/:id/name", func(_ context.Context, c *app.RequestContext) {
@@ -152,6 +166,7 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 			return
 		}
 		room, e := s.Rename(c.Param("id"), q.Name)
+		localRoom(&room, language(c))
 		reply(c, room, e)
 	})
 	api.POST("/rooms/:id/archive", func(_ context.Context, c *app.RequestContext) {
@@ -172,6 +187,9 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		}
 		onlyUser := c.Query("filter") == "mine"
 		ms, e := s.History(c.Param("id"), before, onlyUser)
+		for i := range ms {
+			localMessage(&ms[i], language(c))
+		}
 		reply(c, ms, e)
 	})
 	api.POST("/rooms/:id/comments", func(_ context.Context, c *app.RequestContext) {
@@ -205,7 +223,8 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		if !body(c, &q) {
 			return
 		}
-		msg, e := s.FromUserWithComments(c.Param("id"), q.To, q.Key, q.Body, q.Images, q.CommentIDs)
+		msg, e := s.WithLanguage(language(c)).FromUserWithComments(c.Param("id"), q.To, q.Key, q.Body, q.Images, q.CommentIDs)
+		localMessage(&msg, language(c))
 		reply(c, msg, e)
 	})
 	api.GET("/media/:day/:file", func(_ context.Context, c *app.RequestContext) {

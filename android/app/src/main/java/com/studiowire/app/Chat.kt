@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -31,18 +33,19 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
-private val dateFormat = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日")
+
 private val readerTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 private const val readerFontSize = 17
 private fun localTime(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
+@Composable
 private fun status(code: String) = when (code) {
-    "posted" -> "已发到工作室"
-    "sending" -> "发送中"
-    "queued" -> "已入队"
-    "accepted" -> "已提交"
-    "failed" -> "发送失败"
-    "unknown" -> "待核对"
-    "not_sent" -> "未发送"
+    "posted" -> stringResource(R.string.posted)
+    "sending" -> stringResource(R.string.sending)
+    "queued" -> stringResource(R.string.queued)
+    "accepted" -> stringResource(R.string.accepted)
+    "failed" -> stringResource(R.string.failed)
+    "unknown" -> stringResource(R.string.unconfirmed)
+    "not_sent" -> stringResource(R.string.unsent)
     else -> code
 }
 
@@ -63,6 +66,11 @@ private class Timeline {
 fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit, edit: () -> Unit,
          archive: () -> Unit, refresh: () -> Unit, read: (Long) -> Unit, modifier: Modifier = Modifier) {
     var mine by rememberSaveable { mutableStateOf(false) }
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    val dateFormat = remember(locale) {
+        DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.LONG).withLocale(locale)
+    }
+    val partialDelivery = stringResource(R.string.partial_delivery)
     val feed = remember(mine) { Timeline() }
     val scroll = key(mine) { rememberLazyListState() }
     val scope = rememberCoroutineScope()
@@ -105,7 +113,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
     }
     Column(modifier.screen(Color.White)) {
         if (!draft.expanded) {
-            if (notice.isNotEmpty() || feed.error.isNotEmpty()) Text((notice.ifBlank { feed.error }) + " · 重试",
+            if (notice.isNotEmpty() || feed.error.isNotEmpty()) Text(stringResource(R.string.retry_notice, notice.ifBlank { feed.error }),
                 Modifier.fillMaxWidth().background(Paper).clickable { feed.retry++; refresh() }.padding(8.dp),
                 maxLines = 2, color = Red, fontSize = 13.sp)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -113,7 +121,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                 if (rows.isEmpty()) Box(Modifier.align(Alignment.Center)) {
                     when {
                         !feed.loaded && feed.error.isEmpty() -> CircularProgressIndicator(Modifier.size(28.dp))
-                        feed.loaded -> Text(if (mine) "暂时没有你参与的消息" else "还没有消息", color = Muted)
+                        feed.loaded -> Text(if (mine) stringResource(R.string.no_personal) else stringResource(R.string.no_messages), color = Muted)
                     }
                 }
                 if (rows.isNotEmpty()) LazyColumn(Modifier.fillMaxSize(), state = scroll, reverseLayout = true,
@@ -145,7 +153,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                     }
                     if (feed.more) item("older") {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            TextButton(::older, enabled = !feed.paging) { Text(if (feed.paging) "加载中…" else "加载更早的消息") }
+                            TextButton(::older, enabled = !feed.paging) { Text(if (feed.paging) stringResource(R.string.loading_more) else stringResource(R.string.load_older)) }
                         }
                     }
                 }
@@ -154,11 +162,11 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                     .panel(Sun, 14).clickable { scope.launch { scroll.scrollToItem(0) } }.padding(14.dp, 11.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     WireIcon(R.drawable.ic_arrow_down, size = 16)
-                    Text("回到最新", Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(stringResource(R.string.latest), Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
-        if (room.archived) Text("已归档 · 仅供查阅", Modifier.fillMaxWidth().background(Paper).padding(16.dp), color = Muted)
+        if (room.archived) Text(stringResource(R.string.read_only), Modifier.fillMaxWidth().background(Paper).padding(16.dp), color = Muted)
         else Composer(room, draft, if (draft.expanded) Modifier.weight(1f) else Modifier) { key, to, body, images ->
             val msg = api.send(room.id, key, to, body, images, draft.comments)
             feed.merge(listOf(msg))
@@ -166,7 +174,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             scroll.requestScrollToItem(0)
             if (msg.receipt.status == "failed" && draft.comments.isNotEmpty()) {
                 draft.resetKey()
-                throw HubError("有收件人投递失败，已保留评论附件。请核对投递详情后重试。")
+                throw HubError(partialDelivery)
             }
         }
     }
@@ -176,7 +184,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             refresh()
         }) { reading = null }
     }
-    batch?.let { NoteList("随消息发送的评论", it) { batch = null } }
+    batch?.let { NoteList(stringResource(R.string.sent_comments), it) { batch = null } }
 }
 
 @Composable
@@ -184,7 +192,7 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
     var dropdown by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
         1f to Color.Transparent)).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(menu) { WireIcon(R.drawable.ic_menu, "工作室列表", tint = Ink) }
+        IconButton(menu) { WireIcon(R.drawable.ic_menu, stringResource(R.string.studio_list), tint = Ink) }
         // Messages scroll behind the translucent title. Keep taps from reaching them.
         Row(Modifier.weight(1f).heightIn(min = 48.dp).pointerInput(Unit) { detectTapGestures() }
             .padding(vertical = 10.dp),
@@ -199,31 +207,31 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
                     contentAlignment = Alignment.Center) {
                     Row(Modifier.panel(Color(0xFFEEE8FF), 10, false).padding(9.dp, 7.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        WireIcon(R.drawable.ic_list_filter, "筛选消息，当前为我参与", tint = Ink)
+                        WireIcon(R.drawable.ic_list_filter, stringResource(R.string.filter_active), tint = Ink)
                         if (LocalDensity.current.fontScale <= 1.5f) {
-                            Text("我参与", Modifier.padding(start = 5.dp), maxLines = 1, fontSize = 12.sp,
+                            Text(stringResource(R.string.mine), Modifier.padding(start = 5.dp), maxLines = 1, fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             } else IconButton({ dropdown = "filter" }) {
-                WireIcon(R.drawable.ic_list_filter, "筛选消息", tint = Ink)
+                WireIcon(R.drawable.ic_list_filter, stringResource(R.string.filter), tint = Ink)
             }
             DropdownMenu(dropdown == "filter", { dropdown = "" }, containerColor = Color.White) {
                 for (value in listOf(false, true)) DropdownMenuItem(
-                    text = { Text(if (value) "我参与的" else "全部消息") },
-                    trailingIcon = { if (mine == value) WireIcon(R.drawable.ic_check, "已选中", 15) },
+                    text = { Text(if (value) stringResource(R.string.involved) else stringResource(R.string.all_messages)) },
+                    trailingIcon = { if (mine == value) WireIcon(R.drawable.ic_check, stringResource(R.string.is_selected), 15) },
                     onClick = { filter(value); dropdown = "" })
             }
         }
         Box {
             IconButton({ dropdown = "more" }) {
-                WireIcon(R.drawable.ic_ellipsis, "工作室更多操作", tint = Ink)
+                WireIcon(R.drawable.ic_ellipsis, stringResource(R.string.more_actions), tint = Ink)
             }
             DropdownMenu(dropdown == "more", { dropdown = "" }, containerColor = Color.White) {
-                DropdownMenuItem(text = { Text(if (room.archived) "工作室信息" else "管理") },
+                DropdownMenuItem(text = { Text(if (room.archived) stringResource(R.string.studio_info) else stringResource(R.string.manage)) },
                     onClick = { dropdown = ""; edit() })
-                DropdownMenuItem(text = { Text(if (room.archived) "永久删除" else "归档工作室", color = Red) },
+                DropdownMenuItem(text = { Text(if (room.archived) stringResource(R.string.delete_forever) else stringResource(R.string.archive_studio), color = Red) },
                     onClick = { dropdown = ""; archive() })
             }
         }
@@ -235,6 +243,7 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                    inspect: () -> Unit, highlight: (List<Long>) -> Unit,
                    open: () -> Unit, choose: () -> Unit) {
     val context = LocalContext.current
+    val readerLabel = stringResource(R.string.open_reader)
     val user = m.from == "user"
     val bg = when (m.from) {
         "user" -> Color(0xFFFFF3C5)
@@ -259,7 +268,7 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                 Text("  ${label(m.to)}   ${localTime(m.time).format(timeFormat)}", fontSize = 12.sp, color = Muted)
             }
             Column(Modifier.clip(round).background(bg).border(1.dp, Ink, round)
-                .semantics { onClick("全屏查看消息") { open(); true } }
+                .semantics { onClick(readerLabel) { open(); true } }
                 .pointerInput(open) { detectTapGestures(onDoubleTap = { open() }) }
                 .padding(12.dp, 10.dp)) {
                 if (m.photos.isNotEmpty()) {
@@ -281,7 +290,7 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                 if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
                 if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (expand) "收起" else "展开全文", color = MentionBlue, fontSize = 13.sp)
+                    Text(if (expand) stringResource(R.string.collapse) else stringResource(R.string.expand_full), color = MentionBlue, fontSize = 13.sp)
                     WireIcon(if (expand) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down,
                         size = 15, tint = MentionBlue)
                 }
@@ -300,26 +309,27 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                     WireIcon(icon, size = 15, tint = color)
                     Text(status(code), Modifier.padding(start = 4.dp), color = color, fontSize = 12.sp)
                 }
-                if (m.body.isNotBlank()) Text("复制", Modifier.clip(round).clickable { context.copy(m.body) }
+                if (m.body.isNotBlank()) Text(stringResource(R.string.copy), Modifier.clip(round).clickable { context.copy(m.body) }
                     .padding(horizontal = 9.dp, vertical = 7.dp), fontSize = 12.sp, color = Muted)
-                if (m.comments.isNotEmpty()) Text("${m.comments.size} 条评论",
+                if (m.comments.isNotEmpty()) Text(pluralStringResource(R.plurals.comment_count, m.comments.size, m.comments.size),
                     Modifier.clip(round).clickable { highlight(emptyList()) }.padding(6.dp), fontSize = 12.sp, color = Muted)
             }
         }
     }
-    if (details) AlertDialog({ details = false }, title = { Text("投递详情") },
+    if (details) AlertDialog({ details = false }, title = { Text(stringResource(R.string.delivery)) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
             for (d in m.deliveries.ifEmpty { listOf(m.receipt) }) {
                 Text(label(d.to) + "    " + status(d.status), Modifier.padding(vertical = 6.dp), fontWeight = FontWeight.Bold)
                 if (d.detail.isNotBlank()) Text(d.detail)
             }
-        } }, confirmButton = { TextButton({ details = false }) { Text("关闭") } })
+        } }, confirmButton = { TextButton({ details = false }) { Text(stringResource(R.string.dismiss)) } })
 }
 
 @Composable
 private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, initial: List<Long>?,
                           inspect: () -> Unit, update: (List<Note>) -> Unit, close: () -> Unit) {
     val context = LocalContext.current
+    val switchHint = stringResource(R.string.switch_source)
     var writing by remember { mutableStateOf<Passage?>(null) }
     var selected by remember { mutableStateOf(initial) }
     var raw by remember { mutableStateOf(false) }
@@ -338,12 +348,12 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                     Text(localTime(m.time).format(readerTime), color = Muted, fontSize = 12.sp)
                 }
                 if (selecting) {
-                    TextButton(selection::clear) { Text("取消选择") }
+                    TextButton(selection::clear) { Text(stringResource(R.string.clear_selection)) }
                 } else if (m.body.isNotBlank()) {
-                    TextButton({ raw = !raw }) { Text(if (raw) "预览" else "原文") }
-                    TextButton({ context.copy(m.body) }) { Text("复制") }
+                    TextButton({ raw = !raw }) { Text(if (raw) stringResource(R.string.preview) else stringResource(R.string.source)) }
+                    TextButton({ context.copy(m.body) }) { Text(stringResource(R.string.copy)) }
                 }
-                IconButton(close) { WireIcon(R.drawable.ic_x, "关闭全屏阅读") }
+                IconButton(close) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_reader)) }
             }
             HorizontalDivider(color = Ink.copy(alpha = .12f))
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
@@ -360,19 +370,19 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                 Modifier.fillMaxWidth().background(Paper).padding(horizontal = 10.dp, vertical = 6.dp).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (selecting) {
-                    TextButton(selection::selectAll) { Text("全选") }
-                    TextButton(selection::copy) { Text("复制") }
+                    TextButton(selection::selectAll) { Text(stringResource(R.string.select_all)) }
+                    TextButton(selection::copy) { Text(stringResource(R.string.copy)) }
                     Spacer(Modifier.weight(1f))
                     Row(Modifier.panel(Sun, 12).clickable {
                         val passage = selection.takePassage()
-                        if (passage == null) android.widget.Toast.makeText(context, "请切换至原文选择这段文字", android.widget.Toast.LENGTH_SHORT).show()
+                        if (passage == null) android.widget.Toast.makeText(context, switchHint, android.widget.Toast.LENGTH_SHORT).show()
                         else writing = passage
                     }.padding(horizontal = 20.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                         WireIcon(R.drawable.ic_message_square_text, size = 18)
-                        Text("评论", Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.comment), Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    if (editable) Text("长按选中文字，在下方点「评论」", Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
+                    if (editable) Text(stringResource(R.string.reader_hint), Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
                     if (m.comments.isNotEmpty()) NoteChip(m.comments.size) { selected = emptyList() }
                 }
             }
@@ -385,7 +395,7 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
             }
         }
         selected?.let { ids ->
-            NoteList("消息评论", m.comments.filter { ids.isEmpty() || it.id in ids },
+            NoteList(stringResource(R.string.message_comments), m.comments.filter { ids.isEmpty() || it.id in ids },
                 draft = draft, remove = if (!editable) null else { note ->
                     api.deleteComment(room.id, note.id)
                     update(m.comments.filterNot { it.id == note.id })

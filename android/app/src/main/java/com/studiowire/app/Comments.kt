@@ -12,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,7 +29,7 @@ fun NoteChip(count: Int, enabled: Boolean = true, open: () -> Unit) {
         .clickable(enabled = enabled, onClick = open).padding(10.dp, 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
         WireIcon(R.drawable.ic_message_square_text, size = 16)
-        Text("$count 条评论", Modifier.padding(start = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(pluralStringResource(R.plurals.comment_count, count, count), Modifier.padding(start = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -57,16 +59,16 @@ fun NoteWriter(selection: Passage, close: () -> Unit, save: suspend (String) -> 
                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).panel(Color.White, 12, false)
                     .padding(12.dp).heightIn(min = 66.dp).focusRequester(focus),
                 decorationBox = { inner ->
-                    if (text.isEmpty()) Text("输入评论", color = Muted)
+                    if (text.isEmpty()) Text(stringResource(R.string.write_comment), color = Muted)
                     inner()
                 })
             if (error.isNotBlank()) Text(error, color = Red)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("保存后会附在输入框", fontSize = 12.sp, color = Muted)
+                Text(stringResource(R.string.save_hint), fontSize = 12.sp, color = Muted)
                 Spacer(Modifier.weight(1f))
-                TextButton(close, enabled = !busy) { Text("取消") }
+                TextButton(close, enabled = !busy) { Text(stringResource(R.string.cancel)) }
                 val valid = text.isNotBlank() && !busy
-                Text(if (busy) "保存中…" else "保存评论", fontWeight = FontWeight.Bold, color = if (valid) Ink else Muted,
+                Text(if (busy) stringResource(R.string.saving) else stringResource(R.string.save_comment), fontWeight = FontWeight.Bold, color = if (valid) Ink else Muted,
                     modifier = Modifier.panel(if (valid) Sun else Paper, 12, valid).clickable(valid) {
                         busy = true
                         scope.launch {
@@ -94,13 +96,14 @@ fun NoteList(title: String, notes: List<Note>, detach: ((Note) -> Unit)? = null,
         title = { Text("$title · ${notes.size}", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
         text = { Column {
             if (notes.size > 3 || query.isNotBlank()) OutlinedTextField(query, { query = it }, singleLine = true,
-                placeholder = { Text("搜索原文或评论") }, modifier = Modifier.fillMaxWidth())
+                placeholder = { Text(stringResource(R.string.search_comments)) }, modifier = Modifier.fillMaxWidth())
             if (error.isNotBlank()) Text(error, color = Red)
-            if (shown.isEmpty()) Text("没有匹配的评论", color = Muted)
+            if (shown.isEmpty()) Text(stringResource(R.string.no_comments), color = Muted)
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 items(shown, key = { it.id }) { note ->
                     val lines = if (note.line == note.lastLine) note.line.toString() else "${note.line}–${note.lastLine}"
-                    Text("${label(note.from)} · 消息 #${note.message} · 第 $lines 行", fontSize = 12.sp,
+                    Text(stringResource(if (note.line == note.lastLine) R.string.line_info else R.string.lines_info,
+                        label(note.from), note.message, lines), fontSize = 12.sp,
                         color = Muted, modifier = Modifier.padding(vertical = 7.dp))
                     Quote(note.quote, Int.MAX_VALUE)
                     Text(note.text, Modifier.padding(vertical = 9.dp), fontSize = 16.sp, color = Ink)
@@ -109,10 +112,10 @@ fun NoteList(title: String, notes: List<Note>, detach: ((Note) -> Unit)? = null,
                         if (detach != null) TextButton({
                             detach(note)
                             if (notes.size == 1) close()
-                        }) { Text("从本次发送移除") }
+                        }) { Text(stringResource(R.string.detach)) }
                         if (remove != null && draft != null) {
                             if (confirm == note.id) {
-                                TextButton({ confirm = null }, enabled = !busy) { Text("取消") }
+                                TextButton({ confirm = null }, enabled = !busy) { Text(stringResource(R.string.cancel)) }
                                 TextButton({
                                     busy = true
                                     scope.launch {
@@ -123,16 +126,16 @@ fun NoteList(title: String, notes: List<Note>, detach: ((Note) -> Unit)? = null,
                                         } catch (e: Exception) { error = e.notice() }
                                         finally { busy = false }
                                     }
-                                }, enabled = !busy) { Text("确认删除", color = Red) }
+                                }, enabled = !busy) { Text(stringResource(R.string.confirm_delete), color = Red) }
                             } else {
-                                if (draft.comments.any { it.id == note.id }) Text("已添加到输入框", color = Muted, fontSize = 12.sp)
-                                else TextButton({ draft.attach(note) }) { Text("添加到输入框") }
-                                TextButton({ confirm = note.id }) { Text("删除", color = Red) }
+                                if (draft.comments.any { it.id == note.id }) Text(stringResource(R.string.attached), color = Muted, fontSize = 12.sp)
+                                else TextButton({ draft.attach(note) }) { Text(stringResource(R.string.attach)) }
+                                TextButton({ confirm = note.id }) { Text(stringResource(R.string.delete), color = Red) }
                             }
                         }
                     }
                     HorizontalDivider(color = Ink.copy(alpha = .1f))
                 }
             }
-        } }, confirmButton = { TextButton(close, enabled = !busy) { Text("关闭") } })
+        } }, confirmButton = { TextButton(close, enabled = !busy) { Text(stringResource(R.string.dismiss)) } })
 }

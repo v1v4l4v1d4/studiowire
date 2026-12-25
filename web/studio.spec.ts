@@ -1,10 +1,62 @@
 import { test, expect, chromium } from '@playwright/test'
 
+for (const language of ['en-US', 'zh-TW', 'de-DE']) {
+  test('Hub language and sign-in error · ' + language, async ({ browser }) => {
+    const zh = language.startsWith('zh')
+    const page = await browser.newPage({ locale: language, viewport: { width: 375, height: 760 } })
+    try {
+      await page.goto('http://127.0.0.1:22310/')
+      await expect(page.locator('html')).toHaveAttribute('lang', zh ? 'zh-CN' : 'en')
+      await page.getByLabel(zh ? '登录邮箱' : 'Email').fill('demo@example.com')
+      const code = page.getByLabel(zh ? '一次性登录码' : 'One-time code')
+      await code.fill('invalid-code')
+      const submit = page.getByRole('button', { name: zh ? '登录' : 'Sign in', exact: true })
+      await submit.click()
+      await expect(page.getByRole('alert')).toHaveText(
+        zh ? '登录码无效或已过期' : 'The sign-in code is invalid or expired.',
+      )
+      if (language !== 'en-US') return
+      await code.fill('fixture-locale')
+      await submit.click()
+      const input = page.getByLabel('Message text')
+      await expect(input).toBeVisible()
+      await input.fill('English UI · 保留原文')
+      await page.getByRole('button', { name: 'Send message' }).click()
+      await expect(page.getByText('English UI · 保留原文', { exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'Details', exact: true }).last().click()
+      await expect(page.getByRole('button', { name: 'Source', exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: 'Manage studio', exact: true }).click()
+      await expect(page.getByRole('dialog').getByLabel('Studio name')).toBeVisible()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog).toContainText('Current session')
+      await expect(dialog).toContainText('会话 mini-c1')
+      await expect(dialog).toContainText('Select or create a session')
+      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      const { nodes } = await (await page.request.get('http://127.0.0.1:22310/hub/me')).json()
+      const route = 'http://127.0.0.1:22310/hub/nodes/' + nodes[0].id + '/api/rooms'
+      for (const [lang, message] of [
+        ['zh-HK', '请至少选择或新建一个会话'],
+        ['en', 'Select or create at least one session.'],
+      ]) {
+        const response = await page.request.post(route, {
+          headers: { 'X-StudioWire': '1', 'Accept-Language': lang },
+          data: { members: {} },
+        })
+        expect(response.status()).toBe(400)
+        expect((await response.json()).error).toBe(message)
+      }
+    } finally {
+      await page.close()
+    }
+  })
+}
+
 test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层及 @ 指定收件人', async ({}, info) => {
   // Open frontend from 22307 on a non-loopback hostname, and manage two cross-origin backends (22308 & 22309).
   const url = 'http://studio.localhost:22307/'
   const profile = info.outputPath('profile')
-  const launch = () => chromium.launchPersistentContext(profile)
+  const launch = () => chromium.launchPersistentContext(profile, { locale: 'zh-CN' })
   let context = await launch()
   try {
     const page = context.pages()[0]
@@ -852,7 +904,8 @@ test('Hub 登录、节点切换、发消息、持久登录和移除', async ({ p
   const input = page.getByLabel('消息正文')
   await input.fill('Hub 转发测试')
   await input.press('Enter')
-  await expect(page.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
+  const message = page.getByRole('article').filter({ hasText: 'Hub 转发测试' })
+  await expect(message.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
   await page.getByRole('button', { name: /管理节点/ }).click()
   await page.getByRole('button', { name: /air.*在线/ }).click()
   await expect(page.getByRole('heading', { name: 'air studio' })).toBeVisible()

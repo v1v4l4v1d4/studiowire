@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import {
@@ -56,13 +57,13 @@ export function Create({
       return !!info.can_create && list.some((p) => p.id === c.project.id)
     }
     return (
-      !occupied(a, c.session.id) &&
-      list.some((p) => p.sessions.some((s) => s.id === c.session.id))
+      !occupied(a, c.session.id) && list.some((p) => p.sessions.some((s) => s.id === c.session.id))
     )
   }
 
   const hasAnyValid = agents.some((a) => isValidChoice(a))
   const allChosenValid = agents.every((a) => !pair[a] || isValidChoice(a))
+  const selectedCount = agents.filter((a) => pair[a]).length
   const ready = !!options && hasAnyValid && allChosenValid
   const newAgents = agents.filter((a) => pair[a]?.kind === 'new')
   const hasNewSession = newAgents.length > 0
@@ -142,29 +143,31 @@ export function Create({
   const bookmarks: AgentBookmark[] = agents.map((a) => {
     const info = infoFor(a)
     const choice = pair[a]
-    if (!options) return { agent: a, tone: 'idle', status: loading ? '读取中…' : '等待读取', detail: '' }
-    if (info?.error) return { agent: a, tone: 'error', status: '不可用', detail: info.error }
+    if (!options)
+      return { agent: a, tone: 'idle', status: loading ? t('loading') : t('waiting'), detail: '' }
+    if (info?.error)
+      return { agent: a, tone: 'error', status: t('unavailable'), detail: info.error }
     if (choice?.kind === 'new')
-      return { agent: a, tone: 'pending', status: '新建对话', detail: choice.project.name }
+      return { agent: a, tone: 'pending', status: t('new_session'), detail: choice.project.name }
     if (choice?.kind === 'existing')
-      return { agent: a, tone: 'ok', status: '已选择', detail: choice.session.title }
+      return { agent: a, tone: 'ok', status: t('selected'), detail: choice.session.title }
     return {
       agent: a,
       tone: 'idle',
-      status: '未选择',
-      detail: info?.can_create ? '可选已有对话或新建' : '可选已有对话',
+      status: t('not_selected'),
+      detail: info?.can_create ? t('choose_or_create') : t('existing_only'),
     }
   })
 
   return (
-    <Modal className="studioDialog" close={close} title="创建工作室">
+    <Modal className="studioDialog" close={close} title={t('create_studio')}>
       <div className="nameInput studioName">
-        <label htmlFor="room-name">工作室名称</label>
+        <label htmlFor="room-name">{t('studio_name')}</label>
         <input
           id="room-name"
           value={name}
           maxLength={100}
-          placeholder="选填，默认使用项目名"
+          placeholder={t('default_name')}
           onChange={(e) => setName(e.target.value)}
         />
       </div>
@@ -183,9 +186,9 @@ export function Create({
                   occupied={occupied}
                   summary={
                     !options
-                      ? '读取中…'
+                      ? t('loading')
                       : info?.error && !pair[a]
-                        ? '暂不可用'
+                        ? t('temporarily_unavailable')
                         : choiceLabel(pair[a], !!info?.can_create)
                   }
                   onChoose={(next) => setPair((old) => ({ ...old, [a]: next }))}
@@ -198,15 +201,15 @@ export function Create({
       {hasNewSession && (
         <div className="initialPromptBox compactPrompt">
           <label htmlFor="initial-prompt">
-            初始 Prompt（选填 · 将发送给新建的 {newAgents.map((a) => label[a]).join('、')} 对话）
+            {t('initial_label', newAgents.map((a) => label[a]).join(t('separator')))}
           </label>
           <textarea
             id="initial-prompt"
-            aria-label="初始 Prompt"
+            aria-label={t('initial_prompt')}
             rows={2}
             maxLength={12000}
             value={initialPrompt}
-            placeholder="创建新对话后立即投递（会自动附带一句简短的 StudioWire 通信提示）"
+            placeholder={t('initial_hint')}
             onChange={(e) => setInitialPrompt(e.target.value)}
           />
         </div>
@@ -215,14 +218,16 @@ export function Create({
       <footer className="studioFooter">
         <button className="bare" onClick={reload} disabled={loading || saving}>
           <RefreshCw size={16} />
-          刷新列表
+          {t('refresh_list')}
         </button>
         <span className="footerSpacer" />
         <span className="footerHint">
-          {ready ? `已选择 ${agents.filter((a) => pair[a]).length} 个 Agent` : '从右侧选择至少一个对话'}
+          {ready
+            ? t(selectedCount === 1 ? 'selected_single' : 'selected_count', selectedCount)
+            : t('choose_first')}
         </span>
         <button className="primary" disabled={!ready || saving || loading} onClick={save}>
-          {saving ? (hasNewSession ? '正在新建会话…' : '保存中…') : '完成创建'}
+          {saving ? (hasNewSession ? t('creating') : t('saving')) : t('finish_create')}
         </button>
       </footer>
     </Modal>

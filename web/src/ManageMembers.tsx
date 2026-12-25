@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { useEffect, useState, type ReactNode } from 'react'
 import { RefreshCw, Trash2 } from 'lucide-react'
 import { AgentBookmarks, AgentPicker, type AgentBookmark, type Choice } from './MemberPicker'
@@ -104,18 +105,19 @@ export function ManageMembers({
   const hasNew = newAgents.length > 0
   const trimmedName = name.trim()
   const nameDirty = trimmedName !== room.name
+  const changeCount = Object.keys(changes).length + Number(nameDirty)
   const nameValid = trimmedName.length > 0 && trimmedName.length <= 100
   const dirtyAll = dirty || nameDirty
   const canSave = !archived && dirtyAll && nameValid && remaining > 0 && !saving
   const saveLabel = hasNew
     ? dirty && nameDirty
-      ? '保存更改并新建对话'
-      : '保存并新建对话'
+      ? t('save_and_create_all')
+      : t('save_and_create')
     : dirty && nameDirty
-      ? '保存全部更改'
+      ? t('save_all')
       : dirty
-        ? '保存成员'
-        : '保存名称'
+        ? t('save_members')
+        : t('save_name')
 
   useEffect(() => {
     onDirtyChange?.(!archived && dirtyAll)
@@ -175,29 +177,31 @@ export function ManageMembers({
     const info = infoFor(a)
     if (archived) {
       return current
-        ? { agent: a, tone: 'ok', status: '已添加', detail: current.title }
-        : { agent: a, tone: 'idle', status: '未添加', detail: '' }
+        ? { agent: a, tone: 'ok', status: t('added'), detail: current.title }
+        : { agent: a, tone: 'idle', status: t('not_added'), detail: '' }
     }
-    if (current && !wants) return { agent: a, tone: 'removed', status: '待移除', detail: current.title }
+    if (current && !wants)
+      return { agent: a, tone: 'removed', status: t('removing'), detail: current.title }
     if (current && wants) {
       if (wants.kind === 'existing' && wants.session.id === current.id) {
-        return { agent: a, tone: 'ok', status: '当前对话', detail: current.title }
+        return { agent: a, tone: 'ok', status: t('current_tab'), detail: current.title }
       }
       return wants.kind === 'new'
-        ? { agent: a, tone: 'pending', status: '待更换 · 新建', detail: wants.project.name }
-        : { agent: a, tone: 'pending', status: '待更换', detail: wants.session.title }
+        ? { agent: a, tone: 'pending', status: t('replace_new'), detail: wants.project.name }
+        : { agent: a, tone: 'pending', status: t('replacing'), detail: wants.session.title }
     }
     if (!current && wants) {
       return wants.kind === 'new'
-        ? { agent: a, tone: 'pending', status: '待添加 · 新建', detail: wants.project.name }
-        : { agent: a, tone: 'pending', status: '待添加', detail: wants.session.title }
+        ? { agent: a, tone: 'pending', status: t('add_new'), detail: wants.project.name }
+        : { agent: a, tone: 'pending', status: t('adding'), detail: wants.session.title }
     }
-    if (info?.error) return { agent: a, tone: 'error', status: '不可用', detail: info.error }
+    if (info?.error)
+      return { agent: a, tone: 'error', status: t('unavailable'), detail: info.error }
     return {
       agent: a,
       tone: 'idle',
-      status: '未添加',
-      detail: info?.can_create ? '可添加已有或新建对话' : '仅可添加已有对话',
+      status: t('not_added'),
+      detail: info?.can_create ? t('existing_or_new') : t('only_existing'),
     }
   })
 
@@ -205,15 +209,15 @@ export function ManageMembers({
     const current = room.members?.[a]
     const wants = draft[a]
     const info = infoFor(a)
-    if (!options) return loading ? '读取中…' : '读取中…'
-    if (info?.error && !current && !wants) return '暂不可用'
-    if (wants?.kind === 'new') return `新建 · ${wants.project.name}`
+    if (!options) return t('loading')
+    if (info?.error && !current && !wants) return t('temporarily_unavailable')
+    if (wants?.kind === 'new') return t('new_project_session', wants.project.name)
     if (wants?.kind === 'existing') {
-      if (current && wants.session.id === current.id) return '当前对话'
-      return current ? '将更换为所选对话' : '将添加所选对话'
+      if (current && wants.session.id === current.id) return t('current_session')
+      return current ? t('will_replace') : t('will_add')
     }
-    if (current) return '未选择（将移除）'
-    return info?.can_create ? '请选择已有对话或新建' : '请选择已有对话'
+    if (current) return t('will_remove')
+    return info?.can_create ? t('select_or_new') : t('select_existing')
   }
 
   const archivedPane = (a: Agent) => {
@@ -222,7 +226,7 @@ export function ManageMembers({
       <section className={'picker ' + a}>
         <h3>
           <Avatar who={a} />
-          {label[a]} <small>{current ? '已添加' : '未添加'}</small>
+          {label[a]} <small>{current ? t('added') : t('not_added')}</small>
         </h3>
         {current ? (
           <div className="boundDetail">
@@ -236,7 +240,7 @@ export function ManageMembers({
             </div>
           </div>
         ) : (
-          <p className="muted">未添加会话</p>
+          <p className="muted">{t('no_session')}</p>
         )}
       </section>
     )
@@ -246,14 +250,14 @@ export function ManageMembers({
     <div className="memberManager studioManager">
       {!archived && (
         <div className="nameInput studioName">
-          <label htmlFor="detail-room-name">工作室名称</label>
+          <label htmlFor="detail-room-name">{t('studio_name')}</label>
           <div className="renameRow">
             <input
               id="detail-room-name"
               value={name}
               maxLength={100}
               disabled={saving}
-              placeholder="输入工作室名称"
+              placeholder={t('name_hint')}
               onChange={(e) => onNameChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -265,7 +269,7 @@ export function ManageMembers({
           </div>
         </div>
       )}
-      {!nameValid && !archived && <p role="alert">工作室名称不能为空</p>}
+      {!nameValid && !archived && <p role="alert">{t('empty_name')}</p>}
       <div className="studioBody">
         <AgentBookmarks items={bookmarks} active={activeAgent} onSelect={setActiveAgent} />
         <div className="pickerPane">
@@ -279,11 +283,15 @@ export function ManageMembers({
               return (
                 <div
                   key={'binding-' + a}
-                  className={'currentBinding ' + (!wants ? 'markedRemove ' : '') + (unchanged ? '' : 'changed')}
+                  className={
+                    'currentBinding ' +
+                    (!wants ? 'markedRemove ' : '') +
+                    (unchanged ? '' : 'changed')
+                  }
                 >
                   <div className="bindingMain">
                     <span className="bindingTag">
-                      {!wants ? '待移除' : unchanged ? '当前绑定' : '待更换'}
+                      {!wants ? t('removing') : unchanged ? t('current_binding') : t('replacing')}
                     </span>
                     <b title={current.title}>{current.title}</b>
                     <span className="bindingProject">{current.project}</span>
@@ -296,7 +304,7 @@ export function ManageMembers({
                         className="bare smallBtn"
                         onClick={() => choose(a, { kind: 'existing', session: current })}
                       >
-                        撤销更换
+                        {t('undo_replace')}
                       </button>
                     )}
                     {!wants && (
@@ -305,7 +313,7 @@ export function ManageMembers({
                         className="bare smallBtn"
                         onClick={() => choose(a, { kind: 'existing', session: current })}
                       >
-                        撤销移除
+                        {t('undo_remove')}
                       </button>
                     )}
                     {wants && (
@@ -315,7 +323,7 @@ export function ManageMembers({
                         onClick={() => choose(a, undefined)}
                       >
                         <Trash2 size={14} />
-                        移除此成员
+                        {t('remove_member')}
                       </button>
                     )}
                   </div>
@@ -344,22 +352,22 @@ export function ManageMembers({
       {hasNew && !archived && (
         <div className="initialPromptBox compactPrompt">
           <label htmlFor="manage-initial-prompt">
-            初始 Prompt（选填 · 将发送给新建的 {newAgents.map((a) => label[a]).join('、')} 对话）
+            {t('initial_label', newAgents.map((a) => label[a]).join(t('separator')))}
           </label>
           <textarea
             id="manage-initial-prompt"
-            aria-label="初始 Prompt"
+            aria-label={t('initial_prompt')}
             rows={2}
             maxLength={12000}
             value={initialPrompt}
-            placeholder="保存后立即投递到新建对话（会自动附带一句简短的 StudioWire 通信提示）"
+            placeholder={t('initial_save_hint')}
             onChange={(e) => setInitialPrompt(e.target.value)}
           />
         </div>
       )}
       {!archived && remaining === 0 && (
         <p role="alert" className="manageWarning">
-          工作室至少保留一个 Agent 会话。
+          {t('keep_one')}
         </p>
       )}
       {error && <p role="alert">{error}</p>}
@@ -375,14 +383,14 @@ export function ManageMembers({
               disabled={loading || saving}
             >
               <RefreshCw size={16} />
-              刷新列表
+              {t('refresh_list')}
             </button>
             <span className="footerHint">
               {dirtyAll && nameValid
                 ? hasNew
-                  ? `待保存：${changesSummary(changes, newAgents)}`
-                  : `有 ${Object.keys(changes).length + (nameDirty ? 1 : 0)} 项未保存更改`
-                : '草稿已是最新'}
+                  ? t('pending', changesSummary(changes, newAgents))
+                  : t(changeCount === 1 ? 'pending_single' : 'pending_count', changeCount)
+                : t('up_to_date')}
             </span>
             <button
               type="button"
@@ -390,7 +398,7 @@ export function ManageMembers({
               disabled={!canSave}
               onClick={() => void save()}
             >
-              {saving ? (hasNew ? '正在保存…' : '保存中…') : saveLabel}
+              {saving ? (hasNew ? t('saving_changes') : t('saving')) : saveLabel}
             </button>
           </>
         )}
@@ -404,6 +412,6 @@ function changesSummary(
   newAgents: Agent[],
 ): string {
   const count = Object.keys(changes).length
-  if (newAgents.length === 1) return `新建 ${label[newAgents[0]]} 对话`
-  return `${count} 项更改`
+  if (newAgents.length === 1) return t('new_for', label[newAgents[0]])
+  return t(count === 1 ? 'one_change' : 'change_count', count)
 }

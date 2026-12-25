@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Folder, LockKeyhole, Plus, Search } from 'lucide-react'
 import {
@@ -25,16 +26,20 @@ export function projectsFor(info: AgentCatalog | undefined): Project[] {
   return (info?.projects || []).map((p) => ({ ...p, sessions: p.sessions || [] }))
 }
 
-export function choiceLabel(choice: Choice | undefined, canCreate: boolean, optional = true): string {
-  if (choice?.kind === 'new') return `新建 · ${choice.project.name}`
-  if (choice?.kind === 'existing') return '已选 1 个会话'
+export function choiceLabel(
+  choice: Choice | undefined,
+  canCreate: boolean,
+  optional = true,
+): string {
+  if (choice?.kind === 'new') return t('new_project_session', choice.project.name)
+  if (choice?.kind === 'existing') return t('one_selected')
   return optional
     ? canCreate
-      ? '可选，选择或新建'
-      : '可选，选择已有会话'
+      ? t('optional_create')
+      : t('optional_existing')
     : canCreate
-      ? '选择或新建会话'
-      : '选择已有会话'
+      ? t('pick_create')
+      : t('pick_existing')
 }
 
 export function AgentBookmarks({
@@ -47,8 +52,8 @@ export function AgentBookmarks({
   onSelect: (agent: Agent) => void
 }) {
   return (
-    <nav className="agentRail" aria-label="Agent 书签">
-      <div className="agentRailTitle">Agent 书签</div>
+    <nav className="agentRail" aria-label={t('bookmarks')}>
+      <div className="agentRailTitle">{t('bookmarks')}</div>
       {items.map((item) => (
         <button
           type="button"
@@ -56,7 +61,7 @@ export function AgentBookmarks({
           data-agent={item.agent}
           className={'agentBookmark ' + item.tone + (item.agent === active ? ' active' : '')}
           aria-pressed={item.agent === active}
-          aria-label={`${label[item.agent]}：${item.status}${item.detail ? ' · ' + item.detail : ''}`}
+          aria-label={`${label[item.agent]}${t('punctuation')}${item.status}${item.detail ? ' · ' + item.detail : ''}`}
           title={`${label[item.agent]} · ${item.status}${item.detail ? ' · ' + item.detail : ''}`}
           onClick={() => onSelect(item.agent)}
         >
@@ -121,8 +126,8 @@ export function AgentPicker({
       <label className="search">
         <Search size={16} />
         <input
-          aria-label={'搜索 ' + label[agent]}
-          placeholder="搜索项目、路径、标题或 ID"
+          aria-label={t('search_agent', label[agent])}
+          placeholder={t('find_session')}
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
@@ -130,7 +135,8 @@ export function AgentPicker({
       <div className="sessions">
         {visibleProjects.map((proj, idx) => {
           const empty = proj.sessions.length === 0
-          const isOpen = !empty && (!!query || (expanded[proj.id] ?? (allProjects.length <= 5 || idx < 2)))
+          const isOpen =
+            !empty && (!!query || (expanded[proj.id] ?? (allProjects.length <= 5 || idx < 2)))
           const isNewSelected = choice?.kind === 'new' && choice.project.id === proj.id
           return (
             <div key={proj.id} className="projectNode">
@@ -143,7 +149,7 @@ export function AgentPicker({
                     (empty && isNewSelected ? 'selected' : '')
                   }
                   aria-expanded={empty ? undefined : isOpen}
-                  title={empty ? '该项目暂无已有对话，点击直接新建对话' : undefined}
+                  title={empty ? t('new_in_empty') : undefined}
                   onClick={() => {
                     if (empty) {
                       if (canCreate) {
@@ -173,14 +179,14 @@ export function AgentPicker({
                     type="button"
                     className={'newProjectBtn ' + (isNewSelected ? 'selected' : '')}
                     aria-pressed={isNewSelected}
-                    aria-label={`在 ${proj.name} 新建对话`}
-                    title={`在 ${proj.name} 新建对话`}
+                    aria-label={t('new_in', proj.name)}
+                    title={t('new_in', proj.name)}
                     onClick={() =>
                       onChoose(isNewSelected ? undefined : { kind: 'new', project: proj })
                     }
                   >
                     {isNewSelected ? <Check size={14} /> : <Plus size={14} />}
-                    新建对话
+                    {t('new_session')}
                   </button>
                 )}
               </div>
@@ -204,11 +210,15 @@ export function AgentPicker({
                       >
                         <span className="optionMain">
                           <b title={s.title}>{s.title}</b>
-                          {taken && <span className="dim">已加入 {taken.name}</span>}
+                          {taken && <span className="dim">{t('already_in', taken.name)}</span>}
                         </span>
                         <code>{s.id}</code>
                         <span className="optionMark" aria-hidden="true">
-                          {selected ? <Check size={17} /> : taken ? <LockKeyhole size={14} /> : null}
+                          {selected ? (
+                            <Check size={17} />
+                          ) : taken ? (
+                            <LockKeyhole size={14} />
+                          ) : null}
                         </span>
                       </button>
                     )
@@ -221,13 +231,13 @@ export function AgentPicker({
         {!visibleProjects.length && (
           <p className="muted">
             {loading || !info
-              ? '读取中…'
+              ? t('loading')
               : info.error ||
                 (query
-                  ? '没有匹配的项目或会话'
+                  ? t('nothing_found')
                   : canCreate
-                    ? '未发现已注册工作目录的项目。'
-                    : `未发现可用的 ${label[agent]} 会话，请先在客户端发起对话。`)}
+                    ? t('no_projects')
+                    : t('no_sessions', label[agent]))}
           </p>
         )}
       </div>

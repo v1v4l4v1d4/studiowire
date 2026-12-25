@@ -15,7 +15,7 @@ type webAuth struct {
 }
 
 func deny(c *app.RequestContext, msg string) {
-	c.AbortWithStatusJSON(401, map[string]string{"error": msg})
+	c.AbortWithStatusJSON(401, map[string]string{"error": language(c).Text(msg)})
 }
 
 func isLoopbackHost(hostPort string) bool {

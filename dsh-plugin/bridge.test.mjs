@@ -125,7 +125,9 @@ test('studio_peers and studio_send tools talk to the StudioWire agent socket', a
   const agentSocket = join(dir, 'agent.sock')
   const seen = []
   let sendStatus = 'accepted'
+  let language
   const studio = createServer((req, res) => {
+    language = req.headers['accept-language']
     const chunks = []
     req.on('data', (chunk) => chunks.push(chunk))
     req.on('end', () => {
@@ -146,6 +148,9 @@ test('studio_peers and studio_send tools talk to the StudioWire agent socket', a
     assert.ok(peers && send)
     const exec = { agent: { id: 'session-live' }, signal: new AbortController().signal }
     const rawPeers = await peers.execute({}, exec)
+    assert.match(language, /^(en|zh)$/)
+    const zh = language === 'zh'
+    assert.match(peers.description, zh ? /查询当前/ : /List members/)
     assert.deepEqual(JSON.parse(rawPeers).recipients, ['user', 'codex'])
     assert.deepEqual(seen[0], { path: '/peers', payload: { provider: 'dsh', source: 'session-live' } })
     assert.equal((await peers.execute({}, exec)).includes('room-1'), true)
@@ -159,9 +164,9 @@ test('studio_peers and studio_send tools talk to the StudioWire agent socket', a
     sendStatus = 'failed'
     await assert.rejects(() => send.execute({ message: 'x', request_id: 'req-3' }, exec), /目标不可用/)
     sendStatus = 'accepted'
-    await assert.rejects(() => send.execute({ message: ' ', request_id: 'req-4' }, exec), /正文不能为空/)
+    await assert.rejects(() => send.execute({ message: ' ', request_id: 'req-4' }, exec), zh ? /正文不能为空/ : /Enter a message/)
     await assert.rejects(() => send.execute({ message: 'x' }, exec), /request_id/)
-    await assert.rejects(() => peers.execute({}, { agent: undefined, signal: exec.signal }), /无法识别当前 DSH 会话/)
+    await assert.rejects(() => peers.execute({}, { agent: undefined, signal: exec.signal }), zh ? /无法识别当前 DSH 会话/ : /Cannot identify the current DSH session/)
     // The tool surface advertised to the model is a plain JSON schema string output.
     assert.equal(send.output.schema.type, 'string')
     assert.deepEqual(send.output.render({}, 'ok'), [{ type: 'text', text: 'ok' }])

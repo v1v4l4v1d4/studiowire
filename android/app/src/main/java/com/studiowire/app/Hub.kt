@@ -56,10 +56,13 @@ private fun message(j: JSONObject) = Message(j.getLong("id"), j.getLong("time"),
 
 object Hub {
     const val origin = BuildConfig.HUB
+    private lateinit var resources: android.content.res.Resources
+    fun networkError() = resources.getString(R.string.network)
     private lateinit var auth: SharedPreferences
     private val cookie = if (origin.startsWith("https://")) "__Secure-sw_session=" else "sw_session="
 
     fun init(context: Context) {
+        resources = context.resources
         auth = context.getSharedPreferences("hub", Context.MODE_PRIVATE)
         // Import the previous app's login once on upgrade. New installs never open the old store.
         if (auth.contains(origin)) return
@@ -85,6 +88,7 @@ object Hub {
             connection.readTimeout = 90000
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("X-StudioWire", "1")
+            connection.setRequestProperty("Accept-Language", resources.configuration.locales[0].toLanguageTag())
             val session = auth.getString(origin, "").orEmpty()
             if (session.isNotEmpty()) connection.setRequestProperty("Cookie", session)
             if (write != null) {
@@ -96,11 +100,11 @@ object Hub {
             val status = connection.responseCode
             if (status !in 200..299) {
                 val error = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw HubError(runCatching { JSONObject(error).getString("error") }.getOrDefault("连接失败 ($status)"))
+                throw HubError(runCatching { JSONObject(error).getString("error") }.getOrDefault(resources.getString(R.string.connection_status, status)))
             }
             if (path == "login" || path == "logout") {
                 val value = connection.getHeaderField("Set-Cookie").orEmpty().substringBefore(';')
-                if (path == "login" && !value.startsWith(cookie)) throw HubError("无法获取登录凭据")
+                if (path == "login" && !value.startsWith(cookie)) throw HubError(resources.getString(R.string.missing_session))
                 auth.edit().putString(origin, if (path == "login") value else "").apply()
             }
             connection.inputStream.use { it.readBytes() }

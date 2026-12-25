@@ -160,7 +160,7 @@ func fixture(t *testing.T) (*studio.Service, *fake) {
 func TestWebAPI(t *testing.T) {
 	s, d := fixture(t)
 	h := console.HTTP("0.0.0.0:0", "secret", s)
-	headers := []ut.Header{{Key: "X-StudioWire", Value: "1"}, {Key: "Authorization", Value: "Bearer secret"}}
+	headers := []ut.Header{{Key: "X-StudioWire", Value: "1"}, {Key: "Authorization", Value: "Bearer secret"}, {Key: "Accept-Language", Value: "zh-CN"}}
 	if r := ut.PerformRequest(h.Engine, "GET", "/api/rooms", nil); r.Code != 401 {
 		t.Fatal(r.Code)
 	}
@@ -600,7 +600,7 @@ func TestBrowserFixture(t *testing.T) {
 	if err = center.Allow(email); err != nil {
 		t.Fatal(err)
 	}
-	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments"} {
+	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale"} {
 		sum := sha256.Sum256([]byte(login))
 		if _, err = center.DB.Exec("INSERT INTO codes VALUES (?,?, 'login',unixepoch()+600)", base64.RawURLEncoding.EncodeToString(sum[:]), email); err != nil {
 			t.Fatal(err)

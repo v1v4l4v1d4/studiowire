@@ -1,6 +1,8 @@
 package com.studiowire.app
 
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,12 +20,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -42,10 +46,20 @@ fun Modifier.screen(background: Color) =
 
 fun Throwable.notice(): String {
     if (this is CancellationException) throw this
-    return if (this is HubError) message.orEmpty() else "无法连接到 StudioWire，请检查网络后重试"
+    return if (this is HubError) message.orEmpty() else Hub.networkError()
 }
 
 class MainActivity : ComponentActivity() {
+    // Use one Chinese translation for both scripts. Android otherwise skips
+    // values-zh on Traditional Chinese devices and can select a secondary locale.
+    override fun attachBaseContext(base: Context) {
+        val primary = base.resources.configuration.locales[0]
+        val config = Configuration().apply {
+            setLocale(if (primary.language == "zh") Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH)
+        }
+        super.attachBaseContext(base.createConfigurationContext(config))
+    }
+
     private var account by mutableStateOf<Account?>(null)
     private var busy by mutableStateOf(false)
     private var error by mutableStateOf("")
@@ -72,7 +86,7 @@ class MainActivity : ComponentActivity() {
         preferences.edit().putString("verifier", verifier).apply()
         val uri = Uri.parse(Hub.origin + "/hub/google?android=" + Hub.challenge(verifier))
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-            .onFailure { error = "请安装系统浏览器或使用登录码" }
+            .onFailure { error = getString(R.string.no_browser) }
     }
 
     private fun handoff(uri: Uri?): Boolean {
@@ -94,7 +108,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        Hub.init(applicationContext)
+        Hub.init(this)
         if (!handoff(intent.data)) update()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Paper, onBackground = Ink)) {
@@ -107,7 +121,7 @@ class MainActivity : ComponentActivity() {
                 } else Column(Modifier.screen(Paper)) {
                     if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
                     if (user == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (busy) CircularProgressIndicator() else TextButton({ update() }) { Text("重新连接") }
+                        if (busy) CircularProgressIndicator() else TextButton({ update() }) { Text(stringResource(R.string.reconnect)) }
                     } else Login(user.google)
                 }
             }
@@ -131,24 +145,24 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Brand()
             Spacer(Modifier.height(24.dp))
-            Text("连接你的设备，继续和 Agent 协作。")
+            Text(stringResource(R.string.sign_in_hint))
             Spacer(Modifier.height(24.dp))
             if (google) {
                 Button(onClick = { google() }, modifier = Modifier.fillMaxWidth().height(54.dp), enabled = !busy,
                     shape = round, border = stroke, colors = ButtonDefaults.buttonColors(containerColor = Sun, contentColor = Ink)) {
-                    Text("使用 Google 登录", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.google), fontWeight = FontWeight.Bold)
                 }
-                TextButton({ fallback = !fallback }) { Text("使用一次性登录码") }
+                TextButton({ fallback = !fallback }) { Text(stringResource(R.string.use_code)) }
             }
             if (fallback) {
                 OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), label = { Text("登录邮箱") })
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), label = { Text(stringResource(R.string.email)) })
                 OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = PasswordVisualTransformation(), label = { Text("一次性登录码") })
+                    visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.code)) })
                 Spacer(Modifier.height(16.dp))
                 Button({ update { Hub.login(code, email) } }, Modifier.fillMaxWidth(), enabled = !busy && email.isNotBlank() && code.isNotBlank()) {
-                    Text("登录")
+                    Text(stringResource(R.string.sign_in))
                 }
             }
         }

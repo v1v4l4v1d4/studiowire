@@ -6,6 +6,7 @@
 *.sqlite*
 .DS_Store
 .env
+.env.sw?
 /android/.gradle/
 /android/.kotlin/
 /android/**/build/

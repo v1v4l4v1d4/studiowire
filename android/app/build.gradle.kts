@@ -12,7 +12,7 @@ fun git(vararg args: String): String = runCatching {
     }.standardOutput.asText.get().trim()
 }.getOrDefault("")
 
-val commit = git("rev-parse", "--short=8", "HEAD").ifBlank { "未知" }
+val commit = git("rev-parse", "--short=8", "HEAD").ifBlank { "—" }
 val modified = git("status", "--porcelain", "--", ".").isNotEmpty()
 
 android {
@@ -22,8 +22,8 @@ android {
         applicationId = "com.studiowire.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.2.3"
+        versionCode = 17
+        versionName = "1.3.0"
         buildConfigField("String", "GIT_COMMIT", "\"" + commit + (if (modified) "-dirty" else "") + "\"")
         buildConfigField("String", "HUB", "\"" + providers.gradleProperty("studioHub").getOrElse("https://nb.hehigh.com:12345") + "\"")
     }

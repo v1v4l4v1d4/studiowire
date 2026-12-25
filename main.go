@@ -18,6 +18,7 @@ import (
 	"github.com/v1v4l4v1d4/studiowire/internal/agent"
 	"github.com/v1v4l4v1d4/studiowire/internal/console"
 	"github.com/v1v4l4v1d4/studiowire/internal/desktop"
+	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/link"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
@@ -31,9 +32,9 @@ func env(key, fallback string) string {
 
 func run(home, dir string) error {
 	client := agent.Client{Socket: filepath.Join(dir, "agent.sock")}
-	root := &cobra.Command{Use: "studiowire", Short: "本机 Codex 与 Antigravity 工作室", SilenceUsage: true}
-	serve := &cobra.Command{Use: "serve", Args: cobra.NoArgs, Short: "启动工作室服务"}
-	port := serve.Flags().Uint16("port", 12307, "Web 端口")
+	root := &cobra.Command{Use: "studiowire", Short: i18n.Local("本机 Codex 与 Antigravity 工作室"), SilenceUsage: true}
+	serve := &cobra.Command{Use: "serve", Args: cobra.NoArgs, Short: i18n.Local("启动工作室服务")}
+	port := serve.Flags().Uint16("port", 12307, i18n.Local("Web 端口"))
 	serve.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err
@@ -43,7 +44,7 @@ func run(home, dir string) error {
 			return err
 		}
 		if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-			return errors.New("StudioWire 数据目录须为私有目录，请检查路径与权限 (0700)")
+			return errors.New(i18n.Local("StudioWire 数据目录须为私有目录，请检查路径与权限 (0700)"))
 		}
 		lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
@@ -51,7 +52,7 @@ func run(home, dir string) error {
 		}
 		defer lock.Close()
 		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			return errors.New("StudioWire 已运行")
+			return errors.New(i18n.Local("StudioWire 已运行"))
 		}
 		_ = os.Remove(client.Socket)
 		ln, err := net.Listen("unix", client.Socket)
@@ -96,14 +97,14 @@ func run(home, dir string) error {
 		h.Spin()
 		return nil
 	}
-	peers := &cobra.Command{Use: "peers", Short: "查看当前 Codex 会话所在的工作室及成员", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	peers := &cobra.Command{Use: "peers", Short: i18n.Local("查看当前 Codex 会话所在的工作室及成员"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		out, err := client.CLI(cmd.Context(), "peers", agent.Request{})
 		fmt.Print(out)
 		return err
 	}}
-	send := &cobra.Command{Use: "send [--to user|antigravity|dsh] [--id key] -- '正文'", Short: "通过 --to user 回复 StudioWire 网页用户，默认发给工作室里其他 Agent", Args: cobra.ExactArgs(1)}
-	to := send.Flags().String("to", "", "收件人：user 对应网页用户 [User]；其他 Agent 填 antigravity、dsh 等 ID；省略时发给所有其他 Agent")
-	key := send.Flags().String("id", "", "同一消息重试时复用的请求 ID")
+	send := &cobra.Command{Use: i18n.Local("send [--to user|antigravity|dsh] [--id key] -- '正文'"), Short: i18n.Local("通过 --to user 回复 StudioWire 网页用户，默认发给工作室里其他 Agent"), Args: cobra.ExactArgs(1)}
+	to := send.Flags().String("to", "", i18n.Local("收件人：user 对应网页用户 [User]；其他 Agent 填 antigravity、dsh 等 ID；省略时发给所有其他 Agent"))
+	key := send.Flags().String("id", "", i18n.Local("同一消息重试时复用的请求 ID"))
 	send.RunE = func(cmd *cobra.Command, args []string) error {
 		if *key == "" {
 			*key = uuid.NewString()
@@ -112,7 +113,7 @@ func run(home, dir string) error {
 		fmt.Print(out)
 		return err
 	}
-	root.AddCommand(serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: "启动 Antigravity stdio MCP", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
+	root.AddCommand(serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: i18n.Local("启动 Antigravity stdio MCP"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
 	return root.Execute()
 }
 

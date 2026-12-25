@@ -14,7 +14,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
 
@@ -28,6 +30,7 @@ type Request struct {
 
 func Serve(listener net.Listener, s *studio.Service) error {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lang := i18n.Parse(r.Header.Get("Accept-Language"))
 		var q Request
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 100000))
 		dec.DisallowUnknownFields()
@@ -58,7 +61,7 @@ func Serve(listener net.Listener, s *studio.Service) error {
 			return
 		}
 		if err != nil {
-			http.Error(w, err.Error(), 400)
+			http.Error(w, lang.Text(err.Error()), 400)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -72,7 +75,7 @@ type Client struct{ Socket string }
 
 func (c Client) call(ctx context.Context, operation string, q Request) (string, error) {
 	if q.Source == "" {
-		return "", errors.New("缺少桌面会话 ID，请从已配对的桌面会话调用")
+		return "", errors.New(i18n.Local("缺少桌面会话 ID，请从已配对的桌面会话调用"))
 	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", c.Socket)
@@ -84,9 +87,10 @@ func (c Client) call(ctx context.Context, operation string, q Request) (string, 
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("Accept-Language", string(i18n.LocalLanguage()))
 	res, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("StudioWire 本地连接失败，请核对控制台记录: %w", err)
+		return "", fmt.Errorf("%s: %w", i18n.Local("StudioWire 本地连接失败，请核对控制台记录"), err)
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(res.Body)
@@ -94,7 +98,7 @@ func (c Client) call(ctx context.Context, operation string, q Request) (string, 
 		return "", err
 	}
 	if res.StatusCode != 200 {
-		return "", errors.New(string(bytes.TrimSpace(raw)))
+		return "", errors.New(i18n.Local(string(bytes.TrimSpace(raw))))
 	}
 	if operation == "send" {
 		var msg studio.Message
@@ -102,7 +106,7 @@ func (c Client) call(ctx context.Context, operation string, q Request) (string, 
 			return "", err
 		}
 		if msg.Status != "queued" && msg.Status != "accepted" && msg.Status != "posted" {
-			return "", fmt.Errorf("消息 #%d %s %s", msg.ID, msg.Status, msg.Detail)
+			return "", fmt.Errorf("%s #%d %s %s", i18n.Local("消息"), msg.ID, msg.Status, i18n.Local(msg.Detail))
 		}
 	}
 	return string(raw), nil
@@ -129,11 +133,18 @@ func (c Client) MCP(ctx context.Context) error {
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	}
-	mcp.AddTool(srv, &mcp.Tool{Name: "studio_peers", Description: "查询当前工作室成员和可用收件人（user 及其他 Agent）。"},
+	mcp.AddTool(srv, &mcp.Tool{Name: "studio_peers", Description: i18n.Local("查询当前工作室成员和可用收件人（user 及其他 Agent）。")},
 		func(ctx context.Context, r *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			return run(ctx, r, "peers", Request{})
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", Description: "通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。"},
+	schema, err := jsonschema.For[sendInput](nil)
+	if err != nil {
+		return err
+	}
+	for _, field := range schema.Properties {
+		field.Description = i18n.Local(field.Description)
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", InputSchema: schema, Description: i18n.Local("通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。")},
 		func(ctx context.Context, r *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, any, error) {
 			return run(ctx, r, "send", Request{To: in.To, Key: in.Key, Message: in.Message})
 		})

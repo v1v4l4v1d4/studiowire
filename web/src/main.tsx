@@ -1,3 +1,4 @@
+import { t, locale } from './i18n'
 import { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Archive, ChevronDown, CircleHelp, Menu, Plus, Trash2, Waypoints, X } from 'lucide-react'
@@ -35,23 +36,23 @@ import { Create } from './Create'
 import './style.css'
 import { HubRoot, HubDashboard, NodeDialog, SwitchNode, type Cloud } from './Hub'
 
+document.documentElement.lang = locale
+document.title = t('document_title')
+
 function Guide({ close }: { close: () => void }) {
   return (
-    <Modal title="如何协作" close={close}>
+    <Modal title={t('collaborate')} close={close}>
       <div className="guide">
-        <p>
-          左下角可以添加并切换不同机器上的 StudioWire 后端节点。直接输入消息默认发给工作室内的所有
-          Agent；输入 <code>@</code> 或点击消息头像可指定单个成员，也支持上传或粘贴图片。
-        </p>
+        <p>{t('guide_intro')}</p>
         <h3>
           <Avatar who="codex" />
           Codex
         </h3>
-        <p>Codex 可以通过 CLI 查看成员、回复你或向工作室里的其他 Agent 发信。</p>
+        <p>{t('guide_codex')}</p>
         {[
           'studiowire peers',
-          "studiowire send --to user -- '已完成修改'",
-          "studiowire send -- '请审阅这次修改'",
+          "studiowire send --to user -- '" + t('guide_done') + "'",
+          "studiowire send -- '" + t('guide_review') + "'",
         ].map((s) => (
           <div key={s} className="snippet">
             <code>{s}</code>
@@ -62,23 +63,13 @@ function Guide({ close }: { close: () => void }) {
           <Avatar who="antigravity" />
           Antigravity
         </h3>
-        <p>
-          让 Antigravity 使用 StudioWire 的 MCP 工具 <code>studio_peers</code> 查看成员，用{' '}
-          <code>studio_send</code> 发信。填写 <code>to="user"</code> 回复你；发给其他 Agent 填对方
-          ID；省略收件人则发给所有其他 Agent。每条新消息使用独立的 <code>request_id</code>。
-        </p>
+        <p>{t('guide_agy')}</p>
         <h3>
           <Avatar who="dsh" />
           DSH
         </h3>
-        <p>
-          在 DeepSeek Harness 中启用 StudioWire 桥接插件后，可以直接选择 DSH
-          的项目和已有对话，或在已有项目下新建对话加入工作室。DSH 里的 Agent 通过{' '}
-          <code>studio_peers</code> 和 <code>studio_send</code> 工具与你和其他成员通信。
-        </p>
-        <p>
-          消息左侧的圆环展示各成员的投递进度，点击可查看已发送与未发送明细；顶部栏的筛选按钮可一键切换「全部」或「我参与」的消息。
-        </p>
+        <p>{t('guide_dsh')}</p>
+        <p>{t('guide_status')}</p>
       </div>
     </Modal>
   )
@@ -122,13 +113,19 @@ function App({ cloud }: { cloud?: Cloud }) {
   const seq = useRef(0)
 
   const active = backends.find((b) => b.id === activeId) || backends[0]
-  const nodeLabel = active && (cloud ? active.name : active.name + '（' + active.url + '）')
+  const nodeLabel = active && (cloud ? active.name : active.name + t('parenthesized', active.url))
   const currentView = active && view?.backendId === active.id ? view : undefined
   const state = currentView?.state
   const failed = !!currentView?.failed
   const authError = currentView?.authError || ''
   const offline = failed || !!authError || !state
-  const statusText = authError ? '认证失败' : failed ? '服务断开' : state ? '已连接' : '连接中'
+  const statusText = authError
+    ? t('auth_failed')
+    : failed
+      ? t('service_down')
+      : state
+        ? t('connected')
+        : t('connecting')
 
   const selected = active ? roomMap[active.id] || '' : ''
   const rooms = state?.rooms || []
@@ -424,7 +421,7 @@ function App({ cloud }: { cloud?: Cloud }) {
           <b>{r.name}</b>
           {showProject && <small>{subtitle}</small>}
         </span>
-        {unread && <span className="unreadDot" aria-label="未读新消息" title="有未读新消息" />}
+        {unread && <span className="unreadDot" aria-label={t('unread')} title={t('has_unread')} />}
       </button>
     )
     if (!r.archived) return btn
@@ -434,8 +431,8 @@ function App({ cloud }: { cloud?: Cloud }) {
         <button
           type="button"
           className="icon danger roomDelete"
-          aria-label={'删除已归档工作室 ' + r.name}
-          title="删除工作室"
+          aria-label={t('delete_archived', r.name)}
+          title={t('delete_studio')}
           onClick={() => {
             setDeleteError('')
             setDeleteTarget(r)
@@ -455,10 +452,11 @@ function App({ cloud }: { cloud?: Cloud }) {
   const roomList = (
     <nav>
       <div className="sectionTitle">
-        工作室<span>{rooms.length - archived.length}</span>
+        {t('studios')}
+        <span>{rooms.length - archived.length}</span>
       </div>
       {rooms.filter((r) => !r.archived).map(roomButton)}
-      {state && rooms.length === archived.length && <p className="muted">暂无活动工作室</p>}
+      {state && rooms.length === archived.length && <p className="muted">{t('no_active')}</p>}
       {!!archived.length && (
         <>
           <button
@@ -467,7 +465,7 @@ function App({ cloud }: { cloud?: Cloud }) {
             onClick={() => toggleArchive(!archive)}
           >
             <Archive size={15} />
-            已归档 · {archived.length}
+            {t('archived')} · {archived.length}
             <ChevronDown size={15} />
           </button>
           {archive && archived.map(roomButton)}
@@ -491,7 +489,11 @@ function App({ cloud }: { cloud?: Cloud }) {
       ) : (
         <div className="desk">
           {menu && (
-            <button className="scrim mobile" aria-label="关闭菜单" onClick={() => setMenu(false)} />
+            <button
+              className="scrim mobile"
+              aria-label={t('close_menu')}
+              onClick={() => setMenu(false)}
+            />
           )}
           <aside className={menu ? 'open' : ''}>
             <div className="brand">
@@ -499,7 +501,7 @@ function App({ cloud }: { cloud?: Cloud }) {
               StudioWire
               <button
                 className="icon mobile"
-                aria-label="收起工作室列表"
+                aria-label={t('close_studios')}
                 onClick={() => setMenu(false)}
               >
                 <X />
@@ -507,7 +509,7 @@ function App({ cloud }: { cloud?: Cloud }) {
             </div>
             <button className="primary new" onClick={create} disabled={!state || !!authError}>
               <Plus size={19} />
-              创建工作室
+              {t('create_studio')}
             </button>
             {roomList}
             <div className="sideFoot">
@@ -519,7 +521,7 @@ function App({ cloud }: { cloud?: Cloud }) {
                 }}
               >
                 <CircleHelp size={17} />
-                使用说明
+                {t('guide')}
               </button>
               <div className="status">
                 {cloud ? (
@@ -545,7 +547,7 @@ function App({ cloud }: { cloud?: Cloud }) {
                   />
                 )}
                 <span
-                  title="Antigravity 中的 StudioWire Sidecar"
+                  title={t('sidecar')}
                   className={'sidecarTag ' + (state?.sidecar && !offline ? '' : 'off')}
                 >
                   <Waypoints size={16} />
@@ -568,7 +570,11 @@ function App({ cloud }: { cloud?: Cloud }) {
             />
           ) : (
             <main className="blank">
-              <button aria-label="工作室菜单" className="icon mobile" onClick={() => setMenu(true)}>
+              <button
+                aria-label={t('studio_menu')}
+                className="icon mobile"
+                onClick={() => setMenu(true)}
+              >
                 <Menu />
               </button>
               <div className="welcome">
@@ -581,31 +587,31 @@ function App({ cloud }: { cloud?: Cloud }) {
                 </div>
                 <h1>
                   {authError
-                    ? '节点认证失败'
+                    ? t('node_auth')
                     : failed
-                      ? '节点连接失败'
+                      ? t('node_connection')
                       : state
-                        ? '创建第一个工作室'
-                        : '读取工作室…'}
+                        ? t('first_studio')
+                        : t('loading_studio')}
                 </h1>
                 <p>
                   {authError
-                    ? `${nodeLabel}：${authError}`
+                    ? `${nodeLabel}${t('punctuation')}${authError}`
                     : failed
-                      ? `无法连接 ${nodeLabel}，正在尝试重新连接`
+                      ? t('reconnecting', nodeLabel)
                       : state
-                        ? `在 ${active.name} 上添加 Codex、Antigravity 或 DSH 的会话，在这里查看往来。`
+                        ? t('first_hint', active.name)
                         : ''}
                 </p>
                 {authError || failed ? (
                   <button className="primary" onClick={() => setNodeModal({ edit: active })}>
-                    {cloud ? '管理节点' : '配置节点'}
+                    {cloud ? t('manage_nodes') : t('configure_node')}
                   </button>
                 ) : (
                   state && (
                     <button className="primary" onClick={create}>
                       <Plus size={18} />
-                      选择会话
+                      {t('select_session')}
                     </button>
                   )
                 )}
@@ -631,16 +637,13 @@ function App({ cloud }: { cloud?: Cloud }) {
       {guide && <Guide close={() => setGuide(false)} />}
       {deleteTarget && (
         <Modal
-          title="删除工作室"
+          title={t('delete_studio')}
           close={() => {
             if (!deletingRoom) setDeleteTarget(null)
           }}
         >
           <div className="deleteModalBody">
-            <p>
-              确定永久删除已归档工作室「<b>{deleteTarget.name}</b>
-              」及其历史消息吗？原客户端中的对话不受影响。
-            </p>
+            <p>{t('delete_prompt', deleteTarget.name)}</p>
             {deleteError && <p role="alert">{deleteError}</p>}
           </div>
           <div className="formActions">
@@ -650,7 +653,7 @@ function App({ cloud }: { cloud?: Cloud }) {
               disabled={deletingRoom}
               onClick={() => setDeleteTarget(null)}
             >
-              取消
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -658,7 +661,7 @@ function App({ cloud }: { cloud?: Cloud }) {
               disabled={deletingRoom}
               onClick={() => void confirmSidebarDelete()}
             >
-              确认删除
+              {t('confirm_delete')}
             </button>
           </div>
         </Modal>

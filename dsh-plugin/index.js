@@ -209,10 +209,16 @@ function startServer(ctx, socketPath) {
   }
 }
 
+// Tool descriptions follow the host. The node translates catalog errors for
+// the browser or phone making the request.
+const hostLocale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale
+const chinese = /^zh(?:[-_]|$)/i.test(hostLocale)
+const local = (en, zh) => chinese ? zh : en
+
 function callStudio(socketPath, path, payload, signal) {
   return new Promise((resolve, reject) => {
     if (!payload.source) {
-      reject(new Error('无法识别当前 DSH 会话，请在已加入 StudioWire 工作室的对话中调用'))
+      reject(new Error(local('Cannot identify the current DSH session. Run this in a linked studio.', '无法识别当前 DSH 会话，请在已加入 StudioWire 工作室的对话中调用')))
       return
     }
     const raw = Buffer.from(JSON.stringify(payload))
@@ -224,6 +230,7 @@ function callStudio(socketPath, path, payload, signal) {
         'Content-Type': 'application/json',
         'Content-Length': raw.length,
         'X-StudioWire': '1',
+        'Accept-Language': chinese ? 'zh' : 'en',
       },
     }, (res) => {
       const chunks = []
@@ -231,21 +238,21 @@ function callStudio(socketPath, path, payload, signal) {
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8').trim()
         if (res.statusCode !== 200) {
-          reject(new Error(text || 'StudioWire 拒绝了请求'))
+          reject(new Error(text || local('StudioWire rejected the request.', 'StudioWire 拒绝了请求')))
           return
         }
         try {
           resolve(JSON.parse(text))
         } catch {
-          reject(new Error('StudioWire 返回了无效响应'))
+          reject(new Error(local('Invalid StudioWire response.', 'StudioWire 返回了无效响应')))
         }
       })
     })
-    const abort = () => req.destroy(new Error('已取消'))
+    const abort = () => req.destroy(new Error(local('Cancelled', '已取消')))
     signal?.addEventListener('abort', abort, { once: true })
     req.on('error', (error) => {
       signal?.removeEventListener('abort', abort)
-      reject(new Error(`无法连接 StudioWire 服务：${error.message}`))
+      reject(new Error(local('Cannot reach StudioWire: ', '无法连接 StudioWire 服务：') + error.message))
     })
     req.on('close', () => signal?.removeEventListener('abort', abort))
     req.end(raw)
@@ -259,7 +266,7 @@ function registerTools(ctx, agentSocket) {
   }
   ctx.tools.register({
     name: 'studio_peers',
-    description: '查询当前 DSH 会话所在的 StudioWire 工作室：成员会话、消息记录及可用收件人。',
+    description: local('List members and available recipients in the current StudioWire studio.', '查询当前 DSH 会话所在工作室的成员和可用收件人。'),
     host: 'independent',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     output,
@@ -271,22 +278,25 @@ function registerTools(ctx, agentSocket) {
   })
   ctx.tools.register({
     name: 'studio_send',
-    description: '通过 StudioWire 给当前工作室发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；发给其他 Agent 时 to 填工作室成员的 ID（如 codex、antigravity）；省略 to 则发给除自己外的所有成员。',
+    description: local(
+      'Send a StudioWire message. Use to=user to reply to [User], an agent ID to reach one agent, or omit to for all other agents.',
+      '通过 StudioWire 给当前工作室发信。用 to=user 回复 [User]，指定 Agent ID 回复对应成员，省略 to 发给所有其他 Agent。',
+    ),
     host: 'independent',
     parameters: {
       type: 'object',
       properties: {
-        to: { type: 'string', description: '收件人：user、all 或工作室成员 ID（codex、antigravity）。省略时发给其他 Agent。' },
-        message: { type: 'string', description: '消息正文' },
-        request_id: { type: 'string', description: '每条新消息的唯一 ID，1 到 80 个英文数字下划线或连字符，重试沿用相同 ID' },
+        to: { type: 'string', description: local('Recipient ID (user, all, codex or antigravity). Defaults to all other agents.', '收件人可填 user、all 或工作室成员 ID（codex、antigravity）。省略时发给其他 Agent。') },
+        message: { type: 'string', description: local('Message text', '消息正文') },
+        request_id: { type: 'string', description: local('Unique ID of 1–80 letters, digits, underscores or hyphens. Reuse it for retries.', '每条新消息的唯一 ID，1 到 80 个英文数字下划线或连字符，重试沿用相同 ID') },
       },
       required: ['message', 'request_id'],
       additionalProperties: false,
     },
     output,
     async execute(args, exec) {
-      if (!args || typeof args.message !== 'string' || !args.message.trim()) throw new Error('消息正文不能为空')
-      if (typeof args.request_id !== 'string' || !args.request_id) throw new Error('缺少 request_id')
+      if (!args || typeof args.message !== 'string' || !args.message.trim()) throw new Error(local('Enter a message.', '消息正文不能为空'))
+      if (typeof args.request_id !== 'string' || !args.request_id) throw new Error(local('Missing request_id', '缺少 request_id'))
       const id = exec.agent?.id
       const data = await callStudio(agentSocket, '/send', {
         provider: 'dsh',
@@ -296,7 +306,7 @@ function registerTools(ctx, agentSocket) {
         message: args.message,
       }, exec.signal)
       if (data.status !== 'queued' && data.status !== 'accepted' && data.status !== 'posted') {
-        throw new Error(`消息 #${data.id ?? '?'} ${data.status ?? 'unknown'} ${data.detail ?? ''}`.trim())
+        throw new Error(`${local('Message', '消息')} #${data.id ?? '?'} ${data.status ?? 'unknown'} ${data.detail ?? ''}`.trim())
       }
       return JSON.stringify(data)
     },

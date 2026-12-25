@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 )
 
 // Coordinates are half-open UTF-16 ranges into the immutable Markdown body.
@@ -141,12 +143,16 @@ func (s *Service) attachComments(ms []Message) error {
 
 // Freeze a copy on the outgoing message. Removing a mark later cannot rewrite
 // what was delivered. Never trust a client-supplied quote or author at send time.
-func snapshotComments(tx *sql.Tx, room string, msgID int64, ids []int64) (string, error) {
+func snapshotComments(tx *sql.Tx, room string, msgID int64, ids []int64, lang i18n.Language) (string, error) {
 	if len(ids) == 0 {
 		return "", nil
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "\n\n用户对工作室消息的 %d 条评论：", len(ids))
+	header, quote, excerpt, note := "\n\n用户对工作室消息的 %d 条评论：", "\n\n%d. %s 的消息 #%d，第 %s 行（评论 #%d）\n选中原文：%q", "\n上下文：%q", "\n评论：%s"
+	if lang == i18n.English {
+		header, quote, excerpt, note = "\n\nUser comments (%d)", "\n\n%d. %s message #%d, line %s (comment #%d)\nSelected text: %q", "\nContext: %q", "\nComment: %s"
+	}
+	fmt.Fprintf(&out, header, len(ids))
 	batch := make([]Comment, 0, len(ids))
 	seen := map[int64]bool{}
 	sources := map[int64]string{}
@@ -174,11 +180,11 @@ func snapshotComments(tx *sql.Tx, room string, msgID int64, ids []int64) (string
 			}
 			sources[c.MessageID] = body
 		}
-		fmt.Fprintf(&out, "\n\n%d. %s 的消息 #%d，第 %s 行（评论 #%d）\n选中原文：%q", i+1, AgentName(c.From), c.MessageID, lines, c.ID, c.Quote)
+		fmt.Fprintf(&out, quote, i+1, AgentName(c.From), c.MessageID, lines, c.ID, c.Quote)
 		if context := commentContext(body, c); context != "" {
-			fmt.Fprintf(&out, "\n上下文：%q", context)
+			fmt.Fprintf(&out, excerpt, context)
 		}
-		fmt.Fprintf(&out, "\n评论：%s", c.Text)
+		fmt.Fprintf(&out, note, c.Text)
 		if out.Len() > 64000 {
 			return "", errors.New("评论附件过长，请分批发送")
 		}

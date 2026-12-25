@@ -1,3 +1,4 @@
+import { locale, t } from './i18n'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Check,
@@ -20,12 +21,12 @@ async function request<T>(path: string, data?: object): Promise<T> {
   const r = await fetch('/hub/' + path, {
     signal: AbortSignal.timeout(20000),
     method: data ? 'POST' : 'GET',
-    headers: { 'X-StudioWire': '1', 'Content-Type': 'application/json' },
+    headers: { 'X-StudioWire': '1', 'Content-Type': 'application/json', 'Accept-Language': locale },
     body: data ? JSON.stringify(data) : undefined,
   })
   if (r.status === 204) return undefined as T
   const body = await r.json()
-  if (!r.ok) throw new Error(body.error || '连接失败')
+  if (!r.ok) throw new Error(body.error || t('connect_failed'))
   return body
 }
 
@@ -33,7 +34,7 @@ function SignIn({ account, reload }: { account: Identity; reload: Cloud['reload'
   const [useCode, setUseCode] = useState(!account.google)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(
-    location.search.includes('login=failed') ? 'Google 登录未完成，请检查账号或使用登录码。' : '',
+    location.search.includes('login=failed') ? t('google_failed') : '',
   )
   return (
     <div className="hubPage">
@@ -42,11 +43,11 @@ function SignIn({ account, reload }: { account: Identity; reload: Cloud['reload'
           <Mark />
           StudioWire
         </div>
-        <h1>登录工作室</h1>
-        <p className="muted">连接你的设备，继续和 Agent 协作。</p>
+        <h1>{t('sign_in_heading')}</h1>
+        <p className="muted">{t('sign_in_hint')}</p>
         {account.google && (
           <a className="primary hubGoogle" href="/hub/google">
-            使用 Google 登录
+            {t('google')}
           </a>
         )}
         {account.google && (
@@ -56,7 +57,7 @@ function SignIn({ account, reload }: { account: Identity; reload: Cloud['reload'
             onClick={() => setUseCode(!useCode)}
           >
             <KeyRound size={16} />
-            使用一次性登录码
+            {t('use_code')}
           </button>
         )}
         {useCode && (
@@ -77,7 +78,7 @@ function SignIn({ account, reload }: { account: Identity; reload: Cloud['reload'
             }}
           >
             <label>
-              登录邮箱
+              {t('email')}
               <input
                 type="email"
                 name="email"
@@ -87,17 +88,17 @@ function SignIn({ account, reload }: { account: Identity; reload: Cloud['reload'
               />
             </label>
             <label>
-              一次性登录码
+              {t('code')}
               <input
                 type="password"
                 name="code"
                 required
                 autoComplete="one-time-code"
-                placeholder="由 Hub 服务器生成，10 分钟内有效"
+                placeholder={t('code_hint')}
               />
             </label>
             <button className="primary" disabled={busy}>
-              登录
+              {t('sign_in')}
             </button>
           </form>
         )}
@@ -116,7 +117,7 @@ function APK() {
   return (
     <a className="hubDownload" href="/StudioWire.apk" download>
       <Download size={16} />
-      下载 Android 应用
+      {t('android_download')}
     </a>
   )
 }
@@ -159,10 +160,10 @@ export function HubRoot({ children }: { children: (cloud: Cloud) => ReactNode })
           </div>
           {failed ? (
             <button className="primary" onClick={reload}>
-              连接失败，重试
+              {t('retry_connection')}
             </button>
           ) : (
-            '正在连接…'
+            t('connecting_wait')
           )}
         </div>
       </div>
@@ -181,7 +182,7 @@ export function HubRoot({ children }: { children: (cloud: Cloud) => ReactNode })
             <Mark />
             StudioWire
           </div>
-          <h1>连接第一台设备</h1>
+          <h1>{t('first_node')}</h1>
           <NodeList cloud={cloud} />
         </div>
       </div>
@@ -210,10 +211,10 @@ export function HubDashboard({
     <div className="hubDashboard">
       <h1>
         <Mark />
-        控制台
+        {t('console')}
       </h1>
       <section>
-        <h2>我的节点</h2>
+        <h2>{t('my_nodes')}</h2>
         <NodeList cloud={cloud} active={active} select={select} embedded />
       </section>
       <section className="hubRooms">
@@ -224,7 +225,7 @@ export function HubDashboard({
           </div>
           <button className="primary" disabled={!ready} onClick={create}>
             <Plus size={16} />
-            创建工作室
+            {t('create_studio')}
           </button>
         </div>
         {children}
@@ -243,7 +244,7 @@ export function SwitchNode({
   open: () => void
 }) {
   return (
-    <button className="hubSwitch" onClick={open} aria-label={'管理节点 · ' + active.name}>
+    <button className="hubSwitch" onClick={open} aria-label={t('manage_node', active.name)}>
       <span className={'hubDot' + (offline ? ' down' : '')} />
       <b>{active.name}</b>
       <ChevronsUpDown size={16} />
@@ -262,7 +263,7 @@ export function NodeDialog({
   close: () => void
 }) {
   return (
-    <Modal title="我的节点" close={close}>
+    <Modal title={t('my_nodes')} close={close}>
       <NodeList
         cloud={cloud}
         active={active}
@@ -315,15 +316,19 @@ function NodeList({
             <b>{n.name}</b>
             {active?.id === n.id && <Check size={16} />}
             <span className={'hubDot' + (n.online ? '' : ' down')} />
-            {n.online ? '在线' : '离线'}
+            {n.online ? t('online') : t('offline')}
           </button>
-          <button className="icon" aria-label={'移除 ' + n.name} onClick={() => confirm(n.id)}>
+          <button
+            className="icon"
+            aria-label={t('remove_named', n.name)}
+            onClick={() => confirm(n.id)}
+          >
             <Trash2 size={16} />
           </button>
           {pending === n.id && (
             <div className="hubConfirm">
-              <p>移除后将立即断开连接。设备上的工作室和消息会保留。</p>
-              <button onClick={() => confirm('')}>取消</button>
+              <p>{t('remove_info')}</p>
+              <button onClick={() => confirm('')}>{t('cancel')}</button>
               <button
                 disabled={busy}
                 className="hubWarning"
@@ -335,7 +340,7 @@ function NodeList({
                   })
                 }
               >
-                确认移除
+                {t('confirm_remove')}
               </button>
             </div>
           )}
@@ -352,14 +357,11 @@ function NodeList({
         }
       >
         <Plus size={17} />
-        {command ? '重新生成接入命令' : '添加节点'}
+        {command ? t('renew_command') : t('add_node')}
       </button>
       {command && (
         <div>
-          <p>
-            在已安装 StudioWire 的设备上执行，服务启动后自动连接。接入码仅可使用一次，10
-            分钟内有效。
-          </p>
+          <p>{t('command_hint')}</p>
           <div className="hubCode">
             <code>{command}</code>
             <CopyText text={command} />
@@ -384,7 +386,7 @@ function NodeList({
             }
           >
             <LogOut size={16} />
-            退出登录
+            {t('logout')}
           </button>
         </div>
       )}

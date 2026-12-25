@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -46,7 +48,7 @@ private val editMessage = InputTransformation.maxLength(12000).then(InputTransfo
     }
 })
 
-private fun mentionText(id: String) = "@${label(id)} "
+private fun mentionText(id: String) = "@${agentName(id)} "
 
 class Draft(initial: String) {
     val field = TextFieldState(initial)
@@ -138,17 +140,20 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     val editing = focused || expanded || text.isNotEmpty() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty()
     val enabled = !draft.sending && !picking
     val valid = enabled && (mention.replace(body, "").isNotBlank() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty())
-    if (inspect) NoteList("待发送的评论", draft.comments, detach = draft::detach) { inspect = false }
+    if (inspect) NoteList(stringResource(R.string.draft_comments), draft.comments, detach = draft::detach) { inspect = false }
     val active = if (focused && field.selection.collapsed && text != dismissed)
         trigger.find(text.take(field.selection.start)) else null
     val query = active?.groupValues?.get(1).orEmpty()
     val options = (if (members.size > 1) listOf("all") else emptyList()) + members
-    val choices = options.filter { menu || label(it).startsWith(query, true) || it.startsWith(query, true) }
+    val all = stringResource(R.string.everyone)
+    val choices = options.filter { menu || it.startsWith(query, true) || (it == "all" && all.startsWith(query, true)) }
     val showMenu = enabled && choices.isNotEmpty() && (menu || (active != null && !mention.matches(active.value)))
+    val limitError = pluralStringResource(R.plurals.image_limit, MAX_IMAGES, MAX_IMAGES)
+    val readError = stringResource(R.string.read_image)
     fun add(uris: List<Uri>) {
         if (!enabled || uris.isEmpty()) return
         if (uris.size + draft.photos.size > MAX_IMAGES) {
-            error = "每条消息最多附加 $MAX_IMAGES 张图片"
+            error = limitError
             return
         }
         picking = true
@@ -156,7 +161,7 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
             try {
                 error = ""
                 draft.photos = draft.photos + uris.map { readPhoto(context, it) }
-            } catch (e: Exception) { error = if (e is HubError) e.notice() else "图片读取失败" }
+            } catch (e: Exception) { error = if (e is HubError) e.notice() else readError }
             finally { picking = false }
         }
     }
@@ -188,10 +193,10 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     }
     val tools: @Composable RowScope.() -> Unit = {
         val toolTint = Color(0xFF524D60)
-        ToolButton("提及成员", ::toggleMenu, enabled) { WireIcon(R.drawable.ic_at_sign, "提及成员", 22, toolTint) }
+        ToolButton(stringResource(R.string.mention), ::toggleMenu, enabled) { WireIcon(R.drawable.ic_at_sign, stringResource(R.string.mention), 22, toolTint) }
         val canAdd = enabled && draft.photos.size < MAX_IMAGES
-        ToolButton("添加图片", { picker.launch("image/*") }, canAdd) {
-            WireIcon(R.drawable.ic_image_plus, "添加图片", 22, if (canAdd) toolTint else toolTint.copy(alpha = .4f))
+        ToolButton(stringResource(R.string.add_photo), { picker.launch("image/*") }, canAdd) {
+            WireIcon(R.drawable.ic_image_plus, stringResource(R.string.add_photo), 22, if (canAdd) toolTint else toolTint.copy(alpha = .4f))
         }
     }
     Column(modifier.fillMaxWidth().padding(10.dp, 6.dp, 12.dp, 12.dp)) {
@@ -199,7 +204,7 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
         if (showMenu) Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).panel(Color.White)
             .heightIn(max = 190.dp).verticalScroll(rememberScrollState())) {
             for (id in choices) Row(Modifier.fillMaxWidth().clickable {
-                draft.insert(id, active?.range)
+                draft.insert(if (id == "all") all else id, active?.range)
                 menu = false
                 dismissed = null
                 keyboard?.show()
@@ -231,7 +236,7 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
                         Thumbnail(photo.hashCode().toString(), photo.name, Modifier.size(62.dp), true) { photo.data }
                         Box(Modifier.align(Alignment.TopEnd).size(25.dp).clip(round).background(Ink)
                             .clickable(enabled) { draft.photos = draft.photos - photo }, contentAlignment = Alignment.Center) {
-                            WireIcon(R.drawable.ic_x, "移除图片", 15, Color.White)
+                            WireIcon(R.drawable.ic_x, stringResource(R.string.remove_photo), 15, Color.White)
                         }
                     }
                 } }
@@ -252,18 +257,18 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
                     lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = if (expanded) Int.MAX_VALUE else 5),
                     decorator = { inner ->
                         Box {
-                            if (text.isEmpty()) Text("输入消息…", color = Muted, lineHeight = 24.sp)
+                            if (text.isEmpty()) Text(stringResource(R.string.input_hint), color = Muted, lineHeight = 24.sp)
                             inner()
                         }
                     })
                 Box(Modifier.align(Alignment.Top)) {
-                    ToolButton(if (expanded) "收起输入框" else "展开输入框", {
+                    ToolButton(if (expanded) stringResource(R.string.shrink_input) else stringResource(R.string.expand_input), {
                         draft.expanded = !expanded
                         draft.focus.requestFocus()
                         keyboard?.show()
                     }) {
                         WireIcon(if (expanded) R.drawable.ic_minimize2 else R.drawable.ic_maximize2,
-                            if (expanded) "收起输入框" else "展开输入框", 18, Muted)
+                            if (expanded) stringResource(R.string.shrink_input) else stringResource(R.string.expand_input), 18, Muted)
                     }
                 }
             }
@@ -272,8 +277,8 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
                 tools()
                 Spacer(Modifier.weight(1f))
                 Box(Modifier.padding(end = 4.dp).size(38.dp).panel(if (valid) Sun else Color(0xFFFFF2BA), 12, valid)
-                    .clickable(enabled = valid, onClickLabel = "发送") { submit() }, contentAlignment = Alignment.Center) {
-                    WireIcon(R.drawable.ic_arrow_up, "发送", 21, if (valid) Ink else Muted)
+                    .clickable(enabled = valid, onClickLabel = stringResource(R.string.send)) { submit() }, contentAlignment = Alignment.Center) {
+                    WireIcon(R.drawable.ic_arrow_up, stringResource(R.string.send), 21, if (valid) Ink else Muted)
                 }
             }
         }

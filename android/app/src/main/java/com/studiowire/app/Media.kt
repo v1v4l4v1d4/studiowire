@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
@@ -31,7 +32,7 @@ import kotlinx.coroutines.withContext
 class Photo(val name: String, val data: ByteArray)
 
 suspend fun readPhoto(context: Context, uri: Uri): Photo = withContext(Dispatchers.IO) {
-    if (uri.scheme != "content") throw HubError("请选择设备上的图片")
+    if (uri.scheme != "content") throw HubError(context.getString(R.string.device_image))
     val resolver = context.contentResolver
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
@@ -42,14 +43,14 @@ suspend fun readPhoto(context: Context, uri: Uri): Photo = withContext(Dispatche
         while (true) {
             val n = input.read(buffer)
             if (n < 0) break
-            if (output.size() + n > 10 * 1024 * 1024) throw HubError("单张图片不能超过 10 MB")
+            if (output.size() + n > 10 * 1024 * 1024) throw HubError(context.getString(R.string.mobile_size))
             output.write(buffer, 0, n)
         }
         output.toByteArray()
-    } ?: throw HubError("无法读取图片")
+    } ?: throw HubError(context.getString(R.string.photo_failed))
     val info = bounds(bytes)
     if (info.outMimeType !in setOf("image/png", "image/jpeg", "image/webp", "image/gif") || info.outWidth <= 0)
-        throw HubError("仅支持 PNG、JPG、WEBP 或 GIF 图片")
+        throw HubError(context.getString(R.string.image_types))
     Photo(name, bytes)
 }
 
@@ -106,7 +107,7 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
         when {
             bitmap != null -> Image(bitmap.asImageBitmap(), name, Modifier.fillMaxSize(),
                 contentScale = if (fit) ContentScale.Fit else ContentScale.Crop)
-            failed -> Text("重试")
+            failed -> Text(stringResource(R.string.retry))
             else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         }
     }
@@ -129,8 +130,8 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
                     }.graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y })
             }
             if (image == null && !failed) CircularProgressIndicator(color = Sun)
-            if (failed) TextButton({ retry++ }) { Text("重新加载", color = Sun) }
-            IconButton({ preview = false }, Modifier.align(Alignment.TopEnd)) { WireIcon(R.drawable.ic_x, "关闭预览", tint = Color.White) }
+            if (failed) TextButton({ retry++ }) { Text(stringResource(R.string.reload), color = Sun) }
+            IconButton({ preview = false }, Modifier.align(Alignment.TopEnd)) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_preview), tint = Color.White) }
         }
     }
 }

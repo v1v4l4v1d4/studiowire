@@ -23,6 +23,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/link"
 	_ "modernc.org/sqlite"
 )
@@ -100,7 +101,7 @@ func send(w http.ResponseWriter, data any) {
 func fail(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	send(w, map[string]string{"error": msg})
+	send(w, map[string]string{"error": i18n.Language(w.Header().Get("Content-Language")).Text(msg)})
 }
 func parse(w http.ResponseWriter, r *http.Request, v any) bool {
 	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(v)
@@ -136,6 +137,9 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("GET /", h.static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if strings.HasPrefix(r.URL.Path, "/hub/") {
+			w.Header().Set("Content-Language", string(i18n.Parse(r.Header.Get("Accept-Language"))))
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
@@ -330,7 +334,7 @@ func (h *Hub) proxy(w http.ResponseWriter, r *http.Request, email string) {
 	}
 	ctx, stop := context.WithTimeout(r.Context(), 70*time.Second)
 	defer stop()
-	req := link.Packet{ID: p.seq.Add(1), Method: r.Method, Path: route, Body: body}
+	req := link.Packet{ID: p.seq.Add(1), Method: r.Method, Path: route, Body: body, Language: i18n.Parse(r.Header.Get("Accept-Language"))}
 	ch := make(chan link.Packet, 1)
 	p.waiting.Store(req.ID, ch)
 	defer p.waiting.Delete(req.ID)

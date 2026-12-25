@@ -1,3 +1,4 @@
+import { t, commentsLabel, locale } from './i18n'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { MessageSquareText, Plus, Trash2, X } from 'lucide-react'
 import { api, label, Modal, nonce, CopyText, type Backend, type Message, type Note } from './shared'
@@ -23,7 +24,7 @@ export function NoteChip({
   return (
     <button type="button" className={'noteChip' + (draft ? ' draftNote' : '')} onClick={open}>
       <MessageSquareText size={16} />
-      {notes.length} 条评论
+      {commentsLabel(notes.length)}
     </button>
   )
 }
@@ -68,18 +69,20 @@ export function NoteList({
     <Modal title={title} close={close} className="noteList">
       {(notes.length > 3 || query) && (
         <input
-          placeholder="搜索原文或评论"
+          placeholder={t('search_comments')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
       )}
       {error && <p role="alert">{error}</p>}
-      {!shown.length && <p>没有匹配的评论</p>}
+      {!shown.length && <p>{t('no_comments')}</p>}
       {shown.map((c) => (
         <section key={c.id}>
           <div className="noteMeta">
-            {label[c.from]} · 消息 #{c.message_id} · 第 {c.line}
-            {c.last_line !== c.line ? '–' + c.last_line : ''} 行
+            {label[c.from]} · {t('message_number', c.message_id)} ·{' '}
+            {c.last_line === c.line
+              ? t('line_number', c.line)
+              : t('line_range', c.line, c.last_line)}
           </div>
           <blockquote>{c.quote}</blockquote>
           <p>{c.text}</p>
@@ -92,32 +95,32 @@ export function NoteList({
                 }}
               >
                 <X size={14} />
-                从本次发送移除
+                {t('detach')}
               </button>
             )}
             {attach &&
               (pending.some((n) => n.id === c.id) ? (
-                <small>已添加到输入框</small>
+                <small>{t('attached')}</small>
               ) : (
                 <button onClick={() => attach(c)}>
                   <Plus size={14} />
-                  添加到输入框
+                  {t('attach')}
                 </button>
               ))}
             {remove &&
               (confirm === c.id ? (
                 <>
                   <button disabled={busy} onClick={() => setConfirm(0)}>
-                    取消
+                    {t('cancel')}
                   </button>
                   <button className="dangerText" disabled={busy} onClick={() => void erase(c)}>
-                    确认删除
+                    {t('confirm_delete')}
                   </button>
                 </>
               ) : (
                 <button onClick={() => setConfirm(c.id)}>
                   <Trash2 size={14} />
-                  删除
+                  {t('delete')}
                 </button>
               ))}
           </div>
@@ -262,7 +265,7 @@ export function Reader({
   const notes = (m.comments ?? []).filter((n) => !view?.length || view.includes(n.id))
   return (
     <Modal
-      title={label[m.from] + ' · 消息 #' + m.id}
+      title={label[m.from] + ' · ' + t('message_number', m.id)}
       close={() => {
         if (busy) return
         if (writing) cancel()
@@ -282,12 +285,12 @@ export function Reader({
               }}
               disabled={!!writing}
             >
-              {raw ? '预览' : '原文'}
+              {raw ? t('preview') : t('source')}
             </button>
           </>
         )}
         {m.comments?.length ? <NoteChip notes={m.comments} open={() => setView([])} /> : null}
-        <time>{new Date(m.time).toLocaleString()}</time>
+        <time>{new Date(m.time).toLocaleString(locale)}</time>
       </div>
       <div className="readerScroll" onScroll={() => setSelected(undefined)}>
         {children}
@@ -305,9 +308,7 @@ export function Reader({
           <MessageBody text={m.body} marks={marks} raw={raw} />
         </div>
       </div>
-      {!readonly && m.body && (
-        <div className="noteHint">选中文字后点「评论」 · 表格或公式可切换至原文选择</div>
-      )}
+      {!readonly && m.body && <div className="noteHint">{t('note_hint')}</div>}
       {anchor && (
         <div
           className={'notePopover' + (writing ? ' writing' : '')}
@@ -334,8 +335,8 @@ export function Reader({
                 disabled={busy}
                 onChange={(e) => setValue(e.target.value)}
                 maxLength={4000}
-                placeholder="输入评论"
-                aria-label="输入评论"
+                placeholder={t('write_comment')}
+                aria-label={t('write_comment')}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void save()
                 }}
@@ -343,10 +344,10 @@ export function Reader({
               {error && <p role="alert">{error}</p>}
               <div className="noteActions">
                 <button type="button" disabled={busy} onClick={cancel}>
-                  取消
+                  {t('cancel')}
                 </button>
                 <button className="primary" disabled={busy || !value.trim()}>
-                  保存评论
+                  {t('save_comment')}
                 </button>
               </div>
             </form>
@@ -361,7 +362,7 @@ export function Reader({
                   }}
                 >
                   <MessageSquareText size={15} />
-                  评论
+                  {t('comment')}
                 </button>
               )}
             </>
@@ -370,7 +371,7 @@ export function Reader({
       )}
       {view && (
         <NoteList
-          title="消息评论"
+          title={t('message_comments')}
           notes={notes}
           close={() => setView(undefined)}
           remove={readonly ? undefined : remove}
