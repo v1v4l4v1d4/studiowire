@@ -504,16 +504,91 @@ func TestTwoRoomsCLIAndMCP(t *testing.T) {
 	}
 	call("a2", "studio_send", map[string]any{"to": "antigravity", "request_id": "self", "message": "self"}, false)
 	call("unknown", "studio_send", map[string]any{"to": "user", "request_id": "unpaired", "message": "x"}, false)
+	// Omitting request_id in MCP studio_send auto-generates a fresh UUID key.
+	autoOut := call("a1", "studio_send", map[string]any{"to": "user", "message": "Auto ID reply"}, true)
+	if !strings.Contains(autoOut, `"status":"posted"`) {
+		t.Fatal(autoOut)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.sent) != 2 || d.sent[0].id != "a1" || d.sent[1].id != "c2" {
 		t.Fatalf("misrouted: %+v", d.sent)
 	}
-	for i, id := range []string{r.ID, r2.ID} {
-		ms, err := s.History(id, 0)
-		if err != nil || len(ms) != 2 || ms[0].Body != d.sent[i].body || ms[1].From != ms[0].From || ms[1].To != "user" || ms[1].Status != "posted" || ms[1].Body != []string{"CLI to Web", "MCP to Web"}[i] {
-			t.Fatalf("history %s %+v %v", id, ms, err)
-		}
+	ms1, err := s.History(r.ID, 0)
+	if err != nil || len(ms1) != 3 || ms1[0].Body != d.sent[0].body || ms1[1].To != "user" || ms1[1].Body != "CLI to Web" || ms1[2].From != "antigravity" || ms1[2].To != "user" || ms1[2].Body != "Auto ID reply" {
+		t.Fatalf("history r1 %+v %v", ms1, err)
+	}
+	ms2, err := s.History(r2.ID, 0)
+	if err != nil || len(ms2) != 2 || ms2[0].Body != d.sent[1].body || ms2[1].To != "user" || ms2[1].Body != "MCP to Web" {
+		t.Fatalf("history r2 %+v %v", ms2, err)
+	}
+}
+
+func TestUpAndStatusCLI(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".local", "share", "studiowire")
+	// Simulate an Antigravity installation so studiowire up exercises embedded setup.
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	center, err := hub.Open(filepath.Join(t.TempDir(), "hub.db"), "http://127.0.0.1:12345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer center.DB.Close()
+	if err := center.Allow("dev@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: center.Handler()}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	origin := "http://" + ln.Addr().String()
+	center.Origin = origin
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	code, err := center.Issue("dev@example.com", "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	runCLI := func(args ...string) (string, error) {
+		p := exec.CommandContext(ctx, os.Args[0], args...)
+		p.Env = []string{"HOME=" + home, "STUDIOWIRE_HOME=" + dataDir, "PATH=/usr/bin:/bin", "SW_HELPER=cli"}
+		out, err := p.CombinedOutput()
+		return string(out), err
+	}
+
+	out, err := runCLI("up", "--no-service", "--hub", origin, "--name", "Mini-M4", "--token", code)
+	if err != nil {
+		t.Fatalf("studiowire up --token failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "sidecars", "studiowire", "inbox.sh")); err != nil {
+		t.Fatalf("embedded inbox.sh not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "dsh-plugin", "index.js")); err != nil {
+		t.Fatalf("embedded dsh-plugin not staged: %v", err)
+	}
+	cfg, ok := link.LoadConfig(dataDir)
+	if !ok || cfg.Hub != origin {
+		t.Fatalf("node.json not written: %+v ok=%v", cfg, ok)
+	}
+
+	// Re-running studiowire up without --token keeps existing enrollment idempotently.
+	out2, err := runCLI("up", "--no-service", "--hub", origin)
+	if err != nil || !strings.Contains(out2, cfg.ID) {
+		t.Fatalf("idempotent studiowire up failed: %v\n%s", err, out2)
+	}
+
+	statusOut, err := runCLI("status")
+	if err != nil || !strings.Contains(statusOut, origin) || !strings.Contains(statusOut, "Antigravity:") {
+		t.Fatalf("studiowire status failed: %v\n%s", err, statusOut)
 	}
 }
 
@@ -600,7 +675,7 @@ func TestBrowserFixture(t *testing.T) {
 	if err = center.Allow(email); err != nil {
 		t.Fatal(err)
 	}
-	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale"} {
+	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale", "fixture-enroll-login"} {
 		sum := sha256.Sum256([]byte(login))
 		if _, err = center.DB.Exec("INSERT INTO codes VALUES (?,?, 'login',unixepoch()+600)", base64.RawURLEncoding.EncodeToString(sum[:]), email); err != nil {
 			t.Fatal(err)

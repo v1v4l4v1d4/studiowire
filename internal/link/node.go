@@ -19,13 +19,206 @@ import (
 	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 )
 
-type Config struct{ Hub, ID, Token string }
+const DefaultHub = "https://console.sophist.dev"
+
+type Config struct {
+	Hub   string `json:"hub"`
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
 type Registration struct {
 	Token string `json:"token"`
 	Name  string `json:"name"`
 }
+type DeviceTicket struct {
+	PollToken string `json:"poll_token"`
+	Code      string `json:"code"`
+	URL       string `json:"url"`
+	ExpiresIn int    `json:"expires_in"`
+}
 
 var client = &http.Client{Timeout: 65 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func DefaultNodeName() string {
+	name, _ := os.Hostname()
+	name = strings.TrimSpace(strings.TrimSuffix(name, ".local"))
+	if name == "" {
+		return "Mac"
+	}
+	return name
+}
+
+func LoadConfig(dir string) (Config, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, "node.json"))
+	if err != nil {
+		return Config{}, false
+	}
+	var cfg Config
+	if json.Unmarshal(b, &cfg) != nil || !ValidHub(cfg.Hub) || cfg.Token == "" {
+		return Config{}, false
+	}
+	return cfg, true
+}
+
+// SaveConfig atomically writes node.json with 0600 permissions, replacing any older enrollment.
+func SaveConfig(dir string, cfg Config) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".enroll-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	err = json.NewEncoder(f).Encode(cfg)
+	ce := f.Close()
+	if err != nil {
+		return err
+	}
+	if ce != nil {
+		return ce
+	}
+	return os.Rename(name, filepath.Join(dir, "node.json"))
+}
+
+func leaveBestEffort(ctx context.Context, cfg Config) {
+	if !ValidHub(cfg.Hub) || cfg.Token == "" {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, "POST", cfg.Hub+"/hub/leave", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	res, err := client.Do(req)
+	if err == nil {
+		_ = res.Body.Close()
+	}
+}
+
+// EnrollWithToken joins a Hub using a one-time enrollment token and atomically updates node.json.
+func EnrollWithToken(ctx context.Context, dir, hub, name, token string) (Config, error) {
+	hub = strings.TrimRight(strings.TrimSpace(hub), "/")
+	if name == "" {
+		name = DefaultNodeName()
+	}
+	old, hadOld := LoadConfig(dir)
+	cfg, err := Join(ctx, hub, name, token)
+	if err != nil {
+		return Config{}, err
+	}
+	if hadOld && old.Token != cfg.Token {
+		leaveBestEffort(ctx, old)
+	}
+	if err := SaveConfig(dir, cfg); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func StartDevice(ctx context.Context, hub, name string) (DeviceTicket, error) {
+	hub = strings.TrimRight(strings.TrimSpace(hub), "/")
+	if !ValidHub(hub) {
+		return DeviceTicket{}, errors.New(i18n.Local("请填写 Hub 的 HTTPS 地址"))
+	}
+	if name == "" {
+		name = DefaultNodeName()
+	}
+	body, _ := json.Marshal(map[string]string{"name": name})
+	req, err := http.NewRequestWithContext(ctx, "POST", hub+"/hub/device", bytes.NewReader(body))
+	if err != nil {
+		return DeviceTicket{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-StudioWire", "1")
+	req.Header.Set("Accept-Language", string(i18n.LocalLanguage()))
+	res, err := client.Do(req)
+	if err != nil {
+		return DeviceTicket{}, err
+	}
+	defer res.Body.Close()
+	var t DeviceTicket
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&t) != nil || t.PollToken == "" || t.URL == "" {
+		return DeviceTicket{}, errors.New(i18n.Local("无法发起浏览器登录授权，请检查 Hub 地址或使用 --token"))
+	}
+	if t.ExpiresIn <= 0 {
+		t.ExpiresIn = 600
+	}
+	return t, nil
+}
+
+func PollDevice(ctx context.Context, hub, pollToken string) (Config, bool, error) {
+	hub = strings.TrimRight(strings.TrimSpace(hub), "/")
+	body, _ := json.Marshal(map[string]string{"poll_token": pollToken})
+	req, err := http.NewRequestWithContext(ctx, "POST", hub+"/hub/device/poll", bytes.NewReader(body))
+	if err != nil {
+		return Config{}, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-StudioWire", "1")
+	req.Header.Set("Accept-Language", string(i18n.LocalLanguage()))
+	res, err := client.Do(req)
+	if err != nil {
+		return Config{}, false, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusAccepted {
+		return Config{}, false, nil
+	}
+	if res.StatusCode == http.StatusOK {
+		var cfg Config
+		if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&cfg) != nil || cfg.ID == "" || cfg.Token == "" {
+			return Config{}, false, errors.New(i18n.Local("注册失败"))
+		}
+		cfg.Hub = hub
+		return cfg, true, nil
+	}
+	return Config{}, false, errors.New(i18n.Local("接入请求已过期或已取消，请重新运行 studiowire up"))
+}
+
+// EnrollWithBrowser runs the NetBird-style browser login & approval flow and writes node.json.
+func EnrollWithBrowser(ctx context.Context, dir, hub, name string, onPrompt func(url string)) (Config, error) {
+	hub = strings.TrimRight(strings.TrimSpace(hub), "/")
+	if name == "" {
+		name = DefaultNodeName()
+	}
+	ticket, err := StartDevice(ctx, hub, name)
+	if err != nil {
+		return Config{}, err
+	}
+	if onPrompt != nil {
+		onPrompt(ticket.URL)
+	}
+	deadline := time.Now().Add(time.Duration(ticket.ExpiresIn) * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return Config{}, ctx.Err()
+		case <-time.After(1500 * time.Millisecond):
+		}
+		cfg, approved, err := PollDevice(ctx, hub, ticket.PollToken)
+		if err != nil {
+			return Config{}, err
+		}
+		if approved {
+			if old, hadOld := LoadConfig(dir); hadOld && old.Token != cfg.Token {
+				leaveBestEffort(ctx, old)
+			}
+			if err := SaveConfig(dir, cfg); err != nil {
+				return Config{}, err
+			}
+			return cfg, nil
+		}
+	}
+	return Config{}, errors.New(i18n.Local("接入请求已过期或已取消，请重新运行 studiowire up"))
+}
 
 func ValidHub(hub string) bool {
 	u, err := url.Parse(hub)

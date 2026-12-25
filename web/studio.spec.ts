@@ -79,7 +79,7 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
 
     const switcher = page.getByRole('button', { name: '切换后端节点' })
     await expect(switcher).toContainText('Mac Studio')
-    await expect(page.locator('.sidecarTag')).not.toHaveClass(/off/)
+    await expect(page.locator('.sidecarTag')).toHaveCount(0)
 
     // Create a room on backend 1 (22308, both Codex & Antigravity online) via Project -> Session tree.
     await page.getByRole('button', { name: '创建工作室' }).click()
@@ -115,6 +115,7 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
 
     await expect(switcher).toContainText('MacBook')
     await expect(page.locator('.sidecarTag')).toHaveClass(/off/)
+    await expect(page.locator('.sidecarTag')).toContainText('Antigravity 未就绪')
 
     await page.getByRole('button', { name: '创建工作室' }).click()
     await page.getByLabel('工作室名称').fill('Beta 工作室')
@@ -448,12 +449,10 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
 
   const newBtnBox = (await button('创建工作室').boundingBox())!
   const nodeTriggerBox = (await button('切换后端节点').boundingBox())!
-  const sidecarTagBox = (await page.locator('.sidecarTag').boundingBox())!
   expect(Math.round(nodeTriggerBox.x)).toBe(Math.round(newBtnBox.x))
-  expect(Math.round(sidecarTagBox.x + sidecarTagBox.width)).toBe(
+  expect(Math.round(nodeTriggerBox.x + nodeTriggerBox.width)).toBe(
     Math.round(newBtnBox.x + newBtnBox.width),
   )
-  expect(Math.round(nodeTriggerBox.height)).toBe(Math.round(sidecarTagBox.height))
   await button('筛选消息').click()
   await page.getByRole('menuitemradio', { name: /我参与/ }).click()
   await expect(page.getByText('Agent 内部讨论消息')).toHaveCount(0)
@@ -998,7 +997,10 @@ test('Hub 登录、节点切换、发消息、持久登录和移除', async ({ p
   await expect(page.getByRole('heading', { name: 'air studio' })).toBeVisible()
   await page.getByRole('button', { name: /管理节点/ }).click()
   await page.getByRole('button', { name: '添加节点' }).click()
-  await expect(page.locator('.hubCode')).toContainText('studiowire node join')
+  await expect(page.getByRole('tab', { name: 'macOS' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: /Linux/ })).toBeDisabled()
+  await expect(page.locator('.hubInstallCode')).toContainText('https://sophist.dev/install.sh')
+  await expect(page.locator('.hubCode')).toContainText('studiowire up --hub')
   await page.getByRole('button', { name: '移除 air' }).click()
   await page.getByRole('button', { name: '确认移除' }).click()
   await expect(page.getByRole('heading', { name: 'mini studio' })).toBeVisible()
@@ -1360,4 +1362,43 @@ test('消息评论定位原文、持久保存、合并发送和独立删除', as
   await expect(page.locator('.draftNote')).toHaveCount(0)
   await expect(bubble.locator('mark')).toHaveText('branch_id')
   expect(errors).toEqual([])
+})
+
+test('Hub 浏览器设备接入 (?enroll=) 跨登录保留并一键批准', async ({ page }) => {
+  const endpoint = 'http://127.0.0.1:22310/'
+  const devRes = await page.request.post(endpoint + 'hub/device', {
+    headers: { 'X-StudioWire': '1' },
+    data: { name: 'Mac-Studio-M4' },
+  })
+  expect(devRes.status()).toBe(200)
+  const ticket = (await devRes.json()) as { poll_token: string; code: string; url: string }
+
+  await page.goto(ticket.url)
+  await expect(page.getByText('登录后即可确认接入你的 Mac。')).toBeVisible()
+  expect(page.url()).not.toContain('enroll=')
+
+  await page.getByLabel('登录邮箱').fill('demo@example.com')
+  await page.getByLabel('一次性登录码').fill('fixture-enroll-login')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+
+  const modal = page.getByRole('dialog')
+  await expect(modal.getByRole('heading', { name: '确认接入这台设备？' })).toBeVisible()
+  await expect(modal).toContainText('Mac-Studio-M4')
+  await modal.getByRole('button', { name: '确认接入' }).click()
+  await expect(modal).toHaveCount(0)
+
+  const pollRes = await page.request.post(endpoint + 'hub/device/poll', {
+    headers: { 'X-StudioWire': '1' },
+    data: { poll_token: ticket.poll_token },
+  })
+  expect(pollRes.status()).toBe(200)
+  const enrolled = (await pollRes.json()) as { id: string; token: string }
+  expect(enrolled.id).toBeTruthy()
+  expect(enrolled.token).toBeTruthy()
+
+  // Clean up the test device so node count stays clean.
+  await page.request.post(endpoint + 'hub/nodes/' + enrolled.id + '/remove', {
+    headers: { 'X-StudioWire': '1' },
+    data: {},
+  })
 })

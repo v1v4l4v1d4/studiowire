@@ -165,7 +165,10 @@ test('studio_peers and studio_send tools talk to the StudioWire agent socket', a
     await assert.rejects(() => send.execute({ message: 'x', request_id: 'req-3' }, exec), /目标不可用/)
     sendStatus = 'accepted'
     await assert.rejects(() => send.execute({ message: ' ', request_id: 'req-4' }, exec), zh ? /正文不能为空/ : /Enter a message/)
-    await assert.rejects(() => send.execute({ message: 'x' }, exec), /request_id/)
+    assert.deepEqual(send.parameters.required, ['message'])
+    await send.execute({ to: 'user', message: 'auto-id' }, exec)
+    assert.match(seen.at(-1).payload.key, /^[0-9a-f-]{36}$/i)
+    await assert.rejects(() => send.execute({ message: 'x', request_id: 123 }, exec), /request_id/)
     await assert.rejects(() => peers.execute({}, { agent: undefined, signal: exec.signal }), zh ? /无法识别当前 DSH 会话/ : /Cannot identify the current DSH session/)
     // The tool surface advertised to the model is a plain JSON schema string output.
     assert.equal(send.output.schema.type, 'string')

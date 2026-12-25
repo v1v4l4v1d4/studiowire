@@ -10,7 +10,11 @@ job="$domain/$label"
 plist="$agents/$label.plist"
 bin="$HOME/.local/bin/studiowire"
 test -x "$bin"
-codex_dir="$(dirname "$(command -v codex)")"
+if codex_bin="$(command -v codex 2>/dev/null)" && [ -n "$codex_bin" ]; then
+  codex_prefix="$(dirname "$codex_bin"):"
+else
+  codex_prefix=""
+fi
 
 # A submitted one-shot job can be unloaded when the calling app is force-quit.
 tmp=$(mktemp "$agents/.$label.XXXXXX")
@@ -22,7 +26,7 @@ plutil -insert ProgramArguments.0 -string "$bin" "$tmp"
 plutil -insert ProgramArguments.1 -string serve "$tmp"
 plutil -insert EnvironmentVariables -dictionary "$tmp"
 plutil -insert EnvironmentVariables.HOME -string "$HOME" "$tmp"
-plutil -insert EnvironmentVariables.PATH -string "$codex_dir:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$tmp"
+plutil -insert EnvironmentVariables.PATH -string "${codex_prefix}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$tmp"
 plutil -insert StandardOutPath -string "$dir/service.log" "$tmp"
 plutil -insert StandardErrorPath -string "$dir/service.err" "$tmp"
 plutil -insert Umask -integer 63 "$tmp"

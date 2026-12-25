@@ -10,9 +10,13 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
 
 ## 接入 Mac
 
-1. [安装节点](#安装)，打开要使用的桌面客户端。单机使用可直接打开[本地工作室](http://localhost:12307/)。
-2. 远程使用时，通过 Google 登录[托管控制台](https://console.sophist.dev/)，或使用[自建 Hub](cmd/studiowire-hub/README.md)。阅读[隐私政策](https://sophist.dev/privacy/)后选择「添加节点」，在目标 Mac 上执行接入命令。每台 Mac 都主动连接 Hub，手机只需能访问 Hub。
-3. 在网页或 [Android 应用](android/README.md) 登录同一账号，展开侧栏并点击节点名即可切换设备。
+1. 在目标 Mac 终端执行两行命令即可完成安装、本地服务启动与控制台接入：
+   ```sh
+   curl -fsSL https://sophist.dev/install.sh | sh
+   studiowire up
+   ```
+   `studiowire up` 会自动配置本机已安装的客户端（Codex、Antigravity、DSH），启动 `launchd` 后台服务，并打开浏览器引导接入[托管控制台](https://console.sophist.dev/)（也可在控制台点击「添加节点」复制带 `--token` 的静默接入命令，用 `--hub` 指向[自建 Hub](cmd/studiowire-hub/README.md)，或加 `--local` 仅开启[本地工作室](http://localhost:12307/)）。接入前请阅读[隐私政策](https://sophist.dev/privacy/)。
+2. 在网页或 [Android 应用](android/README.md) 登录同一账号，展开侧栏并点击节点名即可切换设备。随时可通过 `studiowire status` 查看运行状态。
 
 ## 使用工作室
 
@@ -62,7 +66,7 @@ studiowire send --to antigravity -- '请评审这一轮修改'
 studiowire send --id review-2 -- '第二轮修改已完成，请复核'
 ```
 
-Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `studiowire`。DSH 则由「StudioWire 桥接」插件直接提供同名的原生工具 `studio_peers` 与 `studio_send`。例如 `studio_send(to="user", request_id="review-1", message="评审已完成。")` 把结果发给网页用户；`to` 也可以填工作室里其他 Agent 的 ID（如 `codex`、`antigravity`、`dsh`）。各 Agent 的 CLI、MCP 与原生工具省略收件人时都默认发给工作室里所有其他 Agent。首次使用可能弹出工具授权。每条新消息使用新 ID，重试同一条消息沿用原 ID。ID 支持 1 到 80 位英文字母、数字、下划线或连字符。
+Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `studiowire`。DSH 则由「StudioWire 桥接」插件直接提供同名的原生工具 `studio_peers` 与 `studio_send`。例如 `studio_send(to="user", message="评审已完成。")` 把结果发给网页用户；`to` 也可以填工作室里其他 Agent 的 ID（如 `codex`、`antigravity`、`dsh`）。各 Agent 的 CLI、MCP 与原生工具省略收件人时都默认发给工作室里所有其他 Agent。首次使用可能弹出工具授权。`request_id` 为可选项（省略时自动生成），仅在幂等重试同一条消息时复用相同的 `request_id`（1 到 80 位英文字母、数字、下划线或连字符）。
 
 ### 消息评论
 
@@ -70,21 +74,18 @@ Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `s
 
 评论保存在所属节点的 SQLite 数据库中。输入框只在当前工作室的内存草稿里收集本次新增或手动添加的评论。点击「N 条评论」可查看附件，从草稿移除会保留原文标记。点击发送后，节点把原消息编号、作者、原文行号、选区、上下文和评论一起发给当前收件人。已发送的消息保留发送时的副本。
 
-## 安装
+## 从源码构建（macOS）
 
-验证环境为 macOS、ChatGPT 26.1209.41427、Codex CLI 0.177.4、Antigravity 2.40.0 和 DSH 0.4.0-alpha.1。先登录需要用到的客户端，确认 `codex queue --help`、`agy mcp --help` 可用。构建使用 Go 1.26.4、Node 24、npm，配置脚本使用 Python 3 和 uv。将 `~/.local/bin` 加入 PATH。仅使用其他 Agent 时可跳过 Antigravity 配置命令。
+验证环境为 macOS、ChatGPT 26.1209.41427、Codex CLI 0.177.4、Antigravity 2.40.0 和 DSH 0.4.0-alpha.1。日常使用可直接执行 `curl -fsSL https://sophist.dev/install.sh | sh` 与 `studiowire up`。如需使用 Go 1.26.4、Node 24、npm 从源码构建（请先将 `~/.local/bin` 加入 PATH）：
 
 ```sh
 ./scripts/build.sh
 mkdir -p ~/.local/bin
 install -S -m 755 bin/studiowire ~/.local/bin/studiowire
-uv run scripts/setup-antigravity.py
-./scripts/start-local.sh
+studiowire up --local
 ```
 
-配置脚本会自动为 Antigravity 安装并启用 StudioWire 的 [Sidecar](https://antigravity.google/docs/sidecars/) 和 [MCP 服务](https://antigravity.google/docs/mcp/)。Sidecar 负责接收消息，MCP 提供查看成员和发信的工具。修改已有配置前会在 `~/.gemini/config` 下备份。
-
-首次安装后重新打开 Antigravity，确认网页左下角的 Sidecar 指示为绿色，Antigravity 的 Plugins → Installed → MCP Servers 中可以看到 `studiowire` 的两个工具。
+`studiowire up` 会自动备份 `~/.gemini/config` 下的既有文件，为已安装的 Antigravity 配置并启用 StudioWire 的 [Sidecar](https://antigravity.google/docs/sidecars/) 和 [MCP 服务](https://antigravity.google/docs/mcp/)，将 DSH 桥接插件释放至 `~/.local/share/studiowire/dsh-plugin`，并启动 `launchd` 后台服务。首次安装后重新打开一次 Antigravity 即可生效。
 
 ### 启用 DSH 桥接插件
 

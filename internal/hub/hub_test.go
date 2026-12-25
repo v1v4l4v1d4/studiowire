@@ -337,3 +337,64 @@ func TestGoogleRegistration(t *testing.T) {
 		check("invalid", false)
 	}
 }
+
+func TestDeviceLoginFlow(t *testing.T) {
+	h := testHub(t)
+	owner := login(t, h, "first@example.com")
+	other := login(t, h, "second@example.com")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	ticket, err := link.StartDevice(ctx, h.Origin, "MacBook-Pro")
+	if err != nil || ticket.Code == "" || ticket.PollToken == "" || !strings.Contains(ticket.URL, "?enroll=") {
+		t.Fatalf("StartDevice failed: %+v %v", ticket, err)
+	}
+	if _, approved, err := link.PollDevice(ctx, h.Origin, ticket.PollToken); err != nil || approved {
+		t.Fatalf("expected pending before approval, got approved=%v err=%v", approved, err)
+	}
+	// Unauthenticated callers cannot read or approve device codes.
+	call(t, browser(), h.Origin+"/hub/device/info?code="+url.QueryEscape(ticket.Code), "", 401)
+	call(t, browser(), h.Origin+"/hub/device/approve", fmt.Sprintf(`{"code":%q}`, ticket.Code), 401)
+
+	info, _ := call(t, owner, h.Origin+"/hub/device/info?code="+url.QueryEscape(ticket.Code), "", 200)
+	if !strings.Contains(info, `"name":"MacBook-Pro"`) {
+		t.Fatalf("unexpected device info: %s", info)
+	}
+	approvedBody, _ := call(t, owner, h.Origin+"/hub/device/approve", fmt.Sprintf(`{"code":%q}`, ticket.Code), 200)
+	if !strings.Contains(approvedBody, `"name":"MacBook-Pro"`) {
+		t.Fatalf("unexpected approve response: %s", approvedBody)
+	}
+	// Re-approving the same code must be rejected.
+	call(t, other, h.Origin+"/hub/device/approve", fmt.Sprintf(`{"code":%q}`, ticket.Code), 404)
+
+	cfg, approved, err := link.PollDevice(ctx, h.Origin, ticket.PollToken)
+	if err != nil || !approved || cfg.ID == "" || cfg.Token == "" {
+		t.Fatalf("PollDevice after approve failed: %+v approved=%v err=%v", cfg, approved, err)
+	}
+	// Replaying poll_token must fail and no transient token may remain in devices.
+	if _, _, err := link.PollDevice(ctx, h.Origin, ticket.PollToken); err == nil {
+		t.Fatal("replayed poll_token must fail")
+	}
+	var remaining int
+	if err := h.DB.QueryRow("SELECT COUNT(*) FROM devices").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("transient device row remained: count=%d err=%v", remaining, err)
+	}
+	meOther, _ := call(t, other, h.Origin+"/hub/me", "", 200)
+	if strings.Contains(meOther, cfg.ID) {
+		t.Fatal("other account sees approved device")
+	}
+	meOwner, _ := call(t, owner, h.Origin+"/hub/me", "", 200)
+	if !strings.Contains(meOwner, cfg.ID) {
+		t.Fatalf("owner missing approved device: %s", meOwner)
+	}
+
+	// Declining a pending enrollment immediately invalidates CLI polling.
+	t2, err := link.StartDevice(ctx, h.Origin, "Air-M3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(t, owner, h.Origin+"/hub/device/cancel", fmt.Sprintf(`{"code":%q}`, t2.Code), 204)
+	if _, _, err := link.PollDevice(ctx, h.Origin, t2.PollToken); err == nil {
+		t.Fatal("cancelled device ticket should fail poll")
+	}
+}

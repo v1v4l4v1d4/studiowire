@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/v1v4l4v1d4/studiowire/internal/desktop"
 	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/link"
+	"github.com/v1v4l4v1d4/studiowire/internal/setup"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
 
@@ -74,10 +77,8 @@ func run(home, dir string) error {
 		if err != nil {
 			return err
 		}
-		bin, err := exec.LookPath("codex")
-		if err != nil {
-			return err
-		}
+		// Codex is optional: machines that only run Antigravity or DSH must still start cleanly.
+		bin, _ := exec.LookPath("codex")
 		d := desktop.NewWithDsh(home, env("CODEX_HOME", filepath.Join(home, ".codex")), bin,
 			env("STUDIOWIRE_DSH_SOCKET", filepath.Join(dir, "dsh.sock")))
 		s, err := studio.Open(filepath.Join(dir, "studio.db"), d)
@@ -113,8 +114,191 @@ func run(home, dir string) error {
 		fmt.Print(out)
 		return err
 	}
-	root.AddCommand(serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: i18n.Local("启动 Antigravity stdio MCP"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
+	up := upCommand(home, dir)
+	status := statusCommand(home, dir)
+	root.AddCommand(up, status, serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: i18n.Local("启动 Antigravity stdio MCP"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
 	return root.Execute()
+}
+
+func resolveSelfBinary(home string) string {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			return resolved
+		}
+		return exe
+	}
+	return filepath.Join(home, ".local", "bin", "studiowire")
+}
+
+func openBrowser(target string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", target)
+	case "linux":
+		cmd = exec.Command("xdg-open", target)
+	default:
+		return
+	}
+	_ = cmd.Start()
+}
+
+func upCommand(home, dir string) *cobra.Command {
+	var hubURL, name, token string
+	var localOnly, relink, noBrowser, noService bool
+	var port uint16
+	cmd := &cobra.Command{
+		Use:   "up",
+		Args:  cobra.NoArgs,
+		Short: i18n.Local("一键配置本机 Agent、启动后台服务并接入控制台"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			out := cmd.OutOrStdout()
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+			_ = os.Chmod(dir, 0700)
+
+			binPath := resolveSelfBinary(home)
+			agyStatus, err := setup.ConfigureAntigravity(home, binPath, embeddedInboxScript)
+			if err != nil {
+				return err
+			}
+			dshStatus, err := setup.StageDSHPlugin(ctx, home, dir, embeddedDSHPlugin)
+			if err != nil {
+				return err
+			}
+			_, codexErr := exec.LookPath("codex")
+			codexFound := codexErr == nil
+
+			var detected []string
+			if codexFound {
+				detected = append(detected, "Codex")
+			}
+			if agyStatus.Installed {
+				detected = append(detected, "Antigravity")
+			}
+			if dshStatus.Installed {
+				detected = append(detected, "DSH")
+			}
+			if len(detected) > 0 {
+				fmt.Fprintf(out, i18n.Local("已就绪本机 Agent：%s")+"\n", strings.Join(detected, ", "))
+			}
+			if agyStatus.Installed && !agyStatus.Ready {
+				fmt.Fprintln(out, i18n.Local("提示：请打开或重启一次 Antigravity 以启用消息接收。"))
+			}
+
+			if !noService {
+				if err := setup.EnsureService(ctx, setup.ServiceOptions{
+					Home:    home,
+					DataDir: dir,
+					BinPath: binPath,
+					Port:    port,
+				}); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, i18n.Local("本地后台服务已运行 (http://localhost:%d/)")+"\n", port)
+			}
+
+			if localOnly {
+				return nil
+			}
+
+			if token == "-" {
+				b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 512))
+				if err != nil {
+					return err
+				}
+				token = strings.TrimSpace(string(b))
+			}
+			targetHub := strings.TrimRight(strings.TrimSpace(hubURL), "/")
+			if name == "" {
+				name = link.DefaultNodeName()
+			}
+
+			if token != "" {
+				cfg, err := link.EnrollWithToken(ctx, dir, targetHub, name, token)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(out, i18n.Local("已接入控制台：%s (%s → %s)")+"\n", name, cfg.ID, cfg.Hub)
+				return nil
+			}
+
+			existing, hasExisting := link.LoadConfig(dir)
+			hubExplicit := cmd.Flags().Changed("hub")
+			if hasExisting && !relink && (!hubExplicit || existing.Hub == targetHub) {
+				fmt.Fprintf(out, i18n.Local("本机已绑定控制台：%s (节点 %s)")+"\n", existing.Hub, existing.ID)
+				return nil
+			}
+
+			cfg, err := link.EnrollWithBrowser(ctx, dir, targetHub, name, func(url string) {
+				fmt.Fprintf(out, i18n.Local("请在浏览器确认接入本机 (%s)：")+"\n  %s\n", name, url)
+				if !noBrowser {
+					openBrowser(url)
+				}
+				fmt.Fprintln(out, i18n.Local("正在等待浏览器确认…"))
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, i18n.Local("已接入控制台：%s (%s → %s)")+"\n", name, cfg.ID, cfg.Hub)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&hubURL, "hub", env("STUDIOWIRE_HUB", link.DefaultHub), i18n.Local("Hub 控制台地址"))
+	cmd.Flags().StringVar(&name, "name", "", i18n.Local("节点名称（默认主机名）"))
+	cmd.Flags().StringVar(&token, "token", "", i18n.Local("一次性接入码，省略时通过浏览器登录确认"))
+	cmd.Flags().BoolVar(&localOnly, "local", false, i18n.Local("仅启动本地服务，不连接远程控制台"))
+	cmd.Flags().BoolVar(&relink, "relink", false, i18n.Local("重新在浏览器授权并绑定本机"))
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, i18n.Local("仅打印授权链接，不自动打开浏览器"))
+	cmd.Flags().BoolVar(&noService, "no-service", false, i18n.Local("仅完成配置与节点绑定，不安装或重启 launchd 服务"))
+	cmd.Flags().Uint16Var(&port, "port", 12307, i18n.Local("本地服务端口"))
+	return cmd
+}
+
+func statusCommand(home, dir string) *cobra.Command {
+	var port uint16
+	cmd := &cobra.Command{
+		Use:   "status",
+		Args:  cobra.NoArgs,
+		Short: i18n.Local("查看本地服务、控制台连接和本机 Agent 状态"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			out := cmd.OutOrStdout()
+			running := setup.CheckDaemon(ctx, dir, port)
+			if running {
+				fmt.Fprintf(out, i18n.Local("本地服务：运行中 (http://localhost:%d/)")+"\n", port)
+			} else {
+				fmt.Fprintln(out, i18n.Local("本地服务：未运行（执行 studiowire up 启动）"))
+			}
+			if cfg, ok := link.LoadConfig(dir); ok {
+				fmt.Fprintf(out, i18n.Local("控制台连接：%s (节点 %s)")+"\n", cfg.Hub, cfg.ID)
+			} else {
+				fmt.Fprintln(out, i18n.Local("控制台连接：未绑定（仅本地模式，执行 studiowire up 接入）"))
+			}
+			if _, err := exec.LookPath("codex"); err == nil {
+				fmt.Fprintln(out, "Codex: "+i18n.Local("已就绪"))
+			} else {
+				fmt.Fprintln(out, "Codex: "+i18n.Local("未检测到 codex CLI"))
+			}
+			if setup.AntigravityReady(home) {
+				fmt.Fprintln(out, "Antigravity: "+i18n.Local("已就绪"))
+			} else if _, err := os.Stat(filepath.Join(home, ".gemini", "antigravity")); err == nil {
+				fmt.Fprintln(out, "Antigravity: "+i18n.Local("已安装（打开或重启 Antigravity 后接收消息）"))
+			} else {
+				fmt.Fprintln(out, "Antigravity: "+i18n.Local("未检测到"))
+			}
+			if setup.DSHReady(ctx, dir) {
+				fmt.Fprintln(out, "DSH: "+i18n.Local("已就绪"))
+			} else if _, err := os.Stat(filepath.Join(dir, "dsh-plugin", "index.js")); err == nil {
+				fmt.Fprintf(out, "DSH: "+i18n.Local("桥接插件已就绪 (%s)")+"\n", filepath.Join(dir, "dsh-plugin"))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().Uint16Var(&port, "port", 12307, i18n.Local("本地服务端口"))
+	return cmd
 }
 
 func main() {

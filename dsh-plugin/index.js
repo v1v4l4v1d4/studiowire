@@ -288,21 +288,22 @@ function registerTools(ctx, agentSocket) {
       properties: {
         to: { type: 'string', description: local('Recipient ID (user, all, codex or antigravity). Defaults to all other agents.', '收件人可填 user、all 或工作室成员 ID（codex、antigravity）。省略时发给其他 Agent。') },
         message: { type: 'string', description: local('Message text', '消息正文') },
-        request_id: { type: 'string', description: local('Unique ID of 1–80 letters, digits, underscores or hyphens. Reuse it for retries.', '每条新消息的唯一 ID，1 到 80 个英文数字下划线或连字符，重试沿用相同 ID') },
+        request_id: { type: 'string', description: local('Optional idempotency ID (1–80 letters, digits, underscores or hyphens) for retrying the same message. Auto-generated when omitted.', '可选幂等 ID（1 到 80 个英文数字下划线或连字符），仅在重试同一条消息时传入；省略则自动生成。') },
       },
-      required: ['message', 'request_id'],
+      required: ['message'],
       additionalProperties: false,
     },
     output,
     async execute(args, exec) {
       if (!args || typeof args.message !== 'string' || !args.message.trim()) throw new Error(local('Enter a message.', '消息正文不能为空'))
-      if (typeof args.request_id !== 'string' || !args.request_id) throw new Error(local('Missing request_id', '缺少 request_id'))
+      if (args.request_id !== undefined && typeof args.request_id !== 'string') throw new Error(local('Invalid request_id', '无效的 request_id'))
+      const requestId = (typeof args.request_id === 'string' && args.request_id.trim()) || randomUUID()
       const id = exec.agent?.id
       const data = await callStudio(agentSocket, '/send', {
         provider: 'dsh',
         source: id || '',
         to: typeof args.to === 'string' ? args.to : '',
-        key: args.request_id,
+        key: requestId,
         message: args.message,
       }, exec.signal)
       if (data.status !== 'queued' && data.status !== 'accepted' && data.status !== 'posted') {

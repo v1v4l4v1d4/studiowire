@@ -66,6 +66,14 @@ func Open(file, origin string) (*Hub, error) {
  );
  CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,email TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS codes(digest TEXT PRIMARY KEY,email TEXT NOT NULL,kind TEXT NOT NULL,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS devices(
+   poll_digest TEXT PRIMARY KEY,
+   code_digest TEXT NOT NULL UNIQUE,
+   name TEXT NOT NULL,
+   node_id TEXT NOT NULL DEFAULT '',
+   node_token TEXT NOT NULL DEFAULT '',
+   expires INTEGER NOT NULL
+ );
  CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,email TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL UNIQUE);
  CREATE INDEX IF NOT EXISTS owner ON nodes(email);`)
 	if err != nil {
@@ -130,6 +138,11 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("GET /hub/avatar/{id}", h.user(h.avatar))
 	m.HandleFunc("POST /hub/logout", h.logout)
 	m.HandleFunc("POST /hub/enroll", h.user(h.enroll))
+	m.HandleFunc("POST /hub/device", h.startDevice)
+	m.HandleFunc("POST /hub/device/poll", h.pollDevice)
+	m.HandleFunc("GET /hub/device/info", h.user(h.deviceInfo))
+	m.HandleFunc("POST /hub/device/approve", h.user(h.approveDevice))
+	m.HandleFunc("POST /hub/device/cancel", h.user(h.cancelDevice))
 	m.HandleFunc("POST /hub/nodes/{id}/remove", h.user(h.remove))
 	m.HandleFunc("GET /hub/nodes/{id}/api/{rest...}", h.user(h.proxy))
 	m.HandleFunc("POST /hub/nodes/{id}/api/{rest...}", h.user(h.proxy))

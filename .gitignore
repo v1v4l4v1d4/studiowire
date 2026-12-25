@@ -14,3 +14,4 @@
 /android/.idea/
 *.jks
 *.keystore
+/.tmp/

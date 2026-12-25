@@ -104,8 +104,9 @@ func TestQueue(t *testing.T) {
 		}
 		got, _ := os.ReadFile(filepath.Join(dir, "payload"))
 		name := map[string]string{"antigravity": "Antigravity", "dsh": "DSH", "user": "User"}[sender]
-		if string(got) != "--message=message from ["+name+"] over **StudioWire**\n\n"+body {
-			t.Fatal(string(got))
+		want := "--message=message from [" + name + "] over **StudioWire** (reply via `studiowire send --to " + sender + " -- '<reply>'`; inspect studio via `studiowire peers`)\n\n" + body
+		if string(got) != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", string(got), want)
 		}
 	}
 	stub("echo Queued message " + id + " for thread " + uuid.NewString())
@@ -118,6 +119,12 @@ func TestQueue(t *testing.T) {
 	}
 	if _, err := l.CreateSession("codex", uuid.NewString(), dir); err == nil {
 		t.Fatal("Codex CreateSession must be rejected")
+	}
+	t.Setenv("PATH", dir)
+	noCodex := New(dir, dir, "")
+	_ = os.Remove(l.CodexBin)
+	if r := noCodex.Deliver("codex", id, "user", "hi"); r.Status != "failed" {
+		t.Fatalf("missing codex binary should fail gracefully: %+v", r)
 	}
 }
 
@@ -283,8 +290,9 @@ printf '{"mcpServers":{"studiowire":{"command":"%s","args":["mcp"]}}}' "$4" > "$
 			option = "--title=StudioWire · Codex"
 		}
 		name := map[string]string{"codex": "Codex", "user": "User"}[sender]
-		if string(args) != "send-message\n"+option+"\n"+id+"\nmessage from ["+name+"] over **StudioWire**\n\n原样传入 ' $HOME\n" {
-			t.Fatal(string(args))
+		want := "send-message\n" + option + "\n" + id + "\nmessage from [" + name + "] over **StudioWire** (reply via `studio_send` with `to=\"" + sender + "\"`; inspect studio via `studio_peers`)\n\n原样传入 ' $HOME\n"
+		if string(args) != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", string(args), want)
 		}
 	}
 }
@@ -334,7 +342,7 @@ func TestDshBridgeAdapter(t *testing.T) {
 		t.Fatalf("dsh create: %+v %v", created, err)
 	}
 	r := l.Deliver(studio.Dsh, id, studio.Codex, "hello dsh")
-	if r.Status != "accepted" || len(delivered) != 1 || !strings.HasPrefix(delivered[0], "message from [Codex] over **StudioWire**") || !strings.HasSuffix(delivered[0], "hello dsh") {
+	if r.Status != "accepted" || len(delivered) != 1 || !strings.HasPrefix(delivered[0], "message from [Codex] over **StudioWire**") || !strings.Contains(delivered[0], `to="codex"`) || !strings.HasSuffix(delivered[0], "hello dsh") {
 		t.Fatalf("dsh deliver: %+v %v", r, delivered)
 	}
 	r = l.Deliver(studio.Dsh, id, studio.Agy, "from agy")

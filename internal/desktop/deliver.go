@@ -83,6 +83,13 @@ func (l *Local) createAntigravity(projectID string, timeout time.Duration) (stri
 	}
 }
 
+func replyHint(to, from string) string {
+	if to == studio.Codex {
+		return " (reply via `studiowire send --to " + from + " -- '<reply>'`; inspect studio via `studiowire peers`)"
+	}
+	return " (reply via `studio_send` with `to=\"" + from + "\"`; inspect studio via `studio_peers`)"
+}
+
 func (l *Local) Deliver(to, id, from, body string) studio.Receipt {
 	if _, ok := studio.AgentTypeOf(to); !ok {
 		return failed("无效的桌面消息路由")
@@ -104,9 +111,9 @@ func (l *Local) Deliver(to, id, from, body string) studio.Receipt {
 	} else if !valid(id) {
 		return failed("无效的会话 ID")
 	}
-	// Only the delivered copy carries a source label. Keep the timeline and
-	// idempotency checks on the original text.
-	body = "message from [" + sender + "] over **StudioWire**\n\n" + body
+	// Only the delivered copy carries a source label and concise reply guidance.
+	// Keep the timeline and idempotency checks on the original text.
+	body = "message from [" + sender + "] over **StudioWire**" + replyHint(to, from) + "\n\n" + body
 	switch to {
 	case studio.Agy:
 		return l.inbox(id, from, body, 30*time.Second)
@@ -118,9 +125,17 @@ func (l *Local) Deliver(to, id, from, body string) studio.Receipt {
 }
 
 func (l *Local) deliverCodex(id, body string) studio.Receipt {
+	bin := l.CodexBin
+	if bin == "" {
+		var err error
+		bin, err = exec.LookPath("codex")
+		if err != nil {
+			return failed("无法运行 codex CLI")
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, l.CodexBin, "queue", "--thread", id, "--message="+body)
+	cmd := exec.CommandContext(ctx, bin, "queue", "--thread", id, "--message="+body)
 	cmd.Dir = l.Home
 	cmd.Env = []string{"HOME=" + l.Home, "CODEX_HOME=" + l.CodexHome, "PATH=" + os.Getenv("PATH"), "LANG=en_US.UTF-8"}
 	out, err := cmd.Output()

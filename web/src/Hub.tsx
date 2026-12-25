@@ -8,10 +8,27 @@ import {
   LogOut,
   Monitor,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-react'
 import { CopyText, Mark, Modal, type Backend } from './shared'
 import './hub.css'
+
+const INSTALL_CMD = 'curl -fsSL https://sophist.dev/install.sh | sh'
+const PENDING_ENROLL_KEY = 'sw_pending_enroll'
+
+function takeInitialEnrollCode(): string {
+  const params = new URLSearchParams(location.search)
+  const fromQuery = (params.get('enroll') || '').trim()
+  if (fromQuery) {
+    sessionStorage.setItem(PENDING_ENROLL_KEY, fromQuery)
+    params.delete('enroll')
+    const qs = params.toString()
+    history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash)
+    return fromQuery
+  }
+  return sessionStorage.getItem(PENDING_ENROLL_KEY) || ''
+}
 
 type Node = { id: string; name: string; online: boolean }
 type Identity = {
@@ -37,7 +54,15 @@ async function request<T>(path: string, data?: object): Promise<T> {
   return body
 }
 
-function SignIn({ account, reload }: { account: Identity; reload: Cloud['reload'] }) {
+function SignIn({
+  account,
+  reload,
+  pendingEnroll,
+}: {
+  account: Identity
+  reload: Cloud['reload']
+  pendingEnroll: boolean
+}) {
   const [useCode, setUseCode] = useState(!account.google)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(
@@ -51,7 +76,7 @@ function SignIn({ account, reload }: { account: Identity; reload: Cloud['reload'
           StudioWire
         </div>
         <h1>{t('sign_in_heading')}</h1>
-        <p className="muted">{t('sign_in_hint')}</p>
+        <p className="muted">{pendingEnroll ? t('sign_in_to_enroll') : t('sign_in_hint')}</p>
         {account.google && (
           <a className="primary hubGoogle" href="/hub/google">
             {t('google')}
@@ -129,10 +154,125 @@ function APK() {
   )
 }
 
+function DeviceEnrollModal({
+  code,
+  email,
+  onClear,
+  onApproved,
+}: {
+  code: string
+  email: string
+  onClear: () => void
+  onApproved: () => Promise<void>
+}) {
+  const [deviceName, setDeviceName] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError('')
+    request<{ name: string }>('device/info?code=' + encodeURIComponent(code))
+      .then((res) => {
+        if (active) {
+          setDeviceName(res.name)
+          setLoading(false)
+        }
+      })
+      .catch((e: Error) => {
+        if (active) {
+          setError(e.message || t('enroll_expired'))
+          setLoading(false)
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [code])
+
+  async function decline() {
+    setBusy(true)
+    try {
+      await request('device/cancel', { code })
+    } catch {
+      // Ignore already-expired tickets when dismissing.
+    } finally {
+      setBusy(false)
+      onClear()
+    }
+  }
+
+  async function approve() {
+    setBusy(true)
+    setError('')
+    try {
+      await request('device/approve', { code })
+      onClear()
+      await onApproved()
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title={t('approve_device_title')} close={() => void decline()}>
+      <div className="hubApproveBody">
+        {loading ? (
+          <p className="muted">{t('connecting_wait')}</p>
+        ) : deviceName ? (
+          <>
+            <div className="hubApproveDevice">
+              <Monitor size={20} />
+              <div>
+                <b>{deviceName}</b>
+                <small>{t('approve_device_account', email)}</small>
+              </div>
+            </div>
+            <p className="muted">{t('approve_device_hint')}</p>
+            {error && (
+              <p className="hubWarning" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="hubApproveActions">
+              <button type="button" className="bare" disabled={busy} onClick={() => void decline()}>
+                {t('cancel')}
+              </button>
+              <button type="button" className="primary" disabled={busy} onClick={() => void approve()}>
+                <Check size={16} />
+                {t('approve_device_confirm')}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="hubWarning" role="alert">
+              {error || t('enroll_expired')}
+            </p>
+            <div className="hubApproveActions">
+              <button type="button" className="primary" onClick={onClear}>
+                {t('dismiss')}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
 export function HubRoot({ children }: { children: (cloud: Cloud) => ReactNode }) {
   const [me, setMe] = useState<Identity>()
   const [failed, setFailed] = useState(false)
+  const [enrollCode, setEnrollCode] = useState(takeInitialEnrollCode)
   const seq = useRef(0)
+  function clearEnroll() {
+    sessionStorage.removeItem(PENDING_ENROLL_KEY)
+    setEnrollCode('')
+  }
   async function reload() {
     const id = ++seq.current
     try {
@@ -175,26 +315,41 @@ export function HubRoot({ children }: { children: (cloud: Cloud) => ReactNode })
         </div>
       </div>
     )
-  if (!me.email) return <SignIn account={me} reload={reload} />
+  if (!me.email) return <SignIn account={me} reload={reload} pendingEnroll={!!enrollCode} />
   const cloud = {
     ...me,
     reload,
     backends: me.nodes.map(({ id, name }) => ({ id, name, key: '', url: '/hub/nodes/' + id })),
   }
+  const enrollModal = enrollCode ? (
+    <DeviceEnrollModal
+      code={enrollCode}
+      email={me.email}
+      onClear={clearEnroll}
+      onApproved={reload}
+    />
+  ) : null
   if (!me.nodes.length)
     return (
       <div className="hubPage">
-        <div className="hubCard">
+        <div className="hubCard hubFirstCard">
           <div className="brand">
             <Mark />
             StudioWire
           </div>
           <h1>{t('first_node')}</h1>
-          <NodeList cloud={cloud} />
+          <p className="muted hubFirstSub">{t('first_node_hint')}</p>
+          <NodeList cloud={cloud} autoExpandAdd />
         </div>
+        {enrollModal}
       </div>
     )
-  return children(cloud)
+  return (
+    <>
+      {children(cloud)}
+      {enrollModal}
+    </>
+  )
 }
 
 export function HubDashboard({
@@ -310,8 +465,10 @@ function NodeList({
   active,
   select,
   embedded = false,
+  autoExpandAdd = false,
 }: {
   embedded?: boolean
+  autoExpandAdd?: boolean
   cloud: Cloud
   active?: Backend
   select?: (id: string) => void
@@ -320,6 +477,7 @@ function NodeList({
   const [pending, confirm] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const autoIssued = useRef(false)
   async function run(operation: () => Promise<void>) {
     setBusy(true)
     setError('')
@@ -331,10 +489,27 @@ function NodeList({
       setBusy(false)
     }
   }
+  async function issueEnroll() {
+    await run(async () => {
+      const info = await request<{ hub: string; token: string }>('enroll', {})
+      setCommand('studiowire up --hub ' + info.hub + ' --token ' + info.token)
+    })
+  }
+  useEffect(() => {
+    if (!autoExpandAdd || autoIssued.current || command) return
+    autoIssued.current = true
+    void issueEnroll()
+  }, [autoExpandAdd])
   useEffect(() => {
     if (!command) return
-    const timer = setTimeout(() => setCommand(''), 600000)
-    return () => clearTimeout(timer)
+    const expireTimer = setTimeout(() => setCommand(''), 600000)
+    const pollTimer = setInterval(() => {
+      if (!document.hidden) void cloud.reload()
+    }, 3000)
+    return () => {
+      clearTimeout(expireTimer)
+      clearInterval(pollTimer)
+    }
   }, [command])
   return (
     <div className="hubNodes">
@@ -376,26 +551,60 @@ function NodeList({
           )}
         </div>
       ))}
-      <button
-        className="primary"
-        disabled={busy}
-        onClick={() =>
-          run(async () => {
-            const info = await request<{ hub: string; token: string }>('enroll', {})
-            setCommand('studiowire node join --hub ' + info.hub + ' --token ' + info.token)
-          })
-        }
-      >
-        <Plus size={17} />
-        {command ? t('renew_command') : t('add_node')}
-      </button>
-      {command && (
-        <div>
-          <p>{t('command_hint')}</p>
-          <div className="hubCode">
-            <code>{command}</code>
-            <CopyText text={command} />
+      {!command ? (
+        <button className="primary" disabled={busy} onClick={() => void issueEnroll()}>
+          <Plus size={17} />
+          {t('add_node')}
+        </button>
+      ) : (
+        <div className="hubAddGuide" role="region" aria-label={t('add_node')}>
+          <div className="hubGuideHead">
+            <div className="hubOsTabs" role="tablist" aria-label={t('os_platform')}>
+              <button type="button" role="tab" aria-selected="true" className="hubOsTab active">
+                macOS
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                disabled
+                className="hubOsTab disabled"
+              >
+                Linux
+                <span className="hubSoon">{t('coming_soon')}</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              className="bare hubRenewBtn"
+              disabled={busy}
+              onClick={() => void issueEnroll()}
+            >
+              <RefreshCw size={14} />
+              {t('renew_command')}
+            </button>
           </div>
+          <div className="hubStep">
+            <div className="hubStepHead">
+              <span className="hubStepNum">1</span>
+              <b>{t('install_cli_step')}</b>
+            </div>
+            <div className="hubInstallCode">
+              <code>{INSTALL_CMD}</code>
+              <CopyText text={INSTALL_CMD} />
+            </div>
+          </div>
+          <div className="hubStep">
+            <div className="hubStepHead">
+              <span className="hubStepNum">2</span>
+              <b>{t('connect_node_step')}</b>
+            </div>
+            <div className="hubCode">
+              <code>{command}</code>
+              <CopyText text={command} />
+            </div>
+          </div>
+          <p className="hubCommandHint">{t('command_hint')}</p>
         </div>
       )}
       {error && (

@@ -12,9 +12,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
@@ -55,6 +57,9 @@ func Serve(listener net.Listener, s *studio.Service) error {
 				Recipients []string `json:"recipients"`
 			}{room, recipients}
 		case "/send":
+			if strings.TrimSpace(q.Key) == "" {
+				q.Key = uuid.NewString()
+			}
 			data, err = s.FromAgent(q.Provider, q.Source, q.To, q.Key, q.Message)
 		default:
 			http.NotFound(w, r)
@@ -119,7 +124,7 @@ func (c Client) CLI(ctx context.Context, operation string, req Request) (string,
 type sendInput struct {
 	To      string `json:"to,omitempty" jsonschema:"回复 [User] 时填 user；发给其他 Agent 时填对方 ID（codex、antigravity、dsh）；省略时发给工作室里其他 Agent。"`
 	Message string `json:"message" jsonschema:"消息正文"`
-	Key     string `json:"request_id" jsonschema:"每条新消息的唯一 ID，1 到 80 个英文数字下划线或连字符，重试沿用相同 ID"`
+	Key     string `json:"request_id,omitempty" jsonschema:"可选幂等 ID（1 到 80 个英文数字下划线或连字符），仅在重试同一条消息时传入；省略则自动生成。"`
 }
 
 func (c Client) MCP(ctx context.Context) error {

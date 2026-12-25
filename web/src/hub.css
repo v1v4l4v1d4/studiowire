@@ -16,6 +16,13 @@
   padding: clamp(20px, 5vw, 34px);
   text-align: center;
 }
+.hubCard.hubFirstCard {
+  width: min(100%, 540px);
+}
+.hubFirstSub {
+  margin-top: 4px;
+  font-size: 13.5px;
+}
 .hubCard .brand {
   justify-content: center;
   height: auto;
@@ -112,6 +119,7 @@
 }
 .hubActions,
 .hubCode,
+.hubInstallCode,
 .hubRow,
 .hubSwitch {
   display: flex;
@@ -142,12 +150,131 @@
   flex-wrap: wrap;
   margin-top: 8px;
 }
-.hubCode {
-  padding: 12px;
-  background: #f2effc;
+.hubCode,
+.hubInstallCode {
+  padding: 10px 12px;
+  background: #f4f2fc;
+  border: 1.4px solid #dfd9f2;
   border-radius: 10px;
   overflow-wrap: anywhere;
-  margin-top: 10px;
+  margin-top: 8px;
+}
+.hubCode code,
+.hubInstallCode code {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.hubAddGuide {
+  border: var(--stroke);
+  border-radius: 16px;
+  background: #fcfbff;
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+.hubGuideHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hubOsTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #eeeaf8;
+  border: 1.4px solid #ddd6ef;
+}
+.hubOsTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5b5568;
+}
+.hubOsTab.active {
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(24, 21, 31, 0.08);
+}
+.hubOsTab.disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+.hubSoon {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e3def2;
+  color: #544d66;
+}
+.hubRenewBtn {
+  font-size: 12px;
+  padding: 5px 8px;
+  color: #5b5568;
+}
+.hubStepHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.hubStepNum {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--lilac);
+  border: 1.4px solid var(--ink);
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.hubCommandHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #696574;
+}
+.hubApproveBody {
+  display: grid;
+  gap: 14px;
+}
+.hubApproveDevice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: var(--stroke);
+  border-radius: 14px;
+  background: #f6f4fd;
+}
+.hubApproveDevice div {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.hubApproveDevice small {
+  color: #696574;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.hubApproveActions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
 }
 .hubRow {
   padding: 4px 8px;

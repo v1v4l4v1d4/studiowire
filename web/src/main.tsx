@@ -549,13 +549,12 @@ function App({ cloud }: { cloud?: Cloud }) {
                     }}
                   />
                 )}
-                <span
-                  title={t('sidecar')}
-                  className={'sidecarTag ' + (state?.sidecar && !offline ? '' : 'off')}
-                >
-                  <Waypoints size={16} />
-                  Sidecar
-                </span>
+                {state && !offline && !state.sidecar && (!current || !!current.members.antigravity?.id) && (
+                  <span title={t('agy_offline_hint')} className="sidecarTag off">
+                    <Waypoints size={15} />
+                    {t('agy_offline')}
+                  </span>
+                )}
               </div>
             </div>
           </aside>

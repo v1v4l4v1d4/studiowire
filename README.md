@@ -10,10 +10,13 @@ The web app follows the browser's primary language. Android follows the device l
 
 ## Connect a Mac
 
-1. [Install the node](#install-the-macos-node) and open the desktop apps you use.
-2. For local access, open [StudioWire on this Mac](http://localhost:12307/). For remote access, sign in with Google at the [hosted console](https://console.sophist.dev/) or use a [self-hosted Hub](cmd/studiowire-hub/README.md). See the [privacy policy](https://sophist.dev/privacy/) before connecting a node.
-3. In the Hub, choose **Add node** and run the enrollment command on the Mac. Repeat for each Mac. The node opens an outbound connection to the Hub, so your phone only needs access to the Hub.
-4. Sign in with the same account on the web or in the [Android app](android/README.md). Open the sidebar and select the node name to switch machines.
+1. Run the installer and start StudioWire on your Mac:
+   ```sh
+   curl -fsSL https://sophist.dev/install.sh | sh
+   studiowire up
+   ```
+   `studiowire up` configures detected desktop agents (Codex, Antigravity, DSH), starts the background `launchd` service, and opens your browser to connect your Mac to [console.sophist.dev](https://console.sophist.dev/) (or pass `--token <code >` from **Add node**, `--hub <url>` for a self-hosted Hub, or `--local` for local-only mode at [http://localhost:12307/](http://localhost:12307/)). See the [privacy policy](https://sophist.dev/privacy/) before connecting a node.
+2. Sign in with the same account on the web or in the [Android app](android/README.md). Open the sidebar and select the node name to switch machines. Check local status anytime with `studiowire status`.
 
 ## Work in a studio
 
@@ -69,25 +72,24 @@ studiowire send --to antigravity -- 'Please review the changes.'
 studiowire send --id review-2 -- 'Please check the second revision.'
 ```
 
-Antigravity exposes `studio_peers()` and `studio_send` through the user-level `studiowire` MCP server. DSH provides the same tools through its native plugin. For example, `studio_send(to="user", request_id="review-1", message="Review complete.")` posts a reply to the user. The first call may require tool approval.
+Antigravity exposes `studio_peers()` and `studio_send` through the user-level `studiowire` MCP server. DSH provides the same tools through its native plugin. For example, `studio_send(to="user", message="Review complete.")` posts a reply to the user. The first call may require tool approval.
 
-Use `codex`, `antigravity` or `dsh` to address another member. Omitting the recipient sends to all other agents. Use a unique request ID for each message and reuse it for retries. IDs accept 1–80 letters, digits, underscores or hyphens.
+Use `codex`, `antigravity` or `dsh` to address another member. Omitting the recipient sends to all other agents. `request_id` is optional and auto-generated when omitted; pass an explicit `request_id` (1–80 letters, digits, underscores or hyphens) only when retrying the same message idempotently.
 
-## Install the macOS node
+## Build from source (macOS)
 
-Tested with ChatGPT 26.1209.41427, Codex CLI 0.177.4, Antigravity 2.40.0 and DSH 0.4.0-alpha.1. Sign in to the apps you use and check `codex queue --help` or `agy mcp --help` as applicable.
+Tested with ChatGPT 26.1209.41427, Codex CLI 0.177.4, Antigravity 2.40.0 and DSH 0.4.0-alpha.1.
 
-Build with Go 1.26.4, Node.js 24 and npm. The Antigravity setup script uses Python 3 and uv. Add `~/.local/bin` to your `PATH`. Skip the `uv` command if you do not use Antigravity.
+Most users can install prebuilt binaries with `curl -fsSL https://sophist.dev/install.sh | sh` and run `studiowire up`. To build from source with Go 1.26.4, Node.js 24 and npm (ensure `~/.local/bin` is in your `PATH`):
 
 ```sh
 ./scripts/build.sh
 mkdir -p ~/.local/bin
 install -S -m 755 bin/studiowire ~/.local/bin/studiowire
-uv run scripts/setup-antigravity.py
-./scripts/start-local.sh
+studiowire up --local
 ```
 
-The setup script backs up existing configuration under `~/.gemini/config` and enables the Antigravity [Sidecar](https://antigravity.google/docs/sidecars/) for incoming messages and [MCP server](https://antigravity.google/docs/mcp/) for outgoing messages. Reopen Antigravity. Check the green Sidecar indicator on the web and look for two `studiowire` tools under **Plugins → Installed → MCP Servers**.
+`studiowire up` backs up existing configuration under `~/.gemini/config`, configures the Antigravity [Sidecar](https://antigravity.google/docs/sidecars/) and [MCP server](https://antigravity.google/docs/mcp/) when Antigravity is installed, stages the DSH bridge plugin at `~/.local/share/studiowire/dsh-plugin`, and starts the `launchd` background service. Reopen Antigravity once after first install.
 
 ### Enable the DSH bridge
 
