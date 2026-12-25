@@ -100,40 +100,48 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 	})
 	api.POST("/rooms", func(_ context.Context, c *app.RequestContext) {
 		var q struct {
-			Name          string `json:"name"`
-			Codex         string `json:"codex"`
-			Antigravity   string `json:"antigravity"`
-			CodexProject  string `json:"codex_project"`
-			AgyProject    string `json:"antigravity_project"`
-			InitialPrompt string `json:"initial_prompt"`
+			Name          string                       `json:"name"`
+			Members       map[string]studio.MemberSpec `json:"members"`
+			InitialPrompt string                       `json:"initial_prompt"`
+			// Legacy two-sided fields remain accepted from older web clients.
+			Codex        string `json:"codex"`
+			Antigravity  string `json:"antigravity"`
+			CodexProject string `json:"codex_project"`
+			AgyProject   string `json:"antigravity_project"`
 		}
 		if !body(c, &q) {
 			return
 		}
-		room, e := s.CreateRoom(
-			q.Name,
-			studio.MemberSpec{SessionID: q.Codex, ProjectID: q.CodexProject},
-			studio.MemberSpec{SessionID: q.Antigravity, ProjectID: q.AgyProject},
-			q.InitialPrompt,
-		)
+		members := q.Members
+		if members == nil {
+			members = map[string]studio.MemberSpec{}
+			if q.Codex != "" || q.CodexProject != "" {
+				members[studio.Codex] = studio.MemberSpec{SessionID: q.Codex, ProjectID: q.CodexProject}
+			}
+			if q.Antigravity != "" || q.AgyProject != "" {
+				members[studio.Agy] = studio.MemberSpec{SessionID: q.Antigravity, ProjectID: q.AgyProject}
+			}
+		}
+		room, e := s.CreateRoom(q.Name, members, q.InitialPrompt)
 		reply(c, room, e)
 	})
 	api.POST("/rooms/:id/members", func(_ context.Context, c *app.RequestContext) {
 		var q struct {
-			Side          string `json:"side"`
-			SessionID     string `json:"session_id"`
-			ProjectID     string `json:"project_id"`
-			InitialPrompt string `json:"initial_prompt"`
+			Changes       map[string]studio.MemberSpec `json:"changes"`
+			InitialPrompt string                       `json:"initial_prompt"`
+			// Legacy single-side add/modify payload.
+			Side      string `json:"side"`
+			SessionID string `json:"session_id"`
+			ProjectID string `json:"project_id"`
 		}
 		if !body(c, &q) {
 			return
 		}
-		room, e := s.AddMember(
-			c.Param("id"),
-			q.Side,
-			studio.MemberSpec{SessionID: q.SessionID, ProjectID: q.ProjectID},
-			q.InitialPrompt,
-		)
+		changes := q.Changes
+		if changes == nil && q.Side != "" {
+			changes = map[string]studio.MemberSpec{q.Side: {SessionID: q.SessionID, ProjectID: q.ProjectID}}
+		}
+		room, e := s.UpdateMembers(c.Param("id"), changes, q.InitialPrompt)
 		reply(c, room, e)
 	})
 	api.POST("/rooms/:id/name", func(_ context.Context, c *app.RequestContext) {

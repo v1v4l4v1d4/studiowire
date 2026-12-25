@@ -1,0 +1,201 @@
+.hubPage {
+  min-height: var(--view-height);
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  overflow: auto;
+  max-height: var(--view-height);
+}
+.hubCard {
+  width: min(100%, 420px);
+  min-width: 0;
+  border: var(--stroke);
+  border-radius: 24px;
+  background: white;
+  box-shadow: 4px 5px var(--ink);
+  padding: clamp(20px, 5vw, 34px);
+  text-align: center;
+}
+.hubCard .brand {
+  justify-content: center;
+  height: auto;
+  margin: 6px auto 30px;
+  padding: 0;
+  font-size: 29px;
+}
+.hubCard h1 {
+  font-size: 22px;
+  margin-bottom: 5px;
+}
+.hubCard form,
+.hubNodes {
+  display: grid;
+  gap: 14px;
+  margin: 18px 0 0;
+  text-align: left;
+  grid-template-columns: minmax(0, 1fr);
+}
+.hubCard input {
+  display: block;
+  width: 100%;
+  border: var(--stroke);
+  border-radius: 12px;
+  padding: 11px 12px;
+  font-size: 16px;
+  margin-top: 4px;
+}
+.hubCard input:focus {
+  box-shadow: 0 0 0 3px var(--lilac);
+}
+.hubGoogle,
+.hubDownload {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  text-decoration: none;
+  color: inherit;
+}
+.hubGoogle {
+  margin: 26px auto 10px;
+  font-size: 16px;
+}
+.hubToggle {
+  margin: 12px auto 0;
+  padding: 7px;
+}
+.hubCard > .hubDownload {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid #eee;
+  font-size: 13px;
+}
+.hubWarning {
+  color: #a32238;
+  margin-top: 10px;
+}
+.hubActions,
+.hubCode,
+.hubRow,
+.hubSwitch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hubSwitch,
+.hubRow {
+  background: #fff;
+  border: var(--stroke);
+  border-radius: 12px;
+}
+.hubSwitch {
+  padding: 8px 9px;
+  min-width: 0;
+  flex: 1;
+}
+.hubSwitch b,
+.hubPick b {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hubActions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.hubCode {
+  padding: 12px;
+  background: #f2effc;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  margin-top: 10px;
+}
+.hubRow {
+  padding: 4px 8px;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.hubRow.current {
+  background: #effcf7;
+}
+.hubPick {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 5px;
+}
+.hubDot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 1.4px solid var(--ink);
+  border-radius: 50%;
+  background: var(--mint);
+}
+.hubDot.down {
+  background: #ccc;
+}
+.hubConfirm {
+  width: 100%;
+  padding: 8px;
+  text-align: right;
+  border-top: 1px solid #dedce6;
+}
+.hubConfirm p {
+  text-align: left;
+}
+.hubConfirm button {
+  padding: 6px 12px;
+}
+
+.hubDashboard {
+  max-width: 640px;
+  margin: auto;
+  padding: 16px 14px 26px;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.hubDashboard h1,
+.hubRoomHeading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hubDashboard section {
+  border: var(--stroke);
+  border-radius: 20px;
+  background: white;
+  padding: 16px;
+  box-shadow: 2px 3px var(--ink);
+}
+.hubDashboard .hubNodes {
+  margin-top: 4px;
+  gap: 10px;
+}
+.hubDashboard .hubNodes .muted {
+  overflow-wrap: anywhere;
+}
+.hubDashboard .hubRooms {
+  background: #f1edff;
+}
+.hubRoomHeading {
+  justify-content: space-between;
+}
+.hubRoomHeading h2 {
+  overflow-wrap: anywhere;
+}
+.hubRoomHeading .primary {
+  flex: none;
+  padding: 9px 12px;
+}
+.hubDashboard nav {
+  padding: 14px 0 0;
+  overflow: visible;
+}
+.hubDashboard .room {
+  background: white;
+  border-color: #dcd6e9;
+}

@@ -42,10 +42,10 @@ func Serve(listener net.Listener, s *studio.Service) error {
 			var room studio.Room
 			room, err = s.Peer(q.Provider, q.Source)
 			recipients := []string{studio.User}
-			if q.Provider == studio.Codex && room.Agy.ID != "" {
-				recipients = append(recipients, studio.Agy)
-			} else if q.Provider == studio.Agy && room.Codex.ID != "" {
-				recipients = append(recipients, studio.Codex)
+			for _, at := range studio.AgentTypes {
+				if at.ID != q.Provider && room.Members[at.ID].ID != "" {
+					recipients = append(recipients, at.ID)
+				}
 			}
 			data = struct {
 				studio.Room
@@ -113,7 +113,7 @@ func (c Client) CLI(ctx context.Context, operation string, req Request) (string,
 }
 
 type sendInput struct {
-	To      string `json:"to,omitempty" jsonschema:"回复 [User] 时填 user，发给搭档填 codex。省略时发给 Codex。"`
+	To      string `json:"to,omitempty" jsonschema:"回复 [User] 时填 user；发给其他 Agent 时填对方 ID（codex、antigravity、dsh）；省略时发给工作室里其他 Agent。"`
 	Message string `json:"message" jsonschema:"消息正文"`
 	Key     string `json:"request_id" jsonschema:"每条新消息的唯一 ID，1 到 80 个英文数字下划线或连字符，重试沿用相同 ID"`
 }
@@ -129,11 +129,11 @@ func (c Client) MCP(ctx context.Context) error {
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	}
-	mcp.AddTool(srv, &mcp.Tool{Name: "studio_peers", Description: "查询当前工作室成员和可用收件人（user、codex）。"},
+	mcp.AddTool(srv, &mcp.Tool{Name: "studio_peers", Description: "查询当前工作室成员和可用收件人（user 及其他 Agent）。"},
 		func(ctx context.Context, r *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			return run(ctx, r, "peers", Request{})
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", Description: "通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页。回复 [Codex] 用 to=codex。"},
+	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", Description: "通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。"},
 		func(ctx context.Context, r *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, any, error) {
 			return run(ctx, r, "send", Request{To: in.To, Key: in.Key, Message: in.Message})
 		})

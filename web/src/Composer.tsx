@@ -1,6 +1,22 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { ArrowUp, ImagePlus, X } from 'lucide-react'
-import { Avatar, label, nonce, roomAgents, type Agent, type Room } from './shared'
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
+import { ArrowUp, AtSign, ImagePlus, Maximize2, Minimize2, X } from 'lucide-react'
+import {
+  agentAliases,
+  agents,
+  Avatar,
+  label,
+  nonce,
+  roomAgents,
+  type Agent,
+  type Room,
+} from './shared'
 import { getStickyMention, setStickyMention } from './Backends'
 
 export type MentionTarget = 'all' | Agent
@@ -99,23 +115,22 @@ export function extractDraft(
   }
   walk(root)
 
-  const plainRegex =
-    /(^|[^a-zA-Z0-9._+/-])([@＠](codex|antigravity|所有人|all))(?=$|[^a-zA-Z0-9_-])/gi
+  const plainRegex = new RegExp(
+    `(^|[^a-zA-Z0-9._+/-])([@＠](${agents.join('|')}|所有人|all))(?=$|[^a-zA-Z0-9_-])`,
+    'gi',
+  )
   let m: RegExpExecArray | null
   while ((m = plainRegex.exec(out)) !== null) {
     const raw = m[3].toLowerCase()
-    if (raw === 'codex') mentioned.add('codex')
-    else if (raw === 'antigravity') mentioned.add('antigravity')
-    else mentioned.add('all')
+    if (raw === 'all' || raw === '所有人') mentioned.add('all')
+    else if ((agents as readonly string[]).includes(raw)) mentioned.add(raw as Agent)
   }
   const strippedPlain = textWithoutMentions.replace(plainRegex, '$1')
 
   let explicitSingle: Agent | null = null
   if (!mentioned.has('all')) {
-    const hasC = mentioned.has('codex') && present.includes('codex')
-    const hasA = mentioned.has('antigravity') && present.includes('antigravity')
-    if (hasC && !hasA) explicitSingle = 'codex'
-    else if (hasA && !hasC) explicitSingle = 'antigravity'
+    const named = agents.filter((a) => mentioned.has(a) && present.includes(a))
+    if (named.length === 1) explicitSingle = named[0]
   }
 
   let to: MentionTarget = 'all'
@@ -269,7 +284,6 @@ export const Composer = forwardRef<
     onError: (msg: string) => void
     onPreview: (src: string, name: string) => void
     onTargetChange?: (to: MentionTarget) => void
-    onLayoutChange: () => void
     onSend: (
       body: string,
       to: MentionTarget,
@@ -278,18 +292,7 @@ export const Composer = forwardRef<
     ) => void
   }
 >(function Composer(
-  {
-    backendId,
-    room,
-    mobile,
-    sidecar,
-    posting,
-    onError,
-    onPreview,
-    onTargetChange,
-    onLayoutChange,
-    onSend,
-  },
+  { backendId, room, mobile, sidecar, posting, onError, onPreview, onTargetChange, onSend },
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null)
@@ -298,7 +301,6 @@ export const Composer = forwardRef<
   const triggerRef = useRef<Trigger | null>(null)
   const dismissedKeyRef = useRef<string>('')
   const composingRef = useRef(false)
-  const pointerHandledRef = useRef(false)
 
   const present = roomAgents(room)
   const defaultTarget: MentionTarget = present.length === 1 ? present[0] : 'all'
@@ -309,11 +311,12 @@ export const Composer = forwardRef<
   const [dragging, setDragging] = useState(false)
   const [query, setQuery] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [expanded, setExpanded] = useState(false)
 
   const canSend = !posting && present.length > 0 && (hasContent || images.length > 0)
 
   const allOptions: Option[] = [
-    ...(present.length === 2
+    ...(present.length > 1
       ? [
           {
             id: 'all' as const,
@@ -323,14 +326,15 @@ export const Composer = forwardRef<
           },
         ]
       : []),
-    ...present.map((a) => ({
-      id: a,
-      title: label[a],
-      subtitle:
-        a === 'antigravity' && !sidecar ? room[a].project + ' · Sidecar 离线' : room[a].project,
-      keywords:
-        (a === 'antigravity' ? 'antigravity agy ' : 'codex ') + room[a].project.toLowerCase(),
-    })),
+    ...present.map((a) => {
+      const project = room.members[a]?.project || ''
+      return {
+        id: a,
+        title: label[a],
+        subtitle: a === 'antigravity' && !sidecar ? project + ' · Sidecar 离线' : project,
+        keywords: `${a} ${agentAliases[a]} ${label[a].toLowerCase()} ${project.toLowerCase()}`,
+      }
+    }),
   ]
 
   const filtered =
@@ -343,12 +347,60 @@ export const Composer = forwardRef<
 
   const menuOpen = query !== null && filtered.length > 0
 
+  useEffect(() => {
+    if (!expanded && !menuOpen) return
+    const back = (event: Event) => {
+      if (document.querySelector('dialog[open]')) return
+      event.preventDefault()
+      if (menuOpen) closeMenu(true)
+      else setExpanded(false)
+    }
+    window.addEventListener('studiowire:back', back)
+    return () => window.removeEventListener('studiowire:back', back)
+  }, [expanded, menuOpen])
+
+  // Resizing the same editor preserves the IME, selection, and unsent attachments.
+  useLayoutEffect(() => {
+    if (!mobile) {
+      setExpanded(false)
+      return
+    }
+    const el = editorRef.current
+    if (
+      el &&
+      document.activeElement === el &&
+      window.getSelection()?.isCollapsed &&
+      el.scrollHeight > el.clientHeight
+    ) {
+      scrollCaretIntoView(el)
+    }
+  }, [expanded, mobile])
+
+  function toggleSize() {
+    const el = editorRef.current
+    if (el && document.activeElement !== el) placeCaretAtEnd(el)
+    closeMenu()
+    setExpanded(!expanded)
+  }
+
+  function toggleMentions() {
+    if (menuOpen) {
+      closeMenu(true)
+      return
+    }
+    const el = editorRef.current
+    if (el && document.activeElement !== el) placeCaretAtEnd(el)
+    triggerRef.current = null
+    setActiveIndex(0)
+    setQuery('')
+  }
+
   // Restore persisted sticky @mention when mounting for this backendId + room.id
   useEffect(() => {
     const el = editorRef.current
     if (!el) return
     const saved = getStickyMention(backendId, room.id)
-    if (saved && room[saved]?.id && el.childNodes.length === 0) {
+    if (saved && room.members[saved]?.id && el.childNodes.length === 0) {
       const span = createMentionSpan(saved)
       const space = document.createTextNode(' ')
       el.append(span, space)
@@ -391,7 +443,6 @@ export const Composer = forwardRef<
     }
     onError('')
     setImages((old) => [...old, ...added].slice(0, MAX_IMAGES))
-    setTimeout(onLayoutChange, 0)
   }
 
   function syncFromDOM(checkMenu = true) {
@@ -429,7 +480,6 @@ export const Composer = forwardRef<
         setQuery(null)
       }
     }
-    onLayoutChange()
   }
 
   function closeMenu(rememberDismissed = false) {
@@ -445,63 +495,70 @@ export const Composer = forwardRef<
     const trig = triggerRef.current
     if (!el) return
     el.focus({ preventScroll: true })
-    if (trig && el.contains(trig.node)) {
-      const before = trig.node.data.slice(0, trig.start)
-      const after = trig.node.data.slice(trig.end).replace(/^[\s\u00a0]/, '')
-      const span = createMentionSpan(choice)
-      const afterNode = document.createTextNode(' ' + after)
-      const parent = trig.node.parentNode!
-      if (before) {
-        trig.node.data = before
-        parent.insertBefore(span, trig.node.nextSibling)
-      } else {
-        parent.replaceChild(span, trig.node)
-      }
-      parent.insertBefore(afterNode, span.nextSibling)
-      placeCaret(afterNode, 1)
-    } else {
-      const span = createMentionSpan(choice)
-      const space = document.createTextNode(' ')
-      el.append(span, space)
-      placeCaret(space, 1)
+    if (!trig || !el.contains(trig.node)) {
+      insertMention(choice, true)
+      return
     }
+    const before = trig.node.data.slice(0, trig.start)
+    const after = trig.node.data.slice(trig.end).replace(/^[\s\u00a0]/, '')
+    const span = createMentionSpan(choice)
+    const afterNode = document.createTextNode(' ' + after)
+    const parent = trig.node.parentNode!
+    if (before) {
+      trig.node.data = before
+      parent.insertBefore(span, trig.node.nextSibling)
+    } else {
+      parent.replaceChild(span, trig.node)
+    }
+    parent.insertBefore(afterNode, span.nextSibling)
+    placeCaret(afterNode, 1)
     closeMenu()
     syncFromDOM(false)
   }
 
-  useImperativeHandle(ref, () => ({
-    insertMention(who: Agent) {
-      const el = editorRef.current
-      if (!el || !room[who]?.id) return
-      el.focus({ preventScroll: true })
-      if (el.querySelector(`[data-mention="${who}"]`)) {
-        placeCaretAtEnd(el)
-        return
-      }
-      const { body } = extractDraft(el, present)
-      const onlyOtherMention =
-        body.trim() === '@Codex' || body.trim() === '@Antigravity' || body.trim() === '@所有人'
-      if (onlyOtherMention) {
-        el.innerHTML = ''
-      }
-      const span = createMentionSpan(who)
-      const space = document.createTextNode(' ')
-      if (el.firstChild) {
-        const lead = extractDraft(el, present).body
-        if (lead && !/\s$/.test(lead)) el.append(document.createTextNode(' '))
-      }
+  function insertMention(who: MentionTarget, atCaret = false) {
+    const el = editorRef.current
+    if (!el || (who !== 'all' && !room.members[who]?.id)) return
+    closeMenu()
+    el.focus({ preventScroll: true })
+    if (el.querySelector(`[data-mention="${who}"]`)) {
+      placeCaretAtEnd(el)
+      return
+    }
+    const { body } = extractDraft(el, present)
+    const onlyOtherMention = new RegExp(
+      `^@(?:${agents.map((a) => label[a]).join('|')}|所有人)$`,
+      'i',
+    ).test(body.trim())
+    if (onlyOtherMention) {
+      el.innerHTML = ''
+    }
+    const span = createMentionSpan(who)
+    const space = document.createTextNode(' ')
+    const sel = window.getSelection()
+    if (atCaret && sel?.rangeCount && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = sel.getRangeAt(0)
+      range.deleteContents()
+      range.insertNode(span)
+      span.after(space)
+    } else {
+      if (el.firstChild && !/\s$/.test(body)) el.append(document.createTextNode(' '))
       el.append(span, space)
-      placeCaret(space, 1)
-      closeMenu()
-      syncFromDOM(false)
-    },
+    }
+    placeCaret(space, 1)
+    syncFromDOM(false)
+  }
+
+  useImperativeHandle(ref, () => ({
+    insertMention,
     clear(keepSticky?: Agent | null) {
       const el = editorRef.current
       if (!el) return
-      const sticky = keepSticky && room[keepSticky]?.id ? keepSticky : null
+      const sticky = keepSticky && room.members[keepSticky]?.id ? keepSticky : null
       setStickyMention(backendId, room.id, sticky)
       el.innerHTML = ''
       closeMenu()
+      setExpanded(false)
       setImages([])
       if (sticky) {
         const span = createMentionSpan(sticky)
@@ -517,7 +574,6 @@ export const Composer = forwardRef<
         setHasContent(false)
         onTargetChange?.(defaultTarget)
       }
-      onLayoutChange()
     },
     restore(text: string, _to: MentionTarget, imgs?: DraftImage[]) {
       const el = editorRef.current
@@ -569,13 +625,24 @@ export const Composer = forwardRef<
     present.length === 1
       ? `发给 ${label[present[0]]}…`
       : mobile
-        ? '输入消息，@ 指定成员…'
-        : '默认发给所有人，输入 @ 指定 Codex 或 Antigravity…'
+        ? '输入消息…'
+        : `默认发给所有人，输入 @ 指定 ${present.map((a) => label[a]).join('、')}…`
+  const compact = mobile && empty && !expanded && !images.length
 
   return (
     <div
-      className={'composer ' + (dragging ? 'dragging' : '')}
+      className={
+        'composer' +
+        (dragging ? ' dragging' : '') +
+        (expanded ? ' expanded' : compact ? ' compact' : '')
+      }
       ref={wrapRef}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && expanded && !e.defaultPrevented && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          setExpanded(false)
+        }
+      }}
       onDragOver={(e) => {
         if (Array.from(e.dataTransfer.types).includes('Files')) {
           e.preventDefault()
@@ -594,6 +661,16 @@ export const Composer = forwardRef<
         }
       }}
     >
+      {expanded && (
+        <button
+          type="button"
+          className="composerBackdrop"
+          aria-label="返回聊天"
+          tabIndex={-1}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={toggleSize}
+        />
+      )}
       <input
         ref={fileRef}
         type="file"
@@ -620,18 +697,8 @@ export const Composer = forwardRef<
                   aria-selected={active}
                   className={'mentionOption ' + (active ? 'active' : '')}
                   onMouseEnter={() => setActiveIndex(idx)}
-                  onPointerDown={(e) => {
-                    e.preventDefault()
-                    pointerHandledRef.current = true
-                    pickOption(opt.id)
-                  }}
-                  onClick={() => {
-                    if (pointerHandledRef.current) {
-                      pointerHandledRef.current = false
-                      return
-                    }
-                    pickOption(opt.id)
-                  }}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pickOption(opt.id)}
                 >
                   {opt.id === 'all' ? (
                     <span className="atAllIcon">@</span>
@@ -666,7 +733,6 @@ export const Composer = forwardRef<
                 className="removeThumb"
                 onClick={() => {
                   setImages((old) => old.filter((x) => x.id !== img.id))
-                  setTimeout(onLayoutChange, 0)
                 }}
               >
                 <X size={13} />
@@ -676,12 +742,12 @@ export const Composer = forwardRef<
         </div>
       )}
       <div className="editorRow">
-        {mobile && attachButton}
         <div
           ref={editorRef}
           role="textbox"
           aria-multiline="true"
           aria-label="消息正文"
+          enterKeyHint={mobile ? 'enter' : 'send'}
           contentEditable
           suppressContentEditableWarning
           className={'richInput ' + (empty ? 'empty' : '')}
@@ -816,13 +882,13 @@ export const Composer = forwardRef<
               }
             }
 
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !mobile && !e.shiftKey) {
               e.preventDefault()
               submitCurrent()
               return
             }
 
-            if (e.key === 'Enter' && e.shiftKey) {
+            if (e.key === 'Enter') {
               e.preventDefault()
               const sel = window.getSelection()
               const root = editorRef.current
@@ -843,30 +909,43 @@ export const Composer = forwardRef<
         {mobile && (
           <button
             type="button"
-            aria-label="发送消息"
-            disabled={!canSend}
-            className="send"
-            onClick={submitCurrent}
+            className="icon composerSize"
+            aria-label={expanded ? '收起输入框' : '展开输入框'}
+            aria-expanded={expanded}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={toggleSize}
           >
-            <ArrowUp size={21} strokeWidth={2.6} />
+            {expanded ? <Minimize2 /> : <Maximize2 />}
           </button>
         )}
       </div>
-      {!mobile && (
-        <div className="controls">
-          {attachButton}
-          <span className="hint">Shift + Enter 换行</span>
+      <div className="controls">
+        {mobile && (
           <button
             type="button"
-            aria-label="发送消息"
-            disabled={!canSend}
-            className="send"
-            onClick={submitCurrent}
+            className="icon mentionBtn"
+            aria-label="提及成员"
+            aria-haspopup="listbox"
+            aria-expanded={menuOpen}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={toggleMentions}
           >
-            <ArrowUp size={21} strokeWidth={2.6} />
+            <AtSign />
           </button>
-        </div>
-      )}
+        )}
+        {attachButton}
+        {!mobile && <span className="hint">Shift + Enter 换行</span>}
+        <button
+          type="button"
+          aria-label="发送消息"
+          disabled={!canSend}
+          className="send"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={submitCurrent}
+        >
+          <ArrowUp size={21} strokeWidth={2.6} />
+        </button>
+      </div>
     </div>
   )
 })

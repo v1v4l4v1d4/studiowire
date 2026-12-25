@@ -14,11 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"crypto/sha256"
+	"encoding/base64"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/v1v4l4v1d4/studiowire/internal/agent"
 	"github.com/v1v4l4v1d4/studiowire/internal/console"
+	"github.com/v1v4l4v1d4/studiowire/internal/hub"
+	"github.com/v1v4l4v1d4/studiowire/internal/link"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
 
@@ -29,6 +33,7 @@ type fake struct {
 	createdSeq int
 	extraCodex []studio.Session
 	extraAgy   []studio.Session
+	extraDsh   []studio.Session
 	project    string
 	prefix     string
 	sidecarOff bool
@@ -55,10 +60,15 @@ func (d *fake) CreateSession(provider, projectID, path string) (studio.Session, 
 		proj = "emptyproj"
 	}
 	s := studio.Session{ID: id, ProjectID: projectID, Project: proj, Path: path, Title: "新建会话 " + id}
-	if provider == studio.Codex {
+	switch provider {
+	case studio.Codex:
 		d.extraCodex = append(d.extraCodex, s)
-	} else {
+	case studio.Agy:
 		d.extraAgy = append(d.extraAgy, s)
+	case studio.Dsh:
+		d.extraDsh = append(d.extraDsh, s)
+	default:
+		return studio.Session{}, fmt.Errorf("不支持的会话类型")
 	}
 	return s, nil
 }
@@ -66,23 +76,26 @@ func (d *fake) Sessions() studio.Catalog {
 	d.mu.Lock()
 	extraC := append([]studio.Session(nil), d.extraCodex...)
 	extraA := append([]studio.Session(nil), d.extraAgy...)
+	extraD := append([]studio.Session(nil), d.extraDsh...)
 	d.mu.Unlock()
 	proj := d.project
 	if proj == "" {
 		proj = "same"
 	}
 	p := d.prefix
-	cpID, apID := p+"proj-c", p+"proj-a"
+	cpID, apID, dpID := p+"proj-c", p+"proj-a", p+"proj-d"
 	session := func(id, pid string) studio.Session {
 		return studio.Session{ID: id, ProjectID: pid, Project: proj, Path: "/work/" + proj, Title: "会话 " + id}
 	}
-	var cList, aList []studio.Session
+	var cList, aList, dList []studio.Session
 	if p != "" {
 		cList = []studio.Session{session(p+"c1", cpID), session(p+"c2", cpID)}
 		aList = []studio.Session{session(p+"a1", apID), session(p+"a2", apID)}
+		dList = []studio.Session{session(p+"d1", dpID), session(p+"d2", dpID)}
 	} else {
 		cList = []studio.Session{session("c1", cpID), session("c2", cpID)}
 		aList = []studio.Session{session("a1", apID), session("a2", apID)}
+		dList = []studio.Session{session("d1", dpID), session("d2", dpID)}
 	}
 	filterProj := func(base []studio.Session, extras []studio.Session, pid string) []studio.Session {
 		out := make([]studio.Session, 0, len(base)+len(extras))
@@ -96,25 +109,31 @@ func (d *fake) Sessions() studio.Catalog {
 	}
 	allC := append(append([]studio.Session(nil), extraC...), cList...)
 	allA := append(append([]studio.Session(nil), extraA...), aList...)
-	return studio.Catalog{
-		Codex: allC,
-		Agy:   allA,
-		CodexProjects: []studio.Project{
+	allD := append(append([]studio.Session(nil), extraD...), dList...)
+	return studio.Catalog{Agents: []studio.AgentCatalog{
+		{ID: studio.Codex, Label: "Codex", Available: true, Sessions: allC, Projects: []studio.Project{
 			{ID: cpID, Name: proj, Path: "/work/" + proj, Sessions: filterProj(cList, extraC, cpID)},
 			{ID: p + "proj-c-empty", Name: "emptyproj", Path: "/work/emptyproj", Sessions: filterProj(nil, extraC, p+"proj-c-empty")},
-		},
-		AgyProjects: []studio.Project{
+		}},
+		{ID: studio.Agy, Label: "Antigravity", CanCreate: true, Available: true, Sessions: allA, Projects: []studio.Project{
 			{ID: apID, Name: proj, Path: "/work/" + proj, Sessions: filterProj(aList, extraA, apID)},
 			{ID: p + "proj-a-empty", Name: "emptyproj", Path: "/work/emptyproj", Sessions: filterProj(nil, extraA, p+"proj-a-empty")},
-		},
-		Errors: map[string]string{},
-	}
+		}},
+		{ID: studio.Dsh, Label: "DSH", CanCreate: true, Available: true, Sessions: allD, Projects: []studio.Project{
+			{ID: dpID, Name: proj, Path: "/work/" + proj, Sessions: filterProj(dList, extraD, dpID)},
+			{ID: p + "proj-d-empty", Name: "emptyproj", Path: "/work/emptyproj", Sessions: filterProj(nil, extraD, p+"proj-d-empty")},
+		}},
+	}}
 }
 func (d *fake) Deliver(to, id, from, body string) studio.Receipt {
 	d.mu.Lock()
 	if to == studio.Agy && d.sidecarOff {
 		d.mu.Unlock()
 		return studio.Receipt{Status: "failed", Detail: "Sidecar 离线"}
+	}
+	if to != studio.Codex && to != studio.Agy && to != studio.Dsh {
+		d.mu.Unlock()
+		return studio.Receipt{Status: "failed", Detail: "无效的桌面消息路由"}
 	}
 	d.sent = append(d.sent, delivery{to, id, from, body})
 	hook := d.onDeliver
@@ -172,17 +191,41 @@ func TestWebAPI(t *testing.T) {
 	call("POST", "rooms", `{"codex_project":"proj-c-empty","antigravity":"a1"}`, 400)
 	call("POST", "rooms", `{}`, 400)
 	call("POST", "rooms", `{"codex":["c1","c2"],"antigravity":"a1"}`, 400)
-	// Single-sided room creation + adding missing member + rejecting modification of bound member.
+	// Generic creation with optional providers: solo Codex, then add, modify and remove members.
 	var solo studio.Room
-	if err := json.Unmarshal([]byte(call("POST", "rooms", `{"codex":"c2","name":"solo"}`, 200)), &solo); err != nil || solo.Codex.ID != "c2" || solo.Agy.ID != "" {
+	if err := json.Unmarshal([]byte(call("POST", "rooms", `{"name":"solo","members":{"codex":{"session_id":"c2"}}}`, 200)), &solo); err != nil || solo.Members["codex"].ID != "c2" || solo.Members["antigravity"].ID != "" || len(solo.Members) != 1 {
 		t.Fatalf("solo create: %+v %v", solo, err)
 	}
-	call("POST", "rooms/"+solo.ID+"/members", `{"side":"codex","session_id":"c1"}`, 409)
-	if err := json.Unmarshal([]byte(call("POST", "rooms/"+solo.ID+"/members", `{"side":"antigravity","session_id":"a2"}`, 200)), &solo); err != nil || solo.Agy.ID != "a2" {
+	// Legacy single-side payload still adds an absent Antigravity member.
+	if err := json.Unmarshal([]byte(call("POST", "rooms/"+solo.ID+"/members", `{"side":"antigravity","session_id":"a2"}`, 200)), &solo); err != nil || solo.Members["antigravity"].ID != "a2" {
 		t.Fatalf("solo add member: %+v %v", solo, err)
 	}
-	call("POST", "rooms/"+solo.ID+"/members", `{"side":"antigravity","session_id":"a1"}`, 409)
+	// Replace the bound Codex conversation and add DSH; initial prompt goes only to the new DSH conversation.
+	if err := json.Unmarshal([]byte(call("POST", "rooms/"+solo.ID+"/members", `{"changes":{"codex":{"session_id":"c1"},"dsh":{"project_id":"proj-d-empty"}},"initial_prompt":"你好 DSH"}`, 200)), &solo); err != nil || solo.Members["codex"].ID != "c1" || solo.Members["antigravity"].ID != "a2" || !strings.HasPrefix(solo.Members["dsh"].ID, "new-dsh-") {
+		t.Fatalf("solo change members: %+v %v", solo, err)
+	}
+	// Remove Agy, then add it back as an existing a1 session.
+	var afterRemove studio.Room
+	if err := json.Unmarshal([]byte(call("POST", "rooms/"+solo.ID+"/members", `{"changes":{"antigravity":{}}}`, 200)), &afterRemove); err != nil || afterRemove.Members["antigravity"].ID != "" || afterRemove.Members["dsh"].ID == "" {
+		t.Fatalf("solo remove member: %+v %v", afterRemove, err)
+	}
+	solo = afterRemove
+	if err := json.Unmarshal([]byte(call("POST", "rooms/"+solo.ID+"/members", `{"changes":{"antigravity":{"session_id":"a1"}}}`, 200)), &solo); err != nil || solo.Members["antigravity"].ID != "a1" {
+		t.Fatalf("solo re-add member: %+v %v", solo, err)
+	}
+	// A session occupied by another active studio cannot be selected.
+	var other studio.Room
+	if err := json.Unmarshal([]byte(call("POST", "rooms", `{"members":{"codex":{"session_id":"c2"}}}`, 200)), &other); err != nil {
+		t.Fatalf("other create: %+v %v", other, err)
+	}
+	check(call("POST", "rooms/"+solo.ID+"/members", `{"changes":{"codex":{"session_id":"c2"}}}`, 409), "占用")
+	call("POST", "rooms/"+other.ID+"/archive", "{}", 200)
+	// Removing the last remaining member is rejected.
+	call("POST", "rooms/"+solo.ID+"/members", `{"changes":{"codex":{},"antigravity":{},"dsh":{}}}`, 400)
 	call("POST", "rooms/"+solo.ID+"/archive", "{}", 200)
+	d.mu.Lock()
+	d.sent = nil
+	d.mu.Unlock()
 	var r studio.Room
 	if err := json.Unmarshal([]byte(call("POST", "rooms", `{"codex":"c1","antigravity":"a1","name":"first"}`, 200)), &r); err != nil {
 		t.Fatal(err)
@@ -194,7 +237,10 @@ func TestWebAPI(t *testing.T) {
 	call("POST", path, `{"from":"codex","to":"antigravity","key":"k","body":"danger"}`, 400)
 	call("POST", path, `{"to":"outside","key":"k","body":"danger"}`, 400)
 	call("POST", path, `{"to":"codex","key":"k","body":" "}`, 400)
-	call("POST", path, `{"to":"codex","key":"k","body":"hello"}`, 200)
+	var firstMsg studio.Message
+	if err := json.Unmarshal([]byte(call("POST", path, `{"to":"codex","key":"k","body":"hello"}`, 200)), &firstMsg); err != nil || firstMsg.ID == 0 {
+		t.Fatalf("first message: %+v %v", firstMsg, err)
+	}
 	call("POST", path, `{"to":"codex","key":"k","body":"hello"}`, 200)
 	call("POST", path, `{"to":"codex","key":"k","body":"different"}`, 409)
 	call("POST", path, `{"to":"antigravity","key":"k","body":"hello"}`, 409)
@@ -211,7 +257,7 @@ func TestWebAPI(t *testing.T) {
 	}
 	call("GET", "rooms/not-found/messages", "", 404)
 	call("GET", path+"?before=0", "", 400)
-	check(call("GET", path+"?before=2", "", 200), "hello")
+	check(call("GET", fmt.Sprintf("%s?before=%d", path, firstMsg.ID+1), "", 200), "hello")
 	call("POST", "rooms/"+r.ID+"/archive", "{}", 200)
 	call("POST", path, `{"to":"codex","key":"k3","body":"new"}`, 404)
 	check(call("GET", path, "", 200), "hi")
@@ -351,7 +397,7 @@ func TestTwoRoomsCLIAndMCP(t *testing.T) {
 	}
 	peers, err := cmd("c1", "peers").CombinedOutput()
 	var got studio.Room
-	if err != nil || json.Unmarshal(peers, &got) != nil || got.ID != r.ID || got.Agy.ID != "a1" || !strings.Contains(string(peers), `"recipients":["user","antigravity"]`) {
+	if err != nil || json.Unmarshal(peers, &got) != nil || got.ID != r.ID || got.Members["antigravity"].ID != "a1" || !strings.Contains(string(peers), `"recipients":["user","antigravity"]`) {
 		t.Fatal(err, string(peers))
 	}
 	for range 2 {
@@ -382,7 +428,7 @@ func TestTwoRoomsCLIAndMCP(t *testing.T) {
 		}
 		return result.Content[0].(*mcp.TextContent).Text
 	}
-	if p := call("a2", "studio_peers", map[string]any{}, true); json.Unmarshal([]byte(p), &got) != nil || got.ID != r2.ID || got.Codex.ID != "c2" || !strings.Contains(p, `"recipients":["user","codex"]`) {
+	if p := call("a2", "studio_peers", map[string]any{}, true); json.Unmarshal([]byte(p), &got) != nil || got.ID != r2.ID || got.Members["codex"].ID != "c2" || !strings.Contains(p, `"recipients":["user","codex"]`) {
 		t.Fatal(p)
 	}
 	args := map[string]any{"request_id": "same", "message": "world"}
@@ -478,7 +524,7 @@ func TestBrowserFixture(t *testing.T) {
 				time.Sleep(30 * time.Millisecond)
 				_, _ = s1.FromAgent(studio.Codex, id, studio.Agy, "a2a-"+uuid.NewString(), "Agent 内部讨论消息")
 				if room, err := s1.Peer(studio.Codex, id); err == nil {
-					_, _ = s1.FromAgent(studio.Agy, room.Agy.ID, studio.User, "a2u-"+uuid.NewString(), "Agent 回复给我的消息")
+					_, _ = s1.FromAgent(studio.Agy, room.Members[studio.Agy].ID, studio.User, "a2u-"+uuid.NewString(), "Agent 回复给我的消息")
 				}
 			}()
 		}
@@ -494,6 +540,45 @@ func TestBrowserFixture(t *testing.T) {
 		}
 		t.Cleanup(func() { s.Close() })
 		return s
+	}
+	const origin = "http://127.0.0.1:22310"
+	center, err := hub.Open(filepath.Join(t.TempDir(), "hub.db"), origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer center.DB.Close()
+	center.Assets = console.Assets()
+	const email = "demo@example.com"
+	if err = center.Allow(email); err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"fixture-login", "fixture-mobile-login"} {
+		sum := sha256.Sum256([]byte(login))
+		if _, err = center.DB.Exec("INSERT INTO codes VALUES (?,?, 'login',unixepoch()+600)", base64.RawURLEncoding.EncodeToString(sum[:]), email); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ln, err := net.Listen("tcp", "0.0.0.0:22310")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go http.Serve(ln, center.Handler())
+	for i, name := range []string{"mini", "air"} {
+		node := openNode(name, name, name+"-", false)
+		if _, err = node.Create(name+" studio", name+"-c1", ""); err != nil {
+			t.Fatal(err)
+		}
+		port := 22311 + i
+		go console.HTTP(fmt.Sprintf("0.0.0.0:%d", port), "fixture-key", node).Spin()
+		code, err := center.Issue(email, "node")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := link.Join(t.Context(), origin, name, code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go link.Connect(t.Context(), cfg, fmt.Sprintf("http://127.0.0.1:%d", port), "fixture-key")
 	}
 	go console.HTTP("0.0.0.0:22308", "alpha-key", openNode("alpha", "alpha", "n1-", false)).Spin()
 	go console.HTTP("0.0.0.0:22309", "beta-key", openNode("beta", "beta", "n2-", true)).Spin()

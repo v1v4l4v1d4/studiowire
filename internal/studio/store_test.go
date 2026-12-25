@@ -1,18 +1,28 @@
 package studio
 
 import (
+	"database/sql"
+	"encoding/json"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type blocked struct{ started, resume chan struct{} }
 
-func (d blocked) Sessions() Catalog {
-	return Catalog{Codex: []Session{{ID: "c"}}, Agy: []Session{{ID: "a"}}}
+func staticCatalog() Catalog {
+	return Catalog{Agents: []AgentCatalog{
+		{ID: Codex, Label: "Codex", Available: true, Sessions: []Session{{ID: "c"}}},
+		{ID: Agy, Label: "Antigravity", CanCreate: true, Available: true, Sessions: []Session{{ID: "a"}}},
+		{ID: Dsh, Label: "DSH", CanCreate: true, Available: true, Sessions: []Session{}},
+	}}
 }
-func (d blocked) Ready() bool { return true }
+
+func (d blocked) Sessions() Catalog { return staticCatalog() }
+func (d blocked) Ready() bool       { return true }
 func (d blocked) CreateSession(provider, projectID, path string) (Session, error) {
 	return Session{ID: "new-" + provider, ProjectID: projectID, Path: path, Title: "未命名对话"}, nil
 }
@@ -65,7 +75,7 @@ func TestArchiveAndRestart(t *testing.T) {
 	if _, err = s.Create("again", "c", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.send(room, Codex, Agy, "new", "text", nil); err != ErrMissing {
+	if _, err = s.send(room, Codex, Agy, []string{Agy}, "new", "text", nil); err != ErrMissing {
 		t.Fatalf("stale room: %v", err)
 	}
 	ms, err := s.History(room.ID, 0)
@@ -78,10 +88,8 @@ type partialDesktop struct {
 	agyErr string
 }
 
-func (d partialDesktop) Sessions() Catalog {
-	return Catalog{Codex: []Session{{ID: "c"}}, Agy: []Session{{ID: "a"}}}
-}
-func (d partialDesktop) Ready() bool { return d.agyErr == "" }
+func (d partialDesktop) Sessions() Catalog { return staticCatalog() }
+func (d partialDesktop) Ready() bool       { return d.agyErr == "" }
 func (d partialDesktop) CreateSession(provider, projectID, path string) (Session, error) {
 	return Session{ID: "new-" + provider, ProjectID: projectID, Path: path, Title: "未命名对话"}, nil
 }
@@ -131,6 +139,7 @@ func TestBroadcastDeliveries(t *testing.T) {
 }
 
 type multiSessionDesktop struct {
+	mu        sync.Mutex
 	delivered []string
 	cTitle    string
 	seq       int
@@ -145,18 +154,22 @@ func (d *multiSessionDesktop) Sessions() Catalog {
 	c2 := Session{ID: "c2", ProjectID: "pc1", Project: "proj-c", Path: "/work/c", Title: "c2 title"}
 	a1 := Session{ID: "a1", ProjectID: "pa1", Project: "proj-a", Path: "/work/a", Title: "a1 title"}
 	a2 := Session{ID: "a2", ProjectID: "pa1", Project: "proj-a", Path: "/work/a", Title: "a2 title"}
-	return Catalog{
-		Codex: []Session{c1, c2},
-		Agy:   []Session{a1, a2},
-		CodexProjects: []Project{
+	d1 := Session{ID: "session-d1", ProjectID: "pd1", Project: "proj-d", Path: "/work/d", Title: "d1 title"}
+	d2 := Session{ID: "session-d2", ProjectID: "pd1", Project: "proj-d", Path: "/work/d", Title: "d2 title"}
+	return Catalog{Agents: []AgentCatalog{
+		{ID: Codex, Label: "Codex", Available: true, Sessions: []Session{c1, c2}, Projects: []Project{
 			{ID: "pc1", Name: "proj-c", Path: "/work/c", Sessions: []Session{c1, c2}},
 			{ID: "pc-empty", Name: "empty-c", Path: "/work/empty-c", Sessions: []Session{}},
-		},
-		AgyProjects: []Project{
+		}},
+		{ID: Agy, Label: "Antigravity", CanCreate: true, Available: true, Sessions: []Session{a1, a2}, Projects: []Project{
 			{ID: "pa1", Name: "proj-a", Path: "/work/a", Sessions: []Session{a1, a2}},
 			{ID: "pa-empty", Name: "empty-a", Path: "/work/empty-a", Sessions: []Session{}},
-		},
-	}
+		}},
+		{ID: Dsh, Label: "DSH", CanCreate: true, Available: true, Sessions: []Session{d1, d2}, Projects: []Project{
+			{ID: "pd1", Name: "proj-d", Path: "/work/d", Sessions: []Session{d1, d2}},
+			{ID: "pd-empty", Name: "empty-d", Path: "/work/empty-d", Sessions: []Session{}},
+		}},
+	}}
 }
 func (d *multiSessionDesktop) Ready() bool { return true }
 func (d *multiSessionDesktop) CreateSession(provider, projectID, path string) (Session, error) {
@@ -169,7 +182,9 @@ func (d *multiSessionDesktop) CreateSession(provider, projectID, path string) (S
 	}, nil
 }
 func (d *multiSessionDesktop) Deliver(to, id, from, body string) Receipt {
+	d.mu.Lock()
 	d.delivered = append(d.delivered, to+":"+body)
+	d.mu.Unlock()
 	return Receipt{Status: "accepted"}
 }
 
@@ -239,20 +254,20 @@ func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
 	}
 	defer s.Close()
 
-	// Create two single-sided Codex rooms (verifies partial unique index allows multiple empty Agy slots).
-	r1, err := s.CreateRoom("", MemberSpec{SessionID: "c1"}, MemberSpec{}, "")
-	if err != nil || r1.Codex.ID != "c1" || r1.Agy.ID != "" || r1.Name != "proj-c" {
+	// Create two single-sided rooms with different providers; absent providers have no row.
+	r1, err := s.CreateRoom("", map[string]MemberSpec{Codex: {SessionID: "c1"}}, "")
+	if err != nil || r1.Members[Codex].ID != "c1" || r1.Members[Agy].ID != "" || len(r1.Members) != 1 || r1.Name != "proj-c" {
 		t.Fatalf("single side r1: %+v %v", r1, err)
 	}
-	// Codex create-new must be rejected; Antigravity create-new is supported with onboarding + initialPrompt.
-	if _, err := s.CreateRoom("禁止Codex新建", MemberSpec{ProjectID: "pc-empty"}, MemberSpec{}, ""); err == nil {
+	// Codex cannot create new; Antigravity and DSH can with onboarding + initialPrompt.
+	if _, err := s.CreateRoom("禁止Codex新建", map[string]MemberSpec{Codex: {ProjectID: "pc-empty"}}, ""); err == nil {
 		t.Fatal("expected error creating new Codex session")
 	}
-	r2, err := s.CreateRoom("单边新建", MemberSpec{}, MemberSpec{ProjectID: "pa-empty"}, "开始初始化任务")
-	if err != nil || r2.Codex.ID != "" || r2.Agy.ID == "" {
+	r2, err := s.CreateRoom("单边新建", map[string]MemberSpec{Agy: {ProjectID: "pa-empty"}}, "开始初始化任务")
+	if err != nil || r2.Members[Codex].ID != "" || r2.Members[Agy].ID == "" || len(r2.Members) != 1 {
 		t.Fatalf("single side create-new r2: %+v %v", r2, err)
 	}
-	// Verify onboarding + initialPrompt went ONLY to the newly created Antigravity session and was recorded cleanly in timeline.
+	// Verify onboarding + initialPrompt went ONLY to the newly created Antigravity session and was recorded cleanly.
 	if len(d.delivered) != 1 || !strings.HasPrefix(d.delivered[0], "antigravity:") || !strings.Contains(d.delivered[0], initHint) || !strings.Contains(d.delivered[0], "开始初始化任务") {
 		t.Fatalf("unexpected onboarding delivery: %+v", d.delivered)
 	}
@@ -261,7 +276,7 @@ func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
 		t.Fatalf("unexpected timeline onboarding msg: %+v", h2)
 	}
 
-	// Single-sided room broadcast targets only the present Codex member; agent send to missing peer fails cleanly.
+	// Single-sided room broadcast targets only its present member; an agent with no peers can only message the user.
 	um, err := s.FromUser(r1.ID, All, "u1", "单人广播")
 	if err != nil || um.To != Codex || len(um.Deliveries) != 1 || um.Deliveries[0].To != Codex {
 		t.Fatalf("single-side user broadcast: %+v %v", um, err)
@@ -270,24 +285,47 @@ func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
 		t.Fatal("expected error sending to missing peer")
 	}
 
-	// Cannot replace already-bound Codex side; CAN add missing Antigravity side (with new session in empty project).
-	if _, err := s.AddMember(r1.ID, Codex, MemberSpec{SessionID: "c2"}, ""); err != ErrConflict {
-		t.Fatalf("expected conflict modifying bound member: %v", err)
-	}
+	// Add the missing Agy member with a new session in an empty project.
 	d.delivered = nil
-	updated, err := s.AddMember(r1.ID, Agy, MemberSpec{ProjectID: "pa-empty"}, "搭档你好")
-	if err != nil || updated.Codex.ID != "c1" || updated.Agy.ID == "" {
+	updated, err := s.UpdateMembers(r1.ID, map[string]MemberSpec{Agy: {ProjectID: "pa-empty"}}, "搭档你好")
+	if err != nil || updated.Members[Codex].ID != "c1" || updated.Members[Agy].ID == "" {
 		t.Fatalf("add missing member failed: %+v %v", updated, err)
 	}
 	if len(d.delivered) != 1 || !strings.HasPrefix(d.delivered[0], "antigravity:") || !strings.Contains(d.delivered[0], "搭档你好") {
 		t.Fatalf("add member onboarding should only target new Agy session: %+v", d.delivered)
 	}
-	// Once both sides are filled, adding again is rejected.
-	if _, err := s.AddMember(r1.ID, Agy, MemberSpec{SessionID: "a1"}, ""); err != ErrConflict {
-		t.Fatalf("expected conflict when room full: %v", err)
+
+	// A bound member's conversation can be replaced; the old session is released.
+	updated, err = s.UpdateMembers(r1.ID, map[string]MemberSpec{Codex: {SessionID: "c2"}}, "")
+	if err != nil || updated.Members[Codex].ID != "c2" || updated.Members[Agy].ID == "" {
+		t.Fatalf("modify bound member failed: %+v %v", updated, err)
+	}
+	if s.isSessionTaken(Codex, "c1") || !s.isSessionTaken(Codex, "c2") {
+		t.Fatalf("session lock was not moved from c1 to c2")
+	}
+	reusedRoom, err := s.CreateRoom("reuse freed", map[string]MemberSpec{Codex: {SessionID: "c1"}}, "")
+	if err != nil {
+		t.Fatalf("expected released c1 to be reusable: %v", err)
 	}
 
-	// Dynamic title sync updates r1.Codex.Title from "未命名对话" to generated title and persists snapshot.
+	// Add a DSH member, then remove it; only changes are applied and the room keeps its other members.
+	updated, err = s.UpdateMembers(r1.ID, map[string]MemberSpec{Dsh: {SessionID: "session-d1"}}, "")
+	if err != nil || updated.Members[Dsh].ID != "session-d1" || len(updated.Members) != 3 {
+		t.Fatalf("add DSH member failed: %+v %v", updated, err)
+	}
+	updated, err = s.UpdateMembers(r1.ID, map[string]MemberSpec{Dsh: {}}, "")
+	if err != nil || updated.Members[Dsh].ID != "" || len(updated.Members) != 2 {
+		t.Fatalf("remove DSH member failed: %+v %v", updated, err)
+	}
+	if s.isSessionTaken(Dsh, "session-d1") {
+		t.Fatal("removed DSH session should be released")
+	}
+	// The last remaining member cannot be removed.
+	if _, err := s.UpdateMembers(r2.ID, map[string]MemberSpec{Agy: {}}, ""); err == nil {
+		t.Fatal("expected error removing the last member")
+	}
+
+	// Dynamic title sync updates the Codex member snapshot for the room bound to c1.
 	d.cTitle = "自动生成的新标题"
 	rooms, err := s.Rooms()
 	if err != nil {
@@ -295,11 +333,11 @@ func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
 	}
 	var synced Room
 	for _, rm := range rooms {
-		if rm.ID == r1.ID {
+		if rm.ID == reusedRoom.ID {
 			synced = rm
 		}
 	}
-	if synced.Codex.Title != "自动生成的新标题" {
+	if synced.Members[Codex].Title != "自动生成的新标题" {
 		t.Fatalf("dynamic title not synced: %+v", synced)
 	}
 
@@ -342,5 +380,190 @@ func TestSingleSideAddMemberCreateNewAndTitleSync(t *testing.T) {
 	}
 	if _, _, err := s.MediaPath(day, file); err != ErrMissing {
 		t.Fatalf("expected media file removed after room delete, got %v", err)
+	}
+}
+
+func TestDSHMemberNewConversationBroadcastAndRouting(t *testing.T) {
+	d := &multiSessionDesktop{}
+	s, err := Open(filepath.Join(t.TempDir(), "db"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	room, err := s.CreateRoom("多 Agent", map[string]MemberSpec{Codex: {SessionID: "c1"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create a new DSH conversation under an existing DSH project.
+	updated, err := s.UpdateMembers(room.ID, map[string]MemberSpec{Dsh: {ProjectID: "pd-empty"}}, "初始化 DSH")
+	if err != nil || updated.Members[Dsh].ID != "dsh-created-1" || updated.Members[Dsh].ProjectID != "pd-empty" || updated.Members[Dsh].Project != "empty-d" {
+		t.Fatalf("create new DSH conversation: %+v %v", updated, err)
+	}
+	if len(d.delivered) != 1 || !strings.HasPrefix(d.delivered[0], "dsh:") || !strings.Contains(d.delivered[0], initHint) || !strings.Contains(d.delivered[0], "初始化 DSH") {
+		t.Fatalf("DSH onboarding should target only new DSH conversation: %+v", d.delivered)
+	}
+	h, _ := s.History(room.ID, 0)
+	if len(h) != 1 || h[0].To != Dsh || h[0].Body != "初始化 DSH" || h[0].Deliveries[0].Status != "accepted" {
+		t.Fatalf("unexpected DSH onboarding history: %+v", h)
+	}
+	// Add Agy existing; order must be Codex, Antigravity, DSH.
+	if _, err := s.UpdateMembers(room.ID, map[string]MemberSpec{Agy: {SessionID: "a1"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A DSH session already active in another room is rejected.
+	holder, err := s.CreateRoom("dsh holder", map[string]MemberSpec{Dsh: {SessionID: "session-d1"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateRoom("conflict", map[string]MemberSpec{Dsh: {SessionID: "session-d1"}}, ""); err != ErrConflict {
+		t.Fatalf("expected DSH session conflict, got %v", err)
+	}
+	if err := s.Archive(holder.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Broadcast reaches all three agents with independent receipts in provider order.
+	d.delivered = nil
+	m, err := s.FromUser(room.ID, All, "b1", "全员广播")
+	if err != nil || m.To != All || len(m.Deliveries) != 3 || m.Deliveries[0].To != Codex || m.Deliveries[1].To != Agy || m.Deliveries[2].To != Dsh || m.Status != "accepted" {
+		t.Fatalf("DSH broadcast: %+v %v", m, err)
+	}
+	got := append([]string(nil), d.delivered...)
+	sort.Strings(got)
+	if len(got) != 3 || !strings.HasPrefix(got[0], "antigravity:") || !strings.HasPrefix(got[1], "codex:") || !strings.HasPrefix(got[2], "dsh:") {
+		t.Fatalf("delivery targets: %+v", d.delivered)
+	}
+	// Targeted DSH message and DSH's own routing: to user, explicit peer, default all other peers.
+	if _, err := s.FromUser(room.ID, Dsh, "d1", "只发给 DSH"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FromAgent(Dsh, "dsh-created-1", User, "u1", "DSH 汇报"); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := s.FromAgent(Dsh, "dsh-created-1", Codex, "p1", "只找 Codex")
+	if err != nil || msg.To != Codex || len(msg.Deliveries) != 1 || msg.Deliveries[0].To != Codex {
+		t.Fatalf("DSH -> Codex routing: %+v %v", msg, err)
+	}
+	bcast, err := s.FromAgent(Dsh, "dsh-created-1", "", "p2", "找所有搭档")
+	if err != nil || bcast.To != All || len(bcast.Deliveries) != 2 || bcast.Deliveries[0].To != Codex || bcast.Deliveries[1].To != Agy {
+		t.Fatalf("DSH default peer routing: %+v %v", bcast, err)
+	}
+	if _, err := s.FromAgent(Dsh, "dsh-created-1", Dsh, "p3", "self"); err == nil {
+		t.Fatal("expected error sending to self")
+	}
+	// Changing DSH to an existing conversation releases the created one.
+	updated, err = s.UpdateMembers(room.ID, map[string]MemberSpec{Dsh: {SessionID: "session-d2"}}, "")
+	if err != nil || updated.Members[Dsh].ID != "session-d2" || s.isSessionTaken(Dsh, "dsh-created-1") || !s.isSessionTaken(Dsh, "session-d2") {
+		t.Fatalf("modify DSH member: %+v %v", updated, err)
+	}
+	// Archived rooms release all members for reuse.
+	if err := s.Archive(room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s.isSessionTaken(Codex, "c1") || s.isSessionTaken(Agy, "a1") || s.isSessionTaken(Dsh, "session-d2") {
+		t.Fatal("archive should release all members")
+	}
+	if _, err := s.UpdateMembers(room.ID, map[string]MemberSpec{Dsh: {SessionID: "session-d1"}}, ""); err != ErrMissing {
+		t.Fatalf("archived room must not be editable: %v", err)
+	}
+}
+
+func TestMigrateLegacyTwoSidedRooms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `CREATE TABLE rooms (
+   id TEXT PRIMARY KEY, name TEXT NOT NULL, c TEXT NOT NULL, a TEXT NOT NULL,
+   snapshots TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
+   created INTEGER NOT NULL DEFAULT 0
+ );
+ CREATE UNIQUE INDEX active_codex ON rooms(c) WHERE archived=0 AND c<>'';
+ CREATE UNIQUE INDEX active_agy ON rooms(a) WHERE archived=0 AND a<>'';
+ CREATE TABLE messages (
+   id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), sender TEXT NOT NULL,
+   recipient TEXT NOT NULL, request_key TEXT NOT NULL, body TEXT NOT NULL,
+   status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', sent INTEGER NOT NULL,
+   images TEXT NOT NULL DEFAULT '[]',
+   UNIQUE(room, sender, request_key)
+ );
+ CREATE TABLE deliveries (
+   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+   recipient TEXT NOT NULL,
+   status TEXT NOT NULL,
+   detail TEXT NOT NULL DEFAULT '',
+   PRIMARY KEY (message_id, recipient)
+ );
+ CREATE TRIGGER added AFTER INSERT ON messages BEGIN
+   UPDATE rooms SET revision=revision+1 WHERE id=NEW.room;
+ END;
+ CREATE TRIGGER changed AFTER UPDATE ON messages BEGIN
+   UPDATE rooms SET revision=revision+1 WHERE id=NEW.room;
+ END;
+ CREATE TRIGGER delivery_added AFTER INSERT ON deliveries BEGIN
+   UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
+ END;
+ CREATE TRIGGER delivery_changed AFTER UPDATE ON deliveries BEGIN
+   UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
+ END;`
+	if _, err := db.Exec(legacy); err != nil {
+		t.Fatal(err)
+	}
+	roomID := "00000000-0000-4000-8000-000000000101"
+	archivedID := "00000000-0000-4000-8000-000000000102"
+	c1 := Session{ID: "c1", ProjectID: "pc", Project: "proj-c", Path: "/work/c", Title: "Codex 旧标题"}
+	a1 := Session{ID: "00000000-0000-4000-8000-000000000011", ProjectID: "pa", Project: "proj-a", Path: "/work/a", Title: "Agy 旧标题"}
+	raw, _ := json.Marshal([2]Session{c1, a1})
+	if _, err := db.Exec("INSERT INTO rooms(id,name,c,a,snapshots,created) VALUES(?,?,?,?,?,?)", roomID, "旧工作室", c1.ID, a1.ID, string(raw), 100); err != nil {
+		t.Fatal(err)
+	}
+	// One-sided active old room and an archived old room must also migrate.
+	if _, err := db.Exec("INSERT INTO rooms(id,name,c,a,snapshots,archived,created) VALUES(?,?,?,?,?,1,?)", archivedID, "旧归档", c1.ID, "", `[{"id":"c1","title":"旧归档会话"}]`, 90); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO messages(room,sender,recipient,request_key,body,status,sent) VALUES(?,?,?,?,?,?,?)", roomID, User, Codex, "k1", "旧消息", "posted", 123); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	d := &multiSessionDesktop{cTitle: "Codex 新标题"}
+	s, err := Open(path, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rooms, err := s.Rooms()
+	if err != nil || len(rooms) != 2 {
+		t.Fatalf("rooms after migration: %+v %v", rooms, err)
+	}
+	var active, archived Room
+	for _, r := range rooms {
+		if r.ID == roomID {
+			active = r
+		} else {
+			archived = r
+		}
+	}
+	if active.Members[Codex].ID != "c1" || active.Members[Agy].ID != a1.ID || active.Members[Codex].Title != "Codex 新标题" || active.Members[Agy].Title != "Agy 旧标题" || archived.Members[Codex].ID != "c1" || archived.Members[Agy].ID != "" || !archived.Archived {
+		t.Fatalf("unexpected migrated rooms: active=%+v archived=%+v", active, archived)
+	}
+	ms, err := s.History(roomID, 0)
+	if err != nil || len(ms) != 1 || ms[0].Body != "旧消息" {
+		t.Fatalf("legacy history lost: %+v %v", ms, err)
+	}
+	// The migrated active Codex session must still be protected by the new uniqueness constraint.
+	if _, err := s.CreateRoom("冲突", map[string]MemberSpec{Codex: {SessionID: "c1"}}, ""); err != ErrConflict {
+		t.Fatalf("migrated session should be taken, got %v", err)
+	}
+	// Once archived, migrated members are released and can be bound to a new room.
+	if err := s.Archive(active.ID); err != nil {
+		t.Fatalf("archive migrated room: %v", err)
+	}
+	if s.isSessionTaken(Agy, a1.ID) {
+		t.Fatal("archived migrated Agy session should be released")
+	}
+	if _, err := s.CreateRoom("复用", map[string]MemberSpec{Codex: {SessionID: "c1"}}, ""); err != nil {
+		t.Fatalf("archived migrated sessions should be reusable: %v", err)
 	}
 }

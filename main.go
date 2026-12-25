@@ -77,7 +77,8 @@ func run(home, dir string) error {
 		if err != nil {
 			return err
 		}
-		d := desktop.New(home, env("CODEX_HOME", filepath.Join(home, ".codex")), bin)
+		d := desktop.NewWithDsh(home, env("CODEX_HOME", filepath.Join(home, ".codex")), bin,
+			env("STUDIOWIRE_DSH_SOCKET", filepath.Join(dir, "dsh.sock")))
 		s, err := studio.Open(filepath.Join(dir, "studio.db"), d)
 		if err != nil {
 			return err
@@ -100,8 +101,8 @@ func run(home, dir string) error {
 		fmt.Print(out)
 		return err
 	}}
-	send := &cobra.Command{Use: "send [--to user|antigravity] [--id key] -- '正文'", Short: "通过 --to user 回复 StudioWire 网页用户，默认发给 Antigravity", Args: cobra.ExactArgs(1)}
-	to := send.Flags().String("to", "antigravity", "收件人，user 对应网页用户 [User]，antigravity 对应搭档")
+	send := &cobra.Command{Use: "send [--to user|antigravity|dsh] [--id key] -- '正文'", Short: "通过 --to user 回复 StudioWire 网页用户，默认发给工作室里其他 Agent", Args: cobra.ExactArgs(1)}
+	to := send.Flags().String("to", "", "收件人：user 对应网页用户 [User]；其他 Agent 填 antigravity、dsh 等 ID；省略时发给所有其他 Agent")
 	key := send.Flags().String("id", "", "同一消息重试时复用的请求 ID")
 	send.RunE = func(cmd *cobra.Command, args []string) error {
 		if *key == "" {

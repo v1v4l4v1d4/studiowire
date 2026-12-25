@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronsUpDown, Pencil, Plus, Radio, Settings2, Trash2 } from 'lucide-react'
 import {
+  agents,
   Mark,
   Modal,
   nonce,
@@ -36,7 +37,7 @@ export function getStickyMention(backendId: string, roomId: string): Agent | nul
   try {
     const raw = JSON.parse(localStorage.getItem(STICKY_KEY) || '{}')
     const v = raw?.[`${backendId}:${roomId}`]
-    return v === 'codex' || v === 'antigravity' ? v : null
+    return (agents as readonly string[]).includes(v) ? (v as Agent) : null
   } catch {
     return null
   }

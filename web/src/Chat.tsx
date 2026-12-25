@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { Fragment, useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { ManageMembers } from './ManageMembers'
 import { MessageBody } from './MessageBody'
 import { Composer, type ComposerHandle, type DraftImage, type MentionTarget } from './Composer'
 import {
@@ -17,13 +18,10 @@ import {
   Maximize,
   Menu,
   Minimize,
-  Plus,
   Trash2,
   TriangleAlert,
-  UserPlus,
 } from 'lucide-react'
 import {
-  agents,
   api,
   apiBlob,
   Avatar,
@@ -141,13 +139,7 @@ function isDelivered(s: DeliveryStatus) {
 
 function messageDeliveries(m: Message): Delivery[] {
   if (m.deliveries && m.deliveries.length > 0) return m.deliveries
-  if (m.to === 'all') {
-    return [
-      { to: 'codex', status: m.status, detail: m.detail },
-      { to: 'antigravity', status: m.status, detail: m.detail },
-    ]
-  }
-  if (m.to === 'codex' || m.to === 'antigravity') {
+  if (m.to === 'codex' || m.to === 'antigravity' || m.to === 'dsh') {
     return [{ to: m.to, status: m.status, detail: m.detail }]
   }
   return []
@@ -436,8 +428,8 @@ function Bubble({
 export function Chat({
   backend,
   room,
+  rooms,
   openMenu,
-  onAddMember,
   onRoomUpdated,
   onRoomDeleted,
   refresh,
@@ -445,15 +437,14 @@ export function Chat({
 }: {
   backend: Backend
   room: Room
+  rooms: Room[]
   openMenu: () => void
-  onAddMember: () => void
   onRoomUpdated: (room: Room) => void
   onRoomDeleted: (roomId: string) => void
   refresh: () => void
   sidecar: boolean
 }) {
   const present = roomAgents(room)
-  const missingSide = agents.find((a) => !room[a]?.id)
   const [filter, setFilter] = useState<MessageFilter>('all')
   const [filterOpen, setFilterOpen] = useState(false)
   const [preview, setPreview] = useState<{ src: string; name: string } | null>(null)
@@ -470,6 +461,7 @@ export function Chat({
   const [titleDraft, setTitleDraft] = useState(room.name)
   const [infoName, setInfoName] = useState(room.name)
   const [infoError, setInfoError] = useState('')
+  const [manageDirty, setManageDirty] = useState(false)
   const [savingTitle, setSavingTitle] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [older, setOlder] = useState(false)
@@ -478,6 +470,7 @@ export function Chat({
   const [loaded, setLoaded] = useState(false)
   const newest = useRef(0)
   const feed = useRef<HTMLDivElement>(null)
+  const dock = useRef<HTMLDivElement>(null)
   const filterRef = useRef<HTMLDivElement>(null)
   const titleInputRef = useRef<HTMLInputElement>(null)
   const committingTitleRef = useRef(false)
@@ -505,6 +498,12 @@ export function Chat({
       titleInputRef.current.select()
     }
   }, [editingTitle])
+
+  function closeManager() {
+    if (manageDirty && !window.confirm('有尚未保存的更改，确定放弃吗？')) return
+    setManageDirty(false)
+    setInfo(false)
+  }
 
   async function renameRoom(rawName: string, onFail: (msg: string) => void): Promise<Room | null> {
     const next = rawName.trim()
@@ -640,7 +639,7 @@ export function Chat({
     }
     const observer = new ResizeObserver(resize)
     observer.observe(feed.current!.firstElementChild!)
-    if (!mobile) observer.observe(el)
+    observer.observe(mobile ? dock.current! : el)
     target.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('resize', resize)
     resize()
@@ -777,6 +776,42 @@ export function Chat({
     )
   const visibleMessages = showPending ? [...filteredMessages, pending] : filteredMessages
 
+  const managerActions = !room.archived ? (
+    confirm ? (
+      <>
+        <span className="footerConfirmText">
+          {present.length === 1
+            ? '释放当前会话，保留工作室历史。'
+            : `释放全部 ${present.length} 个会话，保留工作室历史。`}
+        </span>
+        <button className="primary smallBtn" onClick={archive}>
+          确认归档
+        </button>
+      </>
+    ) : (
+      <button className="bare smallBtn" onClick={() => setConfirm(true)}>
+        <Archive size={16} />
+        归档工作室
+      </button>
+    )
+  ) : confirm ? (
+    <>
+      <span className="footerConfirmText">永久删除该工作室及历史消息，不影响原客户端会话。</span>
+      <button
+        className="primary smallBtn dangerPrimary"
+        disabled={deleting}
+        onClick={() => void removeRoom()}
+      >
+        确认删除
+      </button>
+    </>
+  ) : (
+    <button className="bare smallBtn dangerText" onClick={() => setConfirm(true)}>
+      <Trash2 size={16} />
+      删除工作室
+    </button>
+  )
+
   return (
     <main className="chat">
       <header className="title">
@@ -821,18 +856,6 @@ export function Chat({
         )}
         {room.archived && <span className="badge">已归档</span>}
         <div className="titleTools">
-          {!room.archived && missingSide && (
-            <button
-              type="button"
-              className="bare addTopBtn"
-              aria-label={'添加 ' + label[missingSide]}
-              title={'添加 ' + label[missingSide]}
-              onClick={onAddMember}
-            >
-              <UserPlus size={16} />
-              <span className="addTopText">添加 {label[missingSide]}</span>
-            </button>
-          )}
           <div className="filterWrap" ref={filterRef}>
             <button
               type="button"
@@ -888,11 +911,12 @@ export function Chat({
             onClick={() => {
               setInfoName(room.name)
               setInfoError('')
+              setManageDirty(false)
               setInfo(true)
               setConfirm(false)
             }}
-            aria-label="工作室详情"
-            title="工作室详情"
+            aria-label="管理工作室"
+            title="管理工作室"
           >
             <Ellipsis />
           </button>
@@ -910,9 +934,12 @@ export function Chat({
             {!visibleMessages.length && loaded && (
               <div className="silence">
                 <div className="doodle">
-                  {present.includes('codex') && <Avatar who="codex" />}
-                  {present.length === 2 && <ArrowLeftRight />}
-                  {present.includes('antigravity') && <Avatar who="antigravity" />}
+                  {present.map((a, i) => (
+                    <Fragment key={a}>
+                      {i > 0 && <ArrowLeftRight />}
+                      <Avatar who={a} />
+                    </Fragment>
+                  ))}
                 </div>
                 <h2>
                   {filter === 'mine'
@@ -931,8 +958,8 @@ export function Chat({
                   !room.archived && (
                     <p>
                       {present.length === 1
-                        ? `直接发送即可投递给 ${label[present[0]]}，也可从右上角添加另一位成员。`
-                        : '直接发送会同时投递给两位，输入 @ 可指定单个成员。'}
+                        ? `直接发送即可投递给 ${label[present[0]]}，也可从右上角「…」管理工作室成员。`
+                        : '直接发送会同时投递给所有成员，输入 @ 可指定单个成员。'}
                     </p>
                   )
                 )}
@@ -956,7 +983,7 @@ export function Chat({
           </div>
         </div>
       </div>
-      <div className="dock">
+      <div className="dock" ref={dock}>
         {jump && (
           <button className="jump primary" onClick={bottom}>
             <ArrowDown size={16} />
@@ -1014,9 +1041,6 @@ export function Chat({
               posting={posting}
               onError={setError}
               onPreview={openPreview}
-              onLayoutChange={() => {
-                if (sticky.current) bottom()
-              }}
               onSend={(body, to, imgs, explicitSingle) => void send(body, to, imgs, explicitSingle)}
             />
           </div>
@@ -1030,114 +1054,27 @@ export function Chat({
         </Modal>
       )}
       {info && (
-        <Modal title="工作室详情" close={() => setInfo(false)}>
-          <form
-            className="renameSection"
-            onSubmit={async (e) => {
-              e.preventDefault()
-              setInfoError('')
-              const updated = await renameRoom(infoName, setInfoError)
-              if (updated) setInfoName(updated.name)
+        <Modal title="管理工作室" close={closeManager} className="studioDialog">
+          <ManageMembers
+            backend={backend}
+            room={room}
+            rooms={rooms}
+            name={infoName}
+            onNameChange={setInfoName}
+            onRename={renameRoom}
+            close={() => {
+              setManageDirty(false)
+              setInfo(false)
             }}
-          >
-            <label htmlFor="detail-room-name">工作室名称</label>
-            <div className="renameRow">
-              <input
-                id="detail-room-name"
-                value={infoName}
-                maxLength={100}
-                disabled={savingTitle}
-                placeholder="输入工作室名称"
-                onChange={(e) => setInfoName(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="primary"
-                disabled={savingTitle || !infoName.trim() || infoName.trim() === room.name}
-              >
-                保存名称
-              </button>
-            </div>
-            {infoError && <p role="alert">{infoError}</p>}
-          </form>
-          {agents.map((a) =>
-            room[a]?.id ? (
-              <div className="memberInfo" key={a}>
-                <h3>
-                  <Avatar who={a} />
-                  {label[a]}
-                </h3>
-                <p>{room[a].title}</p>
-                <span>
-                  {room[a].project} · {room[a].path}
-                </span>
-                <small>{a === 'codex' ? 'Session ID' : 'Conversation ID'}</small>
-                <div className="snippet">
-                  <code>{room[a].id}</code>
-                  <CopyText text={room[a].id} />
-                </div>
-              </div>
-            ) : (
-              <div className="memberInfo" key={a}>
-                <h3>
-                  <Avatar who={a} />
-                  {label[a]}
-                </h3>
-                {!room.archived ? (
-                  <button
-                    type="button"
-                    className="bare addMemberBtn"
-                    onClick={() => {
-                      setInfo(false)
-                      onAddMember()
-                    }}
-                  >
-                    <Plus size={16} />
-                    添加 {label[a]} 会话
-                  </button>
-                ) : (
-                  <span>未添加会话</span>
-                )}
-              </div>
-            ),
-          )}
-          <footer>
-            {!room.archived ? (
-              confirm ? (
-                <>
-                  <span>
-                    {present.length === 1
-                      ? '释放当前会话，保留工作室历史。'
-                      : '释放两个会话，保留工作室历史。'}
-                  </span>
-                  <button className="primary" onClick={archive}>
-                    确认归档
-                  </button>
-                </>
-              ) : (
-                <button className="bare" onClick={() => setConfirm(true)}>
-                  <Archive size={16} />
-                  归档工作室
-                </button>
-              )
-            ) : confirm ? (
-              <>
-                <span>永久删除该工作室及历史消息，不影响原客户端会话。</span>
-                <button
-                  className="primary dangerPrimary"
-                  disabled={deleting}
-                  onClick={() => void removeRoom()}
-                >
-                  确认删除
-                </button>
-              </>
-            ) : (
-              <button className="bare dangerText" onClick={() => setConfirm(true)}>
-                <Trash2 size={16} />
-                删除工作室
-              </button>
-            )}
-          </footer>
+            onDirtyChange={setManageDirty}
+            onSaved={(updated) => {
+              setInfoName(updated.name)
+              onRoomUpdated(updated)
+              refresh()
+            }}
+            footerLeading={managerActions}
+          />
+          {infoError && <p role="alert">{infoError}</p>}
         </Modal>
       )}
     </main>

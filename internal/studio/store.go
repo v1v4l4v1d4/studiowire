@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,10 +22,50 @@ import (
 const (
 	Codex    = "codex"
 	Agy      = "antigravity"
+	Dsh      = "dsh"
 	User     = "user"
 	All      = "all"
 	initHint = "请用 studiowire 工具通信。"
 )
+
+// AgentType describes one kind of agent conversation a studio can contain.
+// The slice order is the display and delivery order everywhere.
+type AgentType struct {
+	ID        string
+	Name      string
+	CanCreate bool
+}
+
+var AgentTypes = []AgentType{
+	{ID: Codex, Name: "Codex", CanCreate: false},
+	{ID: Agy, Name: "Antigravity", CanCreate: true},
+	{ID: Dsh, Name: "DSH", CanCreate: true},
+}
+
+func AgentTypeOf(id string) (AgentType, bool) {
+	for _, a := range AgentTypes {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return AgentType{}, false
+}
+
+func AgentName(id string) string {
+	if a, ok := AgentTypeOf(id); ok {
+		return a.Name
+	}
+	return id
+}
+
+func agentRank(id string) int {
+	for i, a := range AgentTypes {
+		if a.ID == id {
+			return i
+		}
+	}
+	return len(AgentTypes)
+}
 
 type Session struct {
 	ID        string `json:"id"`
@@ -41,12 +82,29 @@ type Project struct {
 	Sessions []Session `json:"sessions"`
 }
 
+// AgentCatalog is the project/session tree and capabilities of one agent type.
+type AgentCatalog struct {
+	ID        string    `json:"id"`
+	Label     string    `json:"label"`
+	CanCreate bool      `json:"can_create"`
+	Available bool      `json:"available"`
+	Sessions  []Session `json:"sessions"`
+	Projects  []Project `json:"projects"`
+	Error     string    `json:"error,omitempty"`
+}
+
+// Catalog lists every registered agent type in AgentTypes order.
 type Catalog struct {
-	Codex         []Session         `json:"codex"`
-	Agy           []Session         `json:"antigravity"`
-	CodexProjects []Project         `json:"codex_projects"`
-	AgyProjects   []Project         `json:"antigravity_projects"`
-	Errors        map[string]string `json:"errors"`
+	Agents []AgentCatalog `json:"agents"`
+}
+
+func (c Catalog) Find(id string) (AgentCatalog, bool) {
+	for _, a := range c.Agents {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return AgentCatalog{}, false
 }
 
 type MemberSpec struct {
@@ -58,11 +116,13 @@ func (m MemberSpec) Empty() bool {
 	return strings.TrimSpace(m.SessionID) == "" && strings.TrimSpace(m.ProjectID) == ""
 }
 
+// Members maps a provider ID to its single conversation in the studio.
+type Members map[string]Session
+
 type Room struct {
 	ID             string  `json:"id"`
 	Name           string  `json:"name"`
-	Codex          Session `json:"codex"`
-	Agy            Session `json:"antigravity"`
+	Members        Members `json:"members"`
 	Archived       bool    `json:"archived"`
 	Revision       int64   `json:"revision"`
 	LastTime       int64   `json:"last_time"`
@@ -99,6 +159,9 @@ type Message struct {
 }
 
 type Receipt struct{ Status, Detail string }
+
+// Desktop is the local agent gateway. Implementations expose every provider in
+// Catalog.Agents and route create/deliver by provider ID.
 type Desktop interface {
 	Sessions() Catalog
 	CreateSession(provider, projectID, path string) (Session, error)
@@ -123,59 +186,195 @@ var (
 	filePattern    = regexp.MustCompile(`^[a-f0-9-]{36}\.(png|jpg|gif|webp)$`)
 )
 
+const schemaSQL = `
+CREATE TABLE IF NOT EXISTS rooms (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL, session_id TEXT NOT NULL, snapshot TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (room_id, provider)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_member ON room_members(provider, session_id) WHERE active=1;
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), sender TEXT NOT NULL,
+  recipient TEXT NOT NULL, request_key TEXT NOT NULL, body TEXT NOT NULL,
+  status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', sent INTEGER NOT NULL,
+  images TEXT NOT NULL DEFAULT '[]',
+  UNIQUE(room, sender, request_key)
+);
+CREATE INDEX IF NOT EXISTS history ON messages(room,id);
+CREATE TABLE IF NOT EXISTS deliveries (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  recipient TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (message_id, recipient)
+);
+CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON messages BEGIN
+  UPDATE rooms SET revision=revision+1 WHERE id=NEW.room;
+END;
+CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON messages BEGIN
+  UPDATE rooms SET revision=revision+1 WHERE id=NEW.room;
+END;
+CREATE TRIGGER IF NOT EXISTS delivery_added AFTER INSERT ON deliveries BEGIN
+  UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS delivery_changed AFTER UPDATE ON deliveries BEGIN
+  UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
+END;
+UPDATE deliveries SET status='unknown', detail='服务在发送期间退出，请先核对收件会话' WHERE status='sending';
+UPDATE messages SET status='unknown', detail='服务在发送期间退出，请先核对收件会话' WHERE status='sending';
+`
+
+// legacyRoom is the old fixed two-member (Codex + Antigravity) room shape.
+type legacyRoom struct {
+	id, name, c, a, snapshots string
+	archived                  int
+	revision, created         int64
+}
+
+// migrateLegacy converts pre-abstraction rooms (c/a/snapshots columns) into
+// rooms plus room_members without losing existing rooms or message history.
+func migrateLegacy(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(rooms)")
+	if err != nil {
+		return err
+	}
+	legacy := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "c" {
+			legacy = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || !legacy {
+		return err
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys=OFF"); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	old := []legacyRoom{}
+	rows, err = tx.Query("SELECT id,name,c,a,snapshots,archived,revision,created FROM rooms")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var r legacyRoom
+		var archived int
+		if err := rows.Scan(&r.id, &r.name, &r.c, &r.a, &r.snapshots, &archived, &r.revision, &r.created); err != nil {
+			rows.Close()
+			return err
+		}
+		r.archived = archived
+		old = append(old, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Old triggers on messages reference rooms; drop them before replacing the
+	// table. Open's schemaSQL recreates the current triggers afterwards.
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS active_codex;
+ DROP INDEX IF EXISTS active_agy;
+ DROP TRIGGER IF EXISTS added;
+ DROP TRIGGER IF EXISTS changed;
+ DROP TRIGGER IF EXISTS delivery_added;
+ DROP TRIGGER IF EXISTS delivery_changed;
+ DROP TABLE IF EXISTS rooms_v2;
+ DROP TABLE IF EXISTS room_members`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TABLE rooms_v2 (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE room_members (
+  room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL, session_id TEXT NOT NULL, snapshot TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (room_id, provider)
+)`); err != nil {
+		return err
+	}
+	insertMember := func(roomID, provider, sessionID string, sess Session, active int) error {
+		raw, _ := json.Marshal(sess)
+		_, err := tx.Exec("INSERT INTO room_members(room_id,provider,session_id,snapshot,active) VALUES(?,?,?,?,?)", roomID, provider, sessionID, string(raw), active)
+		return err
+	}
+	for _, r := range old {
+		if _, err := tx.Exec("INSERT INTO rooms_v2(id,name,archived,revision,created) VALUES(?,?,?,?,?)", r.id, r.name, r.archived, r.revision, r.created); err != nil {
+			return err
+		}
+		var pair [2]Session
+		_ = json.Unmarshal([]byte(r.snapshots), &pair)
+		if pair[0].ID == "" && r.c != "" {
+			pair[0].ID = r.c
+		}
+		if pair[1].ID == "" && r.a != "" {
+			pair[1].ID = r.a
+		}
+		active := 1
+		if r.archived != 0 {
+			active = 0
+		}
+		if pair[0].ID != "" {
+			if err := insertMember(r.id, Codex, pair[0].ID, pair[0], active); err != nil {
+				return err
+			}
+		}
+		if pair[1].ID != "" {
+			if err := insertMember(r.id, Agy, pair[1].ID, pair[1], active); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec("DROP TABLE rooms; ALTER TABLE rooms_v2 RENAME TO rooms"); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, err = db.Exec("PRAGMA foreign_keys=ON")
+	return err
+}
+
 func Open(path string, d Desktop) (*Service, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`PRAGMA foreign_keys=ON;
- PRAGMA busy_timeout=5000;
- PRAGMA journal_mode=WAL;
- DROP TABLE IF EXISTS web_sessions;
- CREATE TABLE IF NOT EXISTS rooms (
-   id TEXT PRIMARY KEY, name TEXT NOT NULL, c TEXT NOT NULL, a TEXT NOT NULL,
-   snapshots TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
-   created INTEGER NOT NULL DEFAULT 0
- );
- DROP INDEX IF EXISTS active_codex;
- DROP INDEX IF EXISTS active_agy;
- CREATE UNIQUE INDEX IF NOT EXISTS active_codex ON rooms(c) WHERE archived=0 AND c<>'';
- CREATE UNIQUE INDEX IF NOT EXISTS active_agy ON rooms(a) WHERE archived=0 AND a<>'';
- CREATE TABLE IF NOT EXISTS messages (
-   id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), sender TEXT NOT NULL,
-   recipient TEXT NOT NULL, request_key TEXT NOT NULL, body TEXT NOT NULL,
-   status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', sent INTEGER NOT NULL,
-   images TEXT NOT NULL DEFAULT '[]',
-   UNIQUE(room, sender, request_key)
- );
- CREATE INDEX IF NOT EXISTS history ON messages(room,id);
- CREATE TABLE IF NOT EXISTS deliveries (
-   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-   recipient TEXT NOT NULL,
-   status TEXT NOT NULL,
-   detail TEXT NOT NULL DEFAULT '',
-   PRIMARY KEY (message_id, recipient)
- );
- CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON messages BEGIN
-   UPDATE rooms SET revision=revision+1 WHERE id=NEW.room;
- END;
- CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON messages BEGIN
-   UPDATE rooms SET revision=revision+1 WHERE id=NEW.room;
- END;
- CREATE TRIGGER IF NOT EXISTS delivery_added AFTER INSERT ON deliveries BEGIN
-   UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
- END;
- CREATE TRIGGER IF NOT EXISTS delivery_changed AFTER UPDATE ON deliveries BEGIN
-   UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
- END;
- UPDATE deliveries SET status='unknown', detail='服务在发送期间退出，请先核对收件会话' WHERE status='sending';
- UPDATE messages SET status='unknown', detail='服务在发送期间退出，请先核对收件会话' WHERE status='sending';`)
-	if err != nil {
+	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
 		db.Close()
 		return nil, err
 	}
-	_, _ = db.Exec("ALTER TABLE rooms ADD COLUMN created INTEGER NOT NULL DEFAULT 0")
+	if err := migrateLegacy(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(schemaSQL); err != nil {
+		db.Close()
+		return nil, err
+	}
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]'")
 	absBase, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
@@ -217,52 +416,86 @@ func lookupProject(projects []Project, id string) (Project, error) {
 	return Project{}, errors.New("请选择列表中带有效目录的项目")
 }
 
-func (s *Service) isSessionTaken(side, sessionID string) bool {
+func (s *Service) isSessionTaken(provider, sessionID string) bool {
 	if sessionID == "" {
 		return false
 	}
-	col := "c"
-	if side == Agy {
-		col = "a"
-	}
 	var one int
-	return s.db.QueryRow("SELECT 1 FROM rooms WHERE archived=0 AND "+col+"=?", sessionID).Scan(&one) == nil
+	return s.db.QueryRow("SELECT 1 FROM room_members WHERE active=1 AND provider=? AND session_id=?", provider, sessionID).Scan(&one) == nil
 }
 
-func (s *Service) resolveSpec(side string, spec MemberSpec, catalog Catalog) (Session, bool, error) {
+func normalizeSpecs(specs map[string]MemberSpec) (map[string]MemberSpec, error) {
+	out := map[string]MemberSpec{}
+	for raw, spec := range specs {
+		provider := strings.ToLower(strings.TrimSpace(raw))
+		if _, ok := AgentTypeOf(provider); !ok {
+			return nil, errors.New("不支持的会话类型")
+		}
+		spec.SessionID = strings.TrimSpace(spec.SessionID)
+		spec.ProjectID = strings.TrimSpace(spec.ProjectID)
+		if spec.SessionID != "" && spec.ProjectID != "" {
+			return nil, errors.New("同一侧不能同时选择已有会话和新建会话")
+		}
+		if spec.Empty() {
+			continue
+		}
+		out[provider] = spec
+	}
+	return out, nil
+}
+
+// validateSpec checks one spec without creating a conversation.
+func (s *Service) validateSpec(provider string, spec MemberSpec, catalog Catalog) error {
+	ac, ok := catalog.Find(provider)
+	if !ok {
+		return errors.New("不支持的会话类型")
+	}
 	spec.SessionID = strings.TrimSpace(spec.SessionID)
 	spec.ProjectID = strings.TrimSpace(spec.ProjectID)
 	if spec.SessionID != "" && spec.ProjectID != "" {
-		return Session{}, false, errors.New("同一侧不能同时选择已有会话和新建会话")
+		return errors.New("同一侧不能同时选择已有会话和新建会话")
 	}
+	if ac.Error != "" {
+		return errors.New(ac.Error)
+	}
+	if spec.ProjectID != "" {
+		if !ac.CanCreate {
+			return errors.New(AgentName(provider) + " 仅支持选择已有会话")
+		}
+		if _, err := lookupProject(ac.Projects, spec.ProjectID); err != nil {
+			return err
+		}
+		return nil
+	}
+	sess, err := lookupSession(ac.Sessions, ac.Projects, spec.SessionID)
+	if err != nil {
+		return err
+	}
+	if s.isSessionTaken(provider, sess.ID) {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (s *Service) resolveSpec(provider string, spec MemberSpec, catalog Catalog) (Session, bool, error) {
+	spec.SessionID = strings.TrimSpace(spec.SessionID)
+	spec.ProjectID = strings.TrimSpace(spec.ProjectID)
 	if spec.Empty() {
 		return Session{}, false, nil
 	}
-	if side == Codex && spec.ProjectID != "" {
-		return Session{}, false, errors.New("Codex 仅支持选择已有会话")
+	if err := s.validateSpec(provider, spec, catalog); err != nil {
+		return Session{}, false, err
 	}
-	if errMsg := catalog.Errors[side]; errMsg != "" {
-		return Session{}, false, errors.New(errMsg)
-	}
-	sessions, projects := catalog.Codex, catalog.CodexProjects
-	if side == Agy {
-		sessions, projects = catalog.Agy, catalog.AgyProjects
-	}
+	ac, _ := catalog.Find(provider)
 	if spec.SessionID != "" {
-		sess, err := lookupSession(sessions, projects, spec.SessionID)
-		if err != nil {
-			return Session{}, false, err
-		}
-		if s.isSessionTaken(side, sess.ID) {
-			return Session{}, false, ErrConflict
-		}
-		return sess, false, nil
+		sess, err := lookupSession(ac.Sessions, ac.Projects, spec.SessionID)
+		return sess, false, err
 	}
-	proj, err := lookupProject(projects, spec.ProjectID)
+	proj, err := lookupProject(ac.Projects, spec.ProjectID)
 	if err != nil {
 		return Session{}, false, err
 	}
-	created, err := s.Desktop.CreateSession(side, proj.ID, proj.Path)
+	created, err := s.Desktop.CreateSession(provider, proj.ID, proj.Path)
 	if err != nil {
 		return Session{}, false, err
 	}
@@ -282,150 +515,275 @@ func (s *Service) resolveSpec(side string, spec MemberSpec, catalog Catalog) (Se
 	return created, true, nil
 }
 
-func (s *Service) Create(name, c, a string) (Room, error) {
-	return s.CreateRoom(name, MemberSpec{SessionID: c}, MemberSpec{SessionID: a}, "")
+func defaultRoomName(members Members) string {
+	names := []string{}
+	for _, at := range AgentTypes {
+		sess, ok := members[at.ID]
+		if !ok || sess.Project == "" {
+			continue
+		}
+		seen := false
+		for _, n := range names {
+			if n == sess.Project {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			names = append(names, sess.Project)
+		}
+	}
+	if len(names) == 0 {
+		return "未命名工作室"
+	}
+	return strings.Join(names, " × ")
 }
 
-func (s *Service) CreateRoom(name string, cSpec, aSpec MemberSpec, initialPrompt string) (Room, error) {
-	if cSpec.Empty() && aSpec.Empty() {
+func validRoomName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if utf8.RuneCountInString(name) > 100 || strings.ContainsRune(name, 0) {
+		return "", errors.New("工作室名称最长 100 字")
+	}
+	return name, nil
+}
+
+func validPrompt(prompt string) error {
+	if utf8.RuneCountInString(prompt) > 12000 || strings.ContainsRune(prompt, 0) {
+		return errors.New("初始 Prompt 最长 12000 字")
+	}
+	return nil
+}
+
+// Create creates a two-sided room; it is kept for older callers and tests.
+func (s *Service) Create(name, c, a string) (Room, error) {
+	specs := map[string]MemberSpec{}
+	if strings.TrimSpace(c) != "" {
+		specs[Codex] = MemberSpec{SessionID: c}
+	}
+	if strings.TrimSpace(a) != "" {
+		specs[Agy] = MemberSpec{SessionID: a}
+	}
+	return s.CreateRoom(name, specs, "")
+}
+
+func (s *Service) CreateRoom(name string, specs map[string]MemberSpec, initialPrompt string) (Room, error) {
+	normalized, err := normalizeSpecs(specs)
+	if err != nil {
+		return Room{}, err
+	}
+	if len(normalized) == 0 {
 		return Room{}, errors.New("请至少选择或新建一个会话")
 	}
-	if utf8.RuneCountInString(initialPrompt) > 12000 || strings.ContainsRune(initialPrompt, 0) {
-		return Room{}, errors.New("初始 Prompt 最长 12000 字")
+	if err := validPrompt(initialPrompt); err != nil {
+		return Room{}, err
 	}
 	catalog := s.Desktop.Sessions()
-	// Pre-validate existing session conflicts before spawning a new session on the other side.
-	if id := strings.TrimSpace(cSpec.SessionID); id != "" {
-		if msg := catalog.Errors[Codex]; msg != "" {
-			return Room{}, errors.New(msg)
-		}
-		if _, err := lookupSession(catalog.Codex, catalog.CodexProjects, id); err != nil {
-			return Room{}, err
-		}
-		if s.isSessionTaken(Codex, id) {
-			return Room{}, ErrConflict
-		}
-	}
-	if id := strings.TrimSpace(aSpec.SessionID); id != "" {
-		if msg := catalog.Errors[Agy]; msg != "" {
-			return Room{}, errors.New(msg)
-		}
-		if _, err := lookupSession(catalog.Agy, catalog.AgyProjects, id); err != nil {
-			return Room{}, err
-		}
-		if s.isSessionTaken(Agy, id) {
-			return Room{}, ErrConflict
-		}
-	}
-
-	cs, newC, err := s.resolveSpec(Codex, cSpec, catalog)
-	if err != nil {
-		return Room{}, err
-	}
-	as, newA, err := s.resolveSpec(Agy, aSpec, catalog)
-	if err != nil {
-		return Room{}, err
-	}
-
-	name = strings.TrimSpace(name)
-	if name == "" {
-		switch {
-		case cs.ID != "" && as.ID != "":
-			name = cs.Project
-			if cs.Project != as.Project {
-				name += " × " + as.Project
+	// Validate every requested member before creating anything.
+	for _, at := range AgentTypes {
+		if spec, ok := normalized[at.ID]; ok {
+			if err := s.validateSpec(at.ID, spec, catalog); err != nil {
+				return Room{}, err
 			}
-		case cs.ID != "":
-			name = cs.Project
-		default:
-			name = as.Project
 		}
 	}
-	if utf8.RuneCountInString(name) > 100 {
-		return Room{}, errors.New("工作室名称最长 100 字")
+	members := Members{}
+	newMembers := []string{}
+	for _, at := range AgentTypes {
+		spec, ok := normalized[at.ID]
+		if !ok {
+			continue
+		}
+		sess, isNew, err := s.resolveSpec(at.ID, spec, catalog)
+		if err != nil {
+			return Room{}, err
+		}
+		members[at.ID] = sess
+		if isNew {
+			newMembers = append(newMembers, at.ID)
+		}
 	}
-
-	now := time.Now().UnixMilli()
-	room := Room{ID: uuid.NewString(), Name: name, Codex: cs, Agy: as, LastTime: now}
-	raw, _ := json.Marshal([2]Session{cs, as})
-	res, err := s.db.Exec(
-		"INSERT INTO rooms(id,name,c,a,snapshots,created) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-		room.ID, name, cs.ID, as.ID, string(raw), now,
-	)
+	name, err = validRoomName(name)
 	if err != nil {
 		return Room{}, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return Room{}, ErrConflict
+	if name == "" {
+		name = defaultRoomName(members)
 	}
-
-	if newC || newA {
-		initTo := All
-		if newC && !newA {
-			initTo = Codex
-		} else if newA && !newC {
-			initTo = Agy
+	now := time.Now().UnixMilli()
+	room := Room{ID: uuid.NewString(), Name: name, Members: members, LastTime: now}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Room{}, err
+	}
+	if _, err = tx.Exec("INSERT INTO rooms(id,name,created) VALUES(?,?,?)", room.ID, name, now); err != nil {
+		_ = tx.Rollback()
+		return Room{}, err
+	}
+	for _, at := range AgentTypes {
+		sess, ok := members[at.ID]
+		if !ok {
+			continue
 		}
-		_ = s.dispatchOnboarding(room, initTo, initialPrompt)
-		if updated, err := readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", room.ID)); err == nil {
-			room = updated
+		raw, _ := json.Marshal(sess)
+		if _, err = tx.Exec("INSERT INTO room_members(room_id,provider,session_id,snapshot,active) VALUES(?,?,?,?,1)", room.ID, at.ID, sess.ID, string(raw)); err != nil {
+			_ = tx.Rollback()
+			if strings.Contains(strings.ToLower(err.Error()), "unique") {
+				return Room{}, ErrConflict
+			}
+			return Room{}, err
 		}
 	}
-	return room, nil
+	if err = tx.Commit(); err != nil {
+		return Room{}, err
+	}
+	if len(newMembers) > 0 {
+		_ = s.dispatchOnboarding(room, newMembers, initialPrompt)
+	}
+	return s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", room.ID))
 }
 
 func (s *Service) AddMember(roomID, side string, spec MemberSpec, initialPrompt string) (Room, error) {
-	side = strings.ToLower(strings.TrimSpace(side))
-	if side != Codex && side != Agy {
-		return Room{}, errors.New("无效的成员类型")
-	}
-	if spec.Empty() {
-		return Room{}, errors.New("请选择或新建一个会话")
-	}
-	if utf8.RuneCountInString(initialPrompt) > 12000 || strings.ContainsRune(initialPrompt, 0) {
-		return Room{}, errors.New("初始 Prompt 最长 12000 字")
-	}
-	room, err := readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
-	if err != nil {
-		return Room{}, err
-	}
-	if (side == Codex && room.Codex.ID != "") || (side == Agy && room.Agy.ID != "") {
-		return Room{}, ErrConflict
-	}
-
-	catalog := s.Desktop.Sessions()
-	sess, isNew, err := s.resolveSpec(side, spec, catalog)
-	if err != nil {
-		return Room{}, err
-	}
-
-	pair := [2]Session{room.Codex, room.Agy}
-	col := "c"
-	if side == Codex {
-		pair[0] = sess
-	} else {
-		pair[1] = sess
-		col = "a"
-	}
-	raw, _ := json.Marshal(pair)
-	res, err := s.db.Exec(
-		"UPDATE rooms SET "+col+"=?, snapshots=?, revision=revision+1 WHERE id=? AND archived=0 AND "+col+"=''",
-		sess.ID, string(raw), room.ID,
-	)
-	if err != nil {
-		return Room{}, ErrConflict
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return Room{}, ErrConflict
-	}
-	room.Codex, room.Agy = pair[0], pair[1]
-	if isNew {
-		_ = s.dispatchOnboarding(room, side, initialPrompt)
-	}
-	return readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", room.ID))
+	return s.UpdateMembers(roomID, map[string]MemberSpec{side: spec}, initialPrompt)
 }
 
-func (s *Service) dispatchOnboarding(room Room, to, initialPrompt string) error {
+type memberChange struct {
+	provider string
+	remove   bool
+	spec     MemberSpec
+	session  Session
+	isNew    bool
+}
+
+// UpdateMembers applies a partial map of member changes: an omitted provider
+// stays as it is, an empty spec removes its conversation, and a session or
+// project spec adds or replaces it. New sessions are only created after every
+// change validates, and initialPrompt is delivered only to newly created ones.
+func (s *Service) UpdateMembers(roomID string, changes map[string]MemberSpec, initialPrompt string) (Room, error) {
+	if err := validPrompt(initialPrompt); err != nil {
+		return Room{}, err
+	}
+	normalized := map[string]MemberSpec{}
+	for raw, spec := range changes {
+		provider := strings.ToLower(strings.TrimSpace(raw))
+		if _, ok := AgentTypeOf(provider); !ok {
+			return Room{}, errors.New("无效的成员类型")
+		}
+		spec.SessionID = strings.TrimSpace(spec.SessionID)
+		spec.ProjectID = strings.TrimSpace(spec.ProjectID)
+		if spec.SessionID != "" && spec.ProjectID != "" {
+			return Room{}, errors.New("同一侧不能同时选择已有会话和新建会话")
+		}
+		normalized[provider] = spec
+	}
+	room, err := s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
+	if err != nil {
+		return Room{}, err
+	}
+	catalog := s.Desktop.Sessions()
+	ops := []*memberChange{}
+	for _, at := range AgentTypes {
+		spec, changed := normalized[at.ID]
+		if !changed {
+			continue
+		}
+		current, has := room.Members[at.ID]
+		if spec.Empty() {
+			if has {
+				ops = append(ops, &memberChange{provider: at.ID, remove: true})
+			}
+			continue
+		}
+		if has && spec.ProjectID == "" && spec.SessionID == current.ID {
+			continue
+		}
+		if err := s.validateSpec(at.ID, spec, catalog); err != nil {
+			return Room{}, err
+		}
+		ops = append(ops, &memberChange{provider: at.ID, spec: spec})
+	}
+	if len(ops) == 0 {
+		return room, nil
+	}
+	remaining := len(room.Members)
+	for _, op := range ops {
+		if op.remove {
+			remaining--
+		} else if _, has := room.Members[op.provider]; !has {
+			remaining++
+		}
+	}
+	if remaining == 0 {
+		return Room{}, errors.New("工作室至少保留一个 Agent 会话")
+	}
+	for _, op := range ops {
+		if op.remove {
+			continue
+		}
+		sess, isNew, err := s.resolveSpec(op.provider, op.spec, catalog)
+		if err != nil {
+			return Room{}, err
+		}
+		op.session, op.isNew = sess, isNew
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Room{}, err
+	}
+	dirty := false
+	for _, op := range ops {
+		if op.remove {
+			res, e := tx.Exec("DELETE FROM room_members WHERE room_id=? AND provider=?", room.ID, op.provider)
+			if e != nil {
+				_ = tx.Rollback()
+				return Room{}, e
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				dirty = true
+			}
+			continue
+		}
+		raw, _ := json.Marshal(op.session)
+		res, e := tx.Exec("UPDATE room_members SET session_id=?,snapshot=?,active=1 WHERE room_id=? AND provider=?", op.session.ID, string(raw), room.ID, op.provider)
+		if e != nil {
+			_ = tx.Rollback()
+			if strings.Contains(strings.ToLower(e.Error()), "unique") {
+				return Room{}, ErrConflict
+			}
+			return Room{}, e
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			if _, e = tx.Exec("INSERT INTO room_members(room_id,provider,session_id,snapshot,active) VALUES(?,?,?,?,1)", room.ID, op.provider, op.session.ID, string(raw)); e != nil {
+				_ = tx.Rollback()
+				if strings.Contains(strings.ToLower(e.Error()), "unique") {
+					return Room{}, ErrConflict
+				}
+				return Room{}, e
+			}
+		}
+		dirty = true
+	}
+	if dirty {
+		if _, err = tx.Exec("UPDATE rooms SET revision=revision+1 WHERE id=?", room.ID); err != nil {
+			_ = tx.Rollback()
+			return Room{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return Room{}, err
+	}
+	newMembers := []string{}
+	for _, op := range ops {
+		if op.isNew {
+			newMembers = append(newMembers, op.provider)
+		}
+	}
+	if len(newMembers) > 0 {
+		_ = s.dispatchOnboarding(room, newMembers, initialPrompt)
+	}
+	return s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", room.ID))
+}
+
+func (s *Service) dispatchOnboarding(room Room, targets []string, initialPrompt string) error {
 	clean := strings.TrimSpace(initialPrompt)
 	displayBody := initHint
 	wirePrefix := ""
@@ -433,31 +791,63 @@ func (s *Service) dispatchOnboarding(room Room, to, initialPrompt string) error 
 		displayBody = clean
 		wirePrefix = initHint + "\n\n"
 	}
-	_, err := s.sendWithPrefix(room, User, to, "init-"+uuid.NewString(), displayBody, wirePrefix, nil)
-	return err
+	for _, target := range targets {
+		if _, err := s.sendWithPrefix(room, User, target, []string{target}, "init-"+uuid.NewString(), displayBody, wirePrefix, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-const roomSQL = `SELECT r.id,r.name,r.snapshots,r.archived,r.revision,
+const roomSQL = `SELECT r.id,r.name,r.archived,r.revision,
  COALESCE((SELECT MAX(m.sent) FROM messages m WHERE m.room=r.id), r.created) AS last_time,
  COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.room=r.id AND m.sender<>'user'), 0) AS last_incoming_id
  FROM rooms r`
 
 type scanner interface{ Scan(...any) error }
 
-func readRoom(r scanner) (Room, error) {
+func scanRoomBase(r scanner) (Room, error) {
 	var room Room
-	var raw string
-	if err := r.Scan(&room.ID, &room.Name, &raw, &room.Archived, &room.Revision, &room.LastTime, &room.LastIncomingID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Room{}, ErrMissing
+	err := r.Scan(&room.ID, &room.Name, &room.Archived, &room.Revision, &room.LastTime, &room.LastIncomingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Room{}, ErrMissing
+	}
+	room.Members = Members{}
+	return room, err
+}
+
+func (s *Service) attachMembers(room *Room) error {
+	room.Members = Members{}
+	rows, err := s.db.Query("SELECT provider,session_id,snapshot FROM room_members WHERE room_id=?", room.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var provider, sessionID, raw string
+		if err := rows.Scan(&provider, &sessionID, &raw); err != nil {
+			return err
 		}
+		var sess Session
+		if err := json.Unmarshal([]byte(raw), &sess); err != nil {
+			sess = Session{ID: sessionID}
+		}
+		if sess.ID == "" {
+			sess.ID = sessionID
+		}
+		room.Members[provider] = sess
+	}
+	return rows.Err()
+}
+
+func (s *Service) readRoom(r scanner) (Room, error) {
+	room, err := scanRoomBase(r)
+	if err != nil {
 		return Room{}, err
 	}
-	var pair [2]Session
-	if err := json.Unmarshal([]byte(raw), &pair); err != nil {
+	if err := s.attachMembers(&room); err != nil {
 		return Room{}, err
 	}
-	room.Codex, room.Agy = pair[0], pair[1]
 	return room, nil
 }
 
@@ -480,7 +870,7 @@ func (s *Service) Rooms() ([]Room, error) {
 	rooms := []Room{}
 	hasActive := false
 	for rows.Next() {
-		r, err := readRoom(rows)
+		r, err := scanRoomBase(rows)
 		if err != nil {
 			rows.Close()
 			return nil, err
@@ -494,37 +884,37 @@ func (s *Service) Rooms() ([]Room, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
+	for i := range rooms {
+		if err := s.attachMembers(&rooms[i]); err != nil {
+			return nil, err
+		}
+	}
 	if hasActive && s.Desktop != nil {
 		catalog := s.Desktop.Sessions()
-		cTitles := make(map[string]string, len(catalog.Codex))
-		for _, sess := range catalog.Codex {
-			cTitles[sess.ID] = sess.Title
-		}
-		aTitles := make(map[string]string, len(catalog.Agy))
-		for _, sess := range catalog.Agy {
-			aTitles[sess.ID] = sess.Title
+		titles := map[string]map[string]string{}
+		for _, ac := range catalog.Agents {
+			m := make(map[string]string, len(ac.Sessions))
+			for _, sess := range ac.Sessions {
+				m[sess.ID] = sess.Title
+			}
+			for _, p := range ac.Projects {
+				for _, sess := range p.Sessions {
+					m[sess.ID] = sess.Title
+				}
+			}
+			titles[ac.ID] = m
 		}
 		for i := range rooms {
 			if rooms[i].Archived {
 				continue
 			}
-			dirty := false
-			if id := rooms[i].Codex.ID; id != "" {
-				if next, ok := freshTitle(rooms[i].Codex.Title, cTitles[id]); ok {
-					rooms[i].Codex.Title = next
-					dirty = true
+			for provider, sess := range rooms[i].Members {
+				if next, ok := freshTitle(sess.Title, titles[provider][sess.ID]); ok {
+					sess.Title = next
+					rooms[i].Members[provider] = sess
+					raw, _ := json.Marshal(sess)
+					_, _ = s.db.Exec("UPDATE room_members SET snapshot=? WHERE room_id=? AND provider=?", string(raw), rooms[i].ID, provider)
 				}
-			}
-			if id := rooms[i].Agy.ID; id != "" {
-				if next, ok := freshTitle(rooms[i].Agy.Title, aTitles[id]); ok {
-					rooms[i].Agy.Title = next
-					dirty = true
-				}
-			}
-			if dirty {
-				raw, _ := json.Marshal([2]Session{rooms[i].Codex, rooms[i].Agy})
-				_, _ = s.db.Exec("UPDATE rooms SET snapshots=? WHERE id=?", string(raw), rooms[i].ID)
 			}
 		}
 	}
@@ -536,8 +926,8 @@ func (s *Service) Rename(id, name string) (Room, error) {
 	if name == "" {
 		return Room{}, errors.New("工作室名称不能为空")
 	}
-	if utf8.RuneCountInString(name) > 100 || strings.ContainsRune(name, 0) {
-		return Room{}, errors.New("工作室名称最长 100 字")
+	if _, err := validRoomName(name); err != nil {
+		return Room{}, err
 	}
 	res, err := s.db.Exec("UPDATE rooms SET name=? WHERE id=?", name, id)
 	if err != nil {
@@ -546,11 +936,16 @@ func (s *Service) Rename(id, name string) (Room, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Room{}, ErrMissing
 	}
-	return readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", id))
+	return s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", id))
 }
 
 func (s *Service) Archive(id string) error {
-	res, err := s.db.Exec(`UPDATE rooms SET archived=1 WHERE id=? AND archived=0
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE rooms SET archived=1 WHERE id=? AND archived=0
  AND NOT EXISTS(SELECT 1 FROM messages WHERE room=? AND status='sending')
  AND NOT EXISTS(SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE m.room=? AND d.status='sending')`, id, id, id)
 	if err != nil {
@@ -559,7 +954,10 @@ func (s *Service) Archive(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrConflict
 	}
-	return nil
+	if _, err := tx.Exec("UPDATE room_members SET active=0 WHERE room_id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Service) Delete(id string) error {
@@ -608,6 +1006,9 @@ func (s *Service) Delete(id string) error {
 	if _, err := tx.Exec("DELETE FROM messages WHERE room=?", id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec("DELETE FROM room_members WHERE room_id=?", id); err != nil {
+		return err
+	}
 	res, err := tx.Exec("DELETE FROM rooms WHERE id=? AND archived=1", id)
 	if err != nil {
 		return err
@@ -629,11 +1030,16 @@ func (s *Service) Delete(id string) error {
 }
 
 func (s *Service) Peer(provider, id string) (Room, error) {
-	column := map[string]string{Codex: "c", Agy: "a"}[provider]
-	if column == "" || id == "" {
+	if _, ok := AgentTypeOf(provider); !ok || id == "" {
 		return Room{}, ErrMissing
 	}
-	return readRoom(s.db.QueryRow(roomSQL+" WHERE r.archived=0 AND r."+column+"=?", id))
+	var roomID string
+	err := s.db.QueryRow(`SELECT m.room_id FROM room_members m JOIN rooms r ON r.id=m.room_id
+ WHERE m.active=1 AND m.provider=? AND m.session_id=? AND r.archived=0`, provider, id).Scan(&roomID)
+	if err != nil {
+		return Room{}, ErrMissing
+	}
+	return s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
 }
 
 const messageSQL = "SELECT id,sender,recipient,body,images,status,detail,sent FROM messages"
@@ -661,7 +1067,7 @@ func (s *Service) attachDeliveries(ms []Message) error {
 	}
 	rows, err := s.db.Query(`SELECT message_id,recipient,status,detail FROM deliveries
  WHERE message_id>=? AND message_id<=?
- ORDER BY message_id, CASE recipient WHEN 'codex' THEN 1 ELSE 2 END`, minID, maxID)
+ ORDER BY message_id`, minID, maxID)
 	if err != nil {
 		return err
 	}
@@ -680,8 +1086,9 @@ func (s *Service) attachDeliveries(ms []Message) error {
 	}
 	for i := range ms {
 		if ds := byID[ms[i].ID]; len(ds) > 0 {
+			sort.SliceStable(ds, func(a, b int) bool { return agentRank(ds[a].To) < agentRank(ds[b].To) })
 			ms[i].Deliveries = ds
-		} else if ms[i].To == Codex || ms[i].To == Agy {
+		} else if _, ok := AgentTypeOf(ms[i].To); ok {
 			ms[i].Deliveries = []Delivery{{To: ms[i].To, Status: ms[i].Status, Detail: ms[i].Detail}}
 		}
 	}
@@ -847,62 +1254,71 @@ func formatDeliveryBody(body string, images []Image) string {
 	return b.String()
 }
 
+func (s *Service) presentAgents(room Room, exclude string) []string {
+	out := []string{}
+	for _, at := range AgentTypes {
+		if at.ID != exclude && room.Members[at.ID].ID != "" {
+			out = append(out, at.ID)
+		}
+	}
+	return out
+}
+
 func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error) {
 	room, err := s.Peer(provider, id)
 	if err != nil {
 		return Message{}, err
 	}
-	peer := Codex
-	peerID := room.Codex.ID
-	if provider == Codex {
-		peer = Agy
-		peerID = room.Agy.ID
-	}
-	switch strings.ToLower(strings.TrimSpace(to)) {
+	others := s.presentAgents(room, provider)
+	target := strings.ToLower(strings.TrimSpace(to))
+	switch target {
 	case User:
-		to = User
-	case "", "peer", peer:
-		if peerID == "" {
-			return Message{}, errors.New("当前工作室尚未添加搭档会话，仅支持向 user 发信")
+		return s.sendWithPrefix(room, provider, User, []string{User}, key, body, "", nil)
+	case "", "peer", "all":
+		if len(others) == 0 {
+			return Message{}, errors.New("当前工作室尚未添加其他 Agent 会话，仅支持向 user 发信")
 		}
-		to = peer
+		label := All
+		if len(others) == 1 {
+			label = others[0]
+		}
+		return s.sendWithPrefix(room, provider, label, others, key, body, "", nil)
 	default:
-		return Message{}, errors.New("收件人只能是 user 或当前工作室的搭档")
+		if target == provider {
+			return Message{}, errors.New("不能给自己发信")
+		}
+		if _, ok := AgentTypeOf(target); !ok || room.Members[target].ID == "" {
+			return Message{}, errors.New("收件人只能是 user 或当前工作室的其他 Agent")
+		}
+		return s.sendWithPrefix(room, provider, target, []string{target}, key, body, "", nil)
 	}
-	return s.send(room, provider, to, key, body, nil)
 }
 
 func (s *Service) FromUser(roomID, to, key, body string, uploads ...ImageUpload) (Message, error) {
-	room, err := readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
+	room, err := s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
 	if err != nil {
 		return Message{}, err
 	}
-	switch strings.ToLower(strings.TrimSpace(to)) {
-	case "", All:
-		switch {
-		case room.Codex.ID != "" && room.Agy.ID != "":
-			to = All
-		case room.Codex.ID != "":
-			to = Codex
-		case room.Agy.ID != "":
-			to = Agy
-		default:
-			return Message{}, errors.New("工作室暂无可用成员")
-		}
-	case Codex:
-		if room.Codex.ID == "" {
-			return Message{}, errors.New("工作室尚未添加 Codex 会话")
-		}
-		to = Codex
-	case Agy:
-		if room.Agy.ID == "" {
-			return Message{}, errors.New("工作室尚未添加 Antigravity 会话")
-		}
-		to = Agy
-	default:
-		return Message{}, errors.New("请选择收件人")
+	present := s.presentAgents(room, "")
+	if len(present) == 0 {
+		return Message{}, errors.New("工作室暂无可用成员")
 	}
-	return s.send(room, User, to, key, body, uploads)
+	target := strings.ToLower(strings.TrimSpace(to))
+	switch target {
+	case "", All:
+		if len(present) == 1 {
+			return s.send(room, User, present[0], []string{present[0]}, key, body, uploads)
+		}
+		return s.send(room, User, All, present, key, body, uploads)
+	default:
+		if _, ok := AgentTypeOf(target); !ok {
+			return Message{}, errors.New("请选择收件人")
+		}
+		if room.Members[target].ID == "" {
+			return Message{}, errors.New("工作室尚未添加 " + AgentName(target) + " 会话")
+		}
+		return s.send(room, User, target, []string{target}, key, body, uploads)
+	}
 }
 
 func summarizeReceipts(rs []Receipt) (string, string) {
@@ -922,11 +1338,11 @@ func summarizeReceipts(rs []Receipt) (string, string) {
 	return "accepted", ""
 }
 
-func (s *Service) send(room Room, from, to, key, body string, uploads []ImageUpload) (Message, error) {
-	return s.sendWithPrefix(room, from, to, key, body, "", uploads)
+func (s *Service) send(room Room, from, to string, targets []string, key, body string, uploads []ImageUpload) (Message, error) {
+	return s.sendWithPrefix(room, from, to, targets, key, body, "", uploads)
 }
 
-func (s *Service) sendWithPrefix(room Room, from, to, key, body, wirePrefix string, uploads []ImageUpload) (Message, error) {
+func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, key, body, wirePrefix string, uploads []ImageUpload) (Message, error) {
 	if !keyPattern.MatchString(key) || (strings.TrimSpace(body) == "" && len(uploads) == 0) || utf8.RuneCountInString(body) > 12000 || strings.ContainsRune(body, 0) {
 		return Message{}, ErrBody
 	}
@@ -935,20 +1351,13 @@ func (s *Service) sendWithPrefix(room Room, from, to, key, body, wirePrefix stri
 		return Message{}, err
 	}
 
-	var targets []string
 	status := "sending"
-	switch to {
-	case User:
+	if to == User {
 		status = "posted"
-	case All:
-		if room.Codex.ID != "" {
-			targets = append(targets, Codex)
-		}
-		if room.Agy.ID != "" {
-			targets = append(targets, Agy)
-		}
-	default:
-		targets = []string{to}
+		targets = nil
+	}
+	if to == All && len(targets) == 0 {
+		targets = s.presentAgents(room, from)
 	}
 
 	if existing, err := s.loadMessageWhere("WHERE room=? AND sender=? AND request_key=?", room.ID, from, key); err == nil {
@@ -1023,10 +1432,7 @@ func (s *Service) sendWithPrefix(room Room, from, to, key, body, wirePrefix stri
 		wg.Add(1)
 		go func(idx int, who string) {
 			defer wg.Done()
-			sess := room.Codex.ID
-			if who == Agy {
-				sess = room.Agy.ID
-			}
+			sess := room.Members[who].ID
 			r := s.Desktop.Deliver(who, sess, from, deliveredText)
 			receipts[idx] = r
 			_, _ = s.db.Exec("UPDATE deliveries SET status=?,detail=? WHERE message_id=? AND recipient=?", r.Status, r.Detail, msgID, who)

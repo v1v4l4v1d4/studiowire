@@ -31,6 +31,8 @@ func (l *Local) CreateSession(provider, projectID, path string) (studio.Session,
 			return studio.Session{}, err
 		}
 		return studio.Session{ID: id, ProjectID: projectID, Path: path, Title: "未命名对话"}, nil
+	case studio.Dsh:
+		return l.dshCreate(projectID, path)
 	case studio.Codex:
 		return studio.Session{}, errors.New("Codex 仅支持选择已有会话")
 	default:
@@ -82,20 +84,40 @@ func (l *Local) createAntigravity(projectID string, timeout time.Duration) (stri
 }
 
 func (l *Local) Deliver(to, id, from, body string) studio.Receipt {
-	if !valid(id) {
+	if _, ok := studio.AgentTypeOf(to); !ok {
+		return failed("无效的桌面消息路由")
+	}
+	if from == to {
+		return failed("无效的桌面消息路由")
+	}
+	sender := studio.AgentName(from)
+	if from == studio.User {
+		sender = "User"
+	} else if _, ok := studio.AgentTypeOf(from); !ok {
+		return failed("无效的桌面消息路由")
+	}
+	if to == studio.Dsh {
+		if strings.TrimSpace(id) == "" {
+			return failed("无效的会话 ID")
+		}
+		// DSH session IDs are namespaced ("session-<uuid>"), not bare UUIDs.
+	} else if !valid(id) {
 		return failed("无效的会话 ID")
 	}
 	// Only the delivered copy carries a source label. Keep the timeline and
 	// idempotency checks on the original text.
-	sender := map[string]string{studio.User: "User", studio.Codex: "Codex", studio.Agy: "Antigravity"}[from]
-	if sender == "" || (to != studio.Codex && to != studio.Agy) || from == to {
-		return failed("无效的桌面消息路由")
-	}
 	body = "message from [" + sender + "] over **StudioWire**\n\n" + body
-	if to == studio.Agy {
+	switch to {
+	case studio.Agy:
 		return l.inbox(id, from, body, 30*time.Second)
+	case studio.Dsh:
+		return l.dshDeliver(id, body)
+	default:
+		return l.deliverCodex(id, body)
 	}
+}
 
+func (l *Local) deliverCodex(id, body string) studio.Receipt {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, l.CodexBin, "queue", "--thread", id, "--message="+body)
@@ -136,7 +158,7 @@ func (l *Local) inbox(id, from, body string, timeout time.Duration) studio.Recei
 	}()
 	path := func(name string) string { return filepath.Join(job, name) }
 	write := func(name, value string) error { return os.WriteFile(path(name), []byte(value), 0600) }
-	flag, title := "title", "StudioWire · Codex"
+	flag, title := "title", "StudioWire · "+studio.AgentName(from)
 	if from == studio.User {
 		flag, title = "as-user", ""
 	}

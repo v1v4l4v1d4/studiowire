@@ -1,0 +1,4 @@
+- insert:
+    - id: studiowire-bridge
+      name: '@studiowire/dsh-bridge'
+      config: {}

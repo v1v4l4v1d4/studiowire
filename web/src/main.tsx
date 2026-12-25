@@ -8,6 +8,7 @@ import {
   CopyText,
   Mark,
   Modal,
+  roomAgents,
   roomSubtitle,
   type Backend,
   type Room,
@@ -32,6 +33,7 @@ import {
 import { Chat } from './Chat'
 import { Create } from './Create'
 import './style.css'
+import { HubRoot, HubDashboard, NodeDialog, SwitchNode, type Cloud } from './Hub'
 
 function Guide({ close }: { close: () => void }) {
   return (
@@ -45,7 +47,7 @@ function Guide({ close }: { close: () => void }) {
           <Avatar who="codex" />
           Codex
         </h3>
-        <p>Codex 可以查看成员、回复你或向 Antigravity 发信。</p>
+        <p>Codex 可以通过 CLI 查看成员、回复你或向工作室里的其他 Agent 发信。</p>
         {[
           'studiowire peers',
           "studiowire send --to user -- '已完成修改'",
@@ -62,11 +64,20 @@ function Guide({ close }: { close: () => void }) {
         </h3>
         <p>
           让 Antigravity 使用 StudioWire 的 MCP 工具 <code>studio_peers</code> 查看成员，用{' '}
-          <code>studio_send</code> 发信。填写 <code>to="user"</code> 回复你，省略收件人则发给
-          Codex。每条新消息使用独立的 <code>request_id</code>。
+          <code>studio_send</code> 发信。填写 <code>to="user"</code> 回复你；发给其他 Agent 填对方
+          ID；省略收件人则发给所有其他 Agent。每条新消息使用独立的 <code>request_id</code>。
+        </p>
+        <h3>
+          <Avatar who="dsh" />
+          DSH
+        </h3>
+        <p>
+          在 DeepSeek Harness 中启用 StudioWire 桥接插件后，可以直接选择 DSH
+          的项目和已有对话，或在已有项目下新建对话加入工作室。DSH 里的 Agent 通过{' '}
+          <code>studio_peers</code> 和 <code>studio_send</code> 工具与你和其他成员通信。
         </p>
         <p>
-          消息左侧的圆环展示两侧投递进度，点击可查看已发送与未发送明细；顶部栏的筛选按钮可一键切换「全部」或「我参与」的消息。
+          消息左侧的圆环展示各成员的投递进度，点击可查看已发送与未发送明细；顶部栏的筛选按钮可一键切换「全部」或「我参与」的消息。
         </p>
       </div>
     </Modal>
@@ -80,10 +91,24 @@ type NodeView = {
   authError?: string
 }
 
-function App() {
-  const [backends, setBackends] = useState<Backend[]>(loadBackends)
-  const [activeId, setActiveId] = useState<string>(() => loadActiveId(loadBackends()))
-  const [roomMap, setRoomMap] = useState<Record<string, string>>(loadRoomMap)
+function App({ cloud }: { cloud?: Cloud }) {
+  const [localBackends, setBackends] = useState<Backend[]>(() => (cloud ? [] : loadBackends()))
+  const backends = cloud?.backends ?? localBackends
+  const params = new URLSearchParams(location.search)
+  const linked = cloud?.nodes.find((n) => n.id === params.get('node'))
+  // Android opens the console with room=, and a chat with room=<id>.
+  const [dashboard, setDashboard] = useState(() => !!cloud && params.get('room') === '')
+  const [activeId, setActiveId] = useState<string>(() => linked?.id || loadActiveId(backends))
+  const [roomMap, setRoomMap] = useState<Record<string, string>>(() => {
+    const rooms = loadRoomMap()
+    if (linked && params.get('room')) rooms[linked.id] = params.get('room')!
+    return rooms
+  })
+  useEffect(() => {
+    if (!cloud) return
+    const path = dashboard ? '/?node=' + encodeURIComponent(activeId) + '&room=' : '/'
+    if (location.pathname + location.search !== path) history.replaceState(null, '', path)
+  }, [dashboard, activeId])
   const [seenMap, setSeenMap] = useState<SeenMap>(loadSeenMap)
   const [view, setView] = useState<NodeView>()
   const [createModal, setCreateModal] = useState<null | { room?: Room }>(null)
@@ -97,6 +122,7 @@ function App() {
   const seq = useRef(0)
 
   const active = backends.find((b) => b.id === activeId) || backends[0]
+  const nodeLabel = active && (cloud ? active.name : active.name + '（' + active.url + '）')
   const currentView = active && view?.backendId === active.id ? view : undefined
   const state = currentView?.state
   const failed = !!currentView?.failed
@@ -106,7 +132,9 @@ function App() {
 
   const selected = active ? roomMap[active.id] || '' : ''
   const rooms = state?.rooms || []
-  const current = rooms.find((r) => r.id === selected) || rooms.find((r) => !r.archived)
+  const current = dashboard
+    ? undefined
+    : rooms.find((r) => r.id === selected) || rooms.find((r) => !r.archived)
 
   const activeRef = useRef(active)
   activeRef.current = active
@@ -150,6 +178,7 @@ function App() {
     } catch (e) {
       if (n === seq.current && activeRef.current?.id === target.id) {
         if (e instanceof ApiError && e.status === 401) {
+          if (cloud) void cloud.reload()
           setView({ backendId: target.id, authError: e.message })
         } else {
           setView((old) => ({
@@ -164,6 +193,7 @@ function App() {
   }
 
   useEffect(() => {
+    if (cloud) return
     const onStorage = () => {
       const fresh = loadBackends()
       setBackends(fresh)
@@ -177,17 +207,23 @@ function App() {
 
   useEffect(() => {
     if (!active) return
-    void refresh()
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh()
-    }, 1500)
-    const appear = () => {
-      if (!document.hidden) void refresh()
+    // A slow mobile round trip must finish before another poll supersedes it.
+    let polling = false
+    const poll = async () => {
+      if (polling || document.hidden) return
+      polling = true
+      try {
+        await refresh()
+      } finally {
+        polling = false
+      }
     }
-    document.addEventListener('visibilitychange', appear)
+    void poll()
+    const timer = setInterval(poll, 1500)
+    document.addEventListener('visibilitychange', poll)
     return () => {
       clearInterval(timer)
-      document.removeEventListener('visibilitychange', appear)
+      document.removeEventListener('visibilitychange', poll)
     }
   }, [active?.id, active?.url, active?.key])
 
@@ -273,6 +309,7 @@ function App() {
 
   function selectRoom(r: Room) {
     if (!active) return
+    setDashboard(false)
     const next = { ...roomMap, [active.id]: r.id }
     saveRoomMap(next)
     setRoomMap(next)
@@ -362,6 +399,8 @@ function App() {
   }
 
   function roomButton(r: Room) {
+    const subtitle = roomSubtitle(r)
+    const showProject = dashboard || subtitle.trim().toLowerCase() !== r.name.trim().toLowerCase()
     const nodeSeen = active ? seenMap[active.id] : undefined
     const unread =
       !r.archived &&
@@ -372,15 +411,18 @@ function App() {
       <button
         key={r.archived ? undefined : r.id}
         className={'room ' + (r.id === current?.id ? 'active' : '')}
+        aria-current={r.id === current?.id ? 'page' : undefined}
+        title={showProject ? r.name + ' · ' + subtitle : r.name}
         onClick={() => selectRoom(r)}
       >
         <span className="pair">
-          {r.codex.id && <Avatar who="codex" />}
-          {r.antigravity.id && <Avatar who="antigravity" />}
+          {roomAgents(r).map((a) => (
+            <Avatar who={a} key={a} />
+          ))}
         </span>
         <span className="roomText">
           <b>{r.name}</b>
-          <small>{roomSubtitle(r)}</small>
+          {showProject && <small>{subtitle}</small>}
         </span>
         {unread && <span className="unreadDot" aria-label="未读新消息" title="有未读新消息" />}
       </button>
@@ -410,137 +452,173 @@ function App() {
   }
 
   const archived = rooms.filter((r) => r.archived)
-  return (
-    <div className="desk">
-      {menu && <button className="scrim" aria-label="关闭菜单" onClick={() => setMenu(false)} />}
-      <aside className={menu ? 'open' : ''}>
-        <div className="brand">
-          <Mark />
-          StudioWire
-          <button className="icon mobile" onClick={() => setMenu(false)}>
-            <X />
-          </button>
-        </div>
-        <button className="primary new" onClick={create} disabled={!state || !!authError}>
-          <Plus size={19} />
-          创建工作室
-        </button>
-        <nav>
-          <div className="sectionTitle">
-            工作室<span>{rooms.length - archived.length}</span>
-          </div>
-          {rooms.filter((r) => !r.archived).map(roomButton)}
-          {state && rooms.length === archived.length && <p className="muted">暂无活动工作室</p>}
-          {!!archived.length && (
-            <>
-              <button
-                className="bare archive"
-                aria-expanded={archive}
-                onClick={() => toggleArchive(!archive)}
-              >
-                <Archive size={15} />
-                已归档 · {archived.length}
-                <ChevronDown size={15} />
-              </button>
-              {archive && archived.map(roomButton)}
-            </>
-          )}
-        </nav>
-        <div className="sideFoot">
+  const roomList = (
+    <nav>
+      <div className="sectionTitle">
+        工作室<span>{rooms.length - archived.length}</span>
+      </div>
+      {rooms.filter((r) => !r.archived).map(roomButton)}
+      {state && rooms.length === archived.length && <p className="muted">暂无活动工作室</p>}
+      {!!archived.length && (
+        <>
           <button
-            className="bare"
-            onClick={() => {
-              setMenu(false)
-              setGuide(true)
-            }}
+            className="bare archive"
+            aria-expanded={archive}
+            onClick={() => toggleArchive(!archive)}
           >
-            <CircleHelp size={17} />
-            使用说明
+            <Archive size={15} />
+            已归档 · {archived.length}
+            <ChevronDown size={15} />
           </button>
-          <div className="status">
-            <BackendSwitcher
-              backends={backends}
-              active={active}
-              offline={offline}
-              statusText={statusText}
-              onSelect={switchBackend}
-              onOpenModal={(edit) => {
-                setMenu(false)
-                setNodeModal({ edit })
-              }}
-            />
-            <span
-              title="Antigravity 中的 StudioWire Sidecar"
-              className={'sidecarTag ' + (state?.sidecar && !offline ? '' : 'off')}
-            >
-              <Waypoints size={16} />
-              Sidecar
-            </span>
-          </div>
-        </div>
-      </aside>
-      {current ? (
-        <Chat
-          key={'chat:' + active.id + ':' + current.id}
-          backend={active}
-          room={current}
-          openMenu={() => setMenu(true)}
-          onAddMember={() => setCreateModal({ room: current })}
-          onRoomUpdated={applyRoom}
-          onRoomDeleted={handleRoomDeleted}
-          refresh={refresh}
-          sidecar={!!state?.sidecar}
-        />
+          {archive && archived.map(roomButton)}
+        </>
+      )}
+    </nav>
+  )
+  return (
+    <>
+      {dashboard && cloud ? (
+        <HubDashboard
+          cloud={cloud}
+          active={active}
+          select={switchBackend}
+          create={create}
+          ready={!!state && !offline}
+          status={statusText}
+        >
+          {roomList}
+        </HubDashboard>
       ) : (
-        <main className="blank">
-          <button aria-label="工作室菜单" className="icon mobile" onClick={() => setMenu(true)}>
-            <Menu />
-          </button>
-          <div className="welcome">
-            <div className="art">
-              <Avatar who="codex" />
-              <span>···</span>
-              <Avatar who="antigravity" />
-            </div>
-            <h1>
-              {authError
-                ? '节点认证失败'
-                : failed
-                  ? '节点连接失败'
-                  : state
-                    ? '创建第一个工作室'
-                    : '读取工作室…'}
-            </h1>
-            <p>
-              {authError
-                ? `${active.name}（${active.url}）：${authError}`
-                : failed
-                  ? `无法连接 ${active.name}（${active.url}），正在尝试重新连接`
-                  : state
-                    ? `在 ${active.name} 上配对一个 Codex 会话和一个 Antigravity 会话，在这里查看双方往来。`
-                    : ''}
-            </p>
-            {authError || failed ? (
-              <button className="primary" onClick={() => setNodeModal({ edit: active })}>
-                配置节点
+        <div className="desk">
+          {menu && (
+            <button className="scrim mobile" aria-label="关闭菜单" onClick={() => setMenu(false)} />
+          )}
+          <aside className={menu ? 'open' : ''}>
+            <div className="brand">
+              <Mark />
+              StudioWire
+              <button
+                className="icon mobile"
+                aria-label="收起工作室列表"
+                onClick={() => setMenu(false)}
+              >
+                <X />
               </button>
-            ) : (
-              state && (
-                <button className="primary" onClick={create}>
-                  <Plus size={18} />
-                  选择会话
-                </button>
-              )
-            )}
-          </div>
-        </main>
+            </div>
+            <button className="primary new" onClick={create} disabled={!state || !!authError}>
+              <Plus size={19} />
+              创建工作室
+            </button>
+            {roomList}
+            <div className="sideFoot">
+              <button
+                className="bare"
+                onClick={() => {
+                  setMenu(false)
+                  setGuide(true)
+                }}
+              >
+                <CircleHelp size={17} />
+                使用说明
+              </button>
+              <div className="status">
+                {cloud ? (
+                  <SwitchNode
+                    active={active}
+                    offline={offline}
+                    open={() => {
+                      setNodeModal({})
+                      void cloud.reload()
+                    }}
+                  />
+                ) : (
+                  <BackendSwitcher
+                    backends={backends}
+                    active={active}
+                    offline={offline}
+                    statusText={statusText}
+                    onSelect={switchBackend}
+                    onOpenModal={(edit) => {
+                      setMenu(false)
+                      setNodeModal({ edit })
+                    }}
+                  />
+                )}
+                <span
+                  title="Antigravity 中的 StudioWire Sidecar"
+                  className={'sidecarTag ' + (state?.sidecar && !offline ? '' : 'off')}
+                >
+                  <Waypoints size={16} />
+                  Sidecar
+                </span>
+              </div>
+            </div>
+          </aside>
+          {current ? (
+            <Chat
+              key={'chat:' + active.id + ':' + current.id}
+              backend={active}
+              room={current}
+              rooms={rooms}
+              openMenu={() => setMenu(true)}
+              onRoomUpdated={applyRoom}
+              onRoomDeleted={handleRoomDeleted}
+              refresh={refresh}
+              sidecar={!!state?.sidecar}
+            />
+          ) : (
+            <main className="blank">
+              <button aria-label="工作室菜单" className="icon mobile" onClick={() => setMenu(true)}>
+                <Menu />
+              </button>
+              <div className="welcome">
+                <div className="art">
+                  <Avatar who="codex" />
+                  <span>···</span>
+                  <Avatar who="antigravity" />
+                  <span>···</span>
+                  <Avatar who="dsh" />
+                </div>
+                <h1>
+                  {authError
+                    ? '节点认证失败'
+                    : failed
+                      ? '节点连接失败'
+                      : state
+                        ? '创建第一个工作室'
+                        : '读取工作室…'}
+                </h1>
+                <p>
+                  {authError
+                    ? `${nodeLabel}：${authError}`
+                    : failed
+                      ? `无法连接 ${nodeLabel}，正在尝试重新连接`
+                      : state
+                        ? `在 ${active.name} 上添加 Codex、Antigravity 或 DSH 的会话，在这里查看往来。`
+                        : ''}
+                </p>
+                {authError || failed ? (
+                  <button className="primary" onClick={() => setNodeModal({ edit: active })}>
+                    {cloud ? '管理节点' : '配置节点'}
+                  </button>
+                ) : (
+                  state && (
+                    <button className="primary" onClick={create}>
+                      <Plus size={18} />
+                      选择会话
+                    </button>
+                  )
+                )}
+              </div>
+            </main>
+          )}
+        </div>
       )}
       {createModal && (
         <Create
-          key={'create:' + active.id + ':' + (createModal.room?.id || 'new')}
+          key={'create:' + active.id + ':new'}
           backend={active}
           rooms={rooms}
-          room={createModal.room}
           close={() => setCreateModal(null)}
           saved={(r) => {
             setCreateModal(null)
@@ -585,7 +663,15 @@ function App() {
           </div>
         </Modal>
       )}
-      {nodeModal && (
+      {nodeModal && cloud && (
+        <NodeDialog
+          cloud={cloud}
+          active={active}
+          select={switchBackend}
+          close={() => setNodeModal(null)}
+        />
+      )}
+      {nodeModal && !cloud && (
         <BackendModal
           backends={backends}
           activeId={active.id}
@@ -596,10 +682,35 @@ function App() {
           onRemove={removeBackend}
         />
       )}
-    </div>
+    </>
   )
 }
 
+// Some Android WebViews resolve both vh and dvh to zero. Use the actual
+// viewport in those engines, including after keyboard and orientation changes.
+function initViewportHeight() {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:fixed;visibility:hidden;height:var(--view-height)'
+  document.body.append(probe)
+  const supported = probe.offsetHeight > 0
+  probe.remove()
+  if (supported) return
+  const update = () => {
+    const viewport = window.visualViewport
+    const height = viewport && viewport.scale === 1 ? viewport.height : window.innerHeight
+    if (height > 0) document.documentElement.style.setProperty('--view-height', height + 'px')
+  }
+  update()
+  window.addEventListener('resize', update)
+  window.visualViewport?.addEventListener('resize', update)
+}
+initViewportHeight()
 sessionStorage.removeItem('keySW')
 localStorage.removeItem('room')
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(
+  document.querySelector('meta[name="studiowire-hub"]') ? (
+    <HubRoot>{(cloud) => <App key={cloud.email} cloud={cloud} />}</HubRoot>
+  ) : (
+    <App />
+  ),
+)

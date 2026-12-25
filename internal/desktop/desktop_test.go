@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,13 +15,23 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
 
 func TestCatalog(t *testing.T) {
 	home := t.TempDir()
 	local := New(home, filepath.Join(home, "codex"), "")
-	if len(local.Sessions().Errors) != 2 {
-		t.Fatal("missing indexes should be reported")
+	agent := func(c studio.Catalog, id string) studio.AgentCatalog {
+		t.Helper()
+		a, ok := c.Find(id)
+		if !ok {
+			t.Fatalf("missing agent %s", id)
+		}
+		return a
+	}
+	initial := local.Sessions()
+	if len(initial.Agents) != 3 || agent(initial, studio.Codex).Error == "" || agent(initial, studio.Agy).Error == "" || agent(initial, studio.Dsh).Error == "" {
+		t.Fatalf("missing indexes or DSH bridge should be reported: %+v", initial)
 	}
 	create := func(path, sqlText string) {
 		t.Helper()
@@ -61,10 +72,14 @@ func TestCatalog(t *testing.T) {
 	// Internal sidecar pseudo-project without workspace folders must be excluded.
 	_ = os.WriteFile(filepath.Join(dir, "00000000-0000-4000-8000-000000000013.json"), []byte(`{"id":"00000000-0000-4000-8000-000000000013","name":"swarm/swarm_board","projectResources":{},"sidecar":{"sidecarId":"swarm/swarm_board"}}`), 0600)
 	c := local.Sessions()
-	if len(c.Errors) != 0 || len(c.Codex) != 2 || c.Codex[0].Title != "Chosen name" || c.Codex[0].Project != "Project name" || c.Codex[1].Project != "Project name" ||
-		len(c.CodexProjects) != 2 || len(c.CodexProjects[0].Sessions) != 2 || len(c.CodexProjects[1].Sessions) != 0 ||
-		len(c.Agy) != 1 || c.Agy[0].Path != "/work/one folder" || c.Agy[0].Project != "Shared" ||
-		len(c.AgyProjects) != 2 || c.AgyProjects[0].Name != "Shared" || c.AgyProjects[1].Name != "EmptyAgy" {
+	codex, agy, dsh := agent(c, studio.Codex), agent(c, studio.Agy), agent(c, studio.Dsh)
+	if codex.Error != "" || !codex.Available || codex.CanCreate ||
+		len(codex.Sessions) != 2 || codex.Sessions[0].Title != "Chosen name" || codex.Sessions[0].Project != "Project name" || codex.Sessions[1].Project != "Project name" ||
+		len(codex.Projects) != 2 || len(codex.Projects[0].Sessions) != 2 || len(codex.Projects[1].Sessions) != 0 ||
+		agy.Error != "" || !agy.Available || !agy.CanCreate ||
+		len(agy.Sessions) != 1 || agy.Sessions[0].Path != "/work/one folder" || agy.Sessions[0].Project != "Shared" ||
+		len(agy.Projects) != 2 || agy.Projects[0].Name != "Shared" || agy.Projects[1].Name != "EmptyAgy" ||
+		dsh.Available || !dsh.CanCreate || len(dsh.Sessions) != 0 || len(dsh.Projects) != 0 {
 		t.Fatalf("%+v", c)
 	}
 }
@@ -81,14 +96,14 @@ func TestQueue(t *testing.T) {
 	stub(`[ "$#" = 4 ] && [ "$1" = queue ] && [ "$2" = --thread ] || exit 1
  printf %s "$4" > payload
  echo "Queued message 00000000-0000-4000-8000-000000000007 for thread $3"`)
-	for _, sender := range []string{"user", "antigravity"} {
+	for _, sender := range []string{"user", "antigravity", "dsh"} {
 		body := "--test 'quoted'\n$HOME"
 		receipt := l.Deliver("codex", id, sender, body)
 		if receipt.Status != "queued" {
 			t.Fatal(receipt)
 		}
 		got, _ := os.ReadFile(filepath.Join(dir, "payload"))
-		name := map[string]string{"antigravity": "Antigravity", "user": "User"}[sender]
+		name := map[string]string{"antigravity": "Antigravity", "dsh": "DSH", "user": "User"}[sender]
 		if string(got) != "--message=message from ["+name+"] over **StudioWire**\n\n"+body {
 			t.Fatal(string(got))
 		}
@@ -271,5 +286,71 @@ printf '{"mcpServers":{"studiowire":{"command":"%s","args":["mcp"]}}}' "$4" > "$
 		if string(args) != "send-message\n"+option+"\n"+id+"\nmessage from ["+name+"] over **StudioWire**\n\n原样传入 ' $HOME\n" {
 			t.Fatal(string(args))
 		}
+	}
+}
+
+func TestDshBridgeAdapter(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "dsh.sock")
+	id := "session-" + uuid.NewString()
+	project := uuid.NewString()
+	var delivered []string
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sessions": []studio.Session{{ID: id, ProjectID: project, Project: "proj", Path: "/work", Title: "DSH title"}},
+				"projects": []studio.Project{{ID: project, Name: "proj", Path: "/work", Sessions: []studio.Session{{ID: id, ProjectID: project, Project: "proj", Path: "/work", Title: "DSH title"}}}},
+			})
+		case "/create":
+			_ = json.NewEncoder(w).Encode(map[string]string{"session_id": "session-" + uuid.NewString()})
+		case "/deliver":
+			var q map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			if q["session_id"] != id {
+				http.Error(w, `{"error":"bad session"}`, 400)
+				return
+			}
+			delivered = append(delivered, q["body"])
+			_ = json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
+		default:
+			http.NotFound(w, r)
+		}
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	l := NewWithDsh(dir, dir, "", sock)
+	ac, ok := l.Sessions().Find(studio.Dsh)
+	if !ok || !ac.Available || ac.Error != "" || len(ac.Sessions) != 1 || ac.Sessions[0].Title != "DSH title" || len(ac.Projects) != 1 || len(ac.Projects[0].Sessions) != 1 {
+		t.Fatalf("unexpected dsh catalog: %+v", ac)
+	}
+	created, err := l.CreateSession(studio.Dsh, project, "/work")
+	if err != nil || !strings.HasPrefix(created.ID, "session-") || created.Title != "未命名对话" {
+		t.Fatalf("dsh create: %+v %v", created, err)
+	}
+	r := l.Deliver(studio.Dsh, id, studio.Codex, "hello dsh")
+	if r.Status != "accepted" || len(delivered) != 1 || !strings.HasPrefix(delivered[0], "message from [Codex] over **StudioWire**") || !strings.HasSuffix(delivered[0], "hello dsh") {
+		t.Fatalf("dsh deliver: %+v %v", r, delivered)
+	}
+	r = l.Deliver(studio.Dsh, id, studio.Agy, "from agy")
+	if r.Status != "accepted" || !strings.HasPrefix(delivered[1], "message from [Antigravity]") {
+		t.Fatalf("dsh deliver from agy: %+v %v", r, delivered)
+	}
+	if r = l.Deliver(studio.Dsh, "session-missing", studio.User, "x"); r.Status != "failed" || !strings.Contains(r.Detail, "bad session") {
+		t.Fatalf("expected bridge failure detail: %+v", r)
+	}
+	if r = l.Deliver(studio.Dsh, "session-missing", studio.User, "x"); r.Status != "failed" {
+		t.Fatalf("expected failed: %+v", r)
+	}
+	if r = l.Deliver(studio.Agy, uuid.NewString(), studio.Dsh, "to agy"); r.Status != "failed" || !strings.Contains(r.Detail, "Sidecar") {
+		t.Fatalf("expected Agy sidecar offline: %+v", r)
+	}
+	if r = l.Deliver(studio.Dsh, id, studio.Dsh, "self"); r.Status != "failed" {
+		t.Fatalf("self delivery must fail: %+v", r)
 	}
 }

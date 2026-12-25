@@ -33,6 +33,7 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     await page.getByRole('button', { name: '创建工作室' }).click()
     await page.getByLabel('工作室名称').fill('Alpha 工作室')
     await page.getByRole('button', { name: '会话 n1-c1 n1-c1', exact: true }).click()
+    await page.locator('dialog[open] .agentBookmark[data-agent="antigravity"]').click()
     await page.getByRole('button', { name: '会话 n1-a1 n1-a1', exact: true }).click()
     await page.getByRole('button', { name: '完成创建' }).click()
     await expect(page.getByRole('heading', { name: 'Alpha 工作室' })).toBeVisible()
@@ -66,6 +67,7 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     await page.getByRole('button', { name: '创建工作室' }).click()
     await page.getByLabel('工作室名称').fill('Beta 工作室')
     await page.getByRole('button', { name: '会话 n2-c1 n2-c1', exact: true }).click()
+    await page.locator('dialog[open] .agentBookmark[data-agent="antigravity"]').click()
     await page.getByRole('button', { name: '会话 n2-a1 n2-a1', exact: true }).click()
     await page.getByRole('button', { name: '完成创建' }).click()
 
@@ -177,9 +179,14 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   // 1) Create a single-sided Codex room first (Codex only lists existing sessions; Antigravity supports creating new sessions)!
   await button('创建工作室').click()
   await expect(button('完成创建')).toBeDisabled()
-  await expect(page.locator('.picker.codex .option.newSession')).toHaveCount(0)
-  await expect(page.locator('.picker.codex .projectNode', { hasText: 'emptyproj' })).toHaveCount(0)
-  await expect(page.locator('.picker.antigravity .option.newSession')).toHaveCount(2)
+  const createDialog = page.locator('dialog[open]')
+  await expect(createDialog.locator('.agentRail .agentBookmark')).toHaveCount(3)
+  await expect(createDialog.locator('.picker.codex .newProjectBtn')).toHaveCount(0)
+  await expect(
+    createDialog.locator('.picker.codex .projectNode', { hasText: 'emptyproj' }),
+  ).toHaveCount(0)
+  await expect(createDialog.locator('.picker.antigravity .newProjectBtn')).toHaveCount(2)
+  await expect(createDialog.locator('.picker.dsh .newProjectBtn')).toHaveCount(2)
   await page.getByLabel('工作室名称').fill('双端联调')
   await button('会话 c2 c2').click()
   await expect(button('完成创建')).toBeEnabled()
@@ -191,7 +198,7 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
 
   const soloAvatarBox = (await page.locator('nav .room .pair svg').boundingBox())!
   const soloTitleBox = (await page.locator('nav .room .roomText').boundingBox())!
-  expect(Math.round(soloAvatarBox.width)).toBe(42)
+  expect(Math.round(soloAvatarBox.width)).toBe(32)
 
   // In single-person studio, sending without @ delivers only to Codex (1/1), and @ menu only has Codex.
   const input = page.getByLabel('消息正文')
@@ -239,19 +246,37 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await input.press('Enter')
   await expect(page.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
 
-  // 2) Click "+ 添加 Antigravity" -> Codex is locked, pick "+ 在此项目新建对话" in emptyproj with initial prompt!
-  await button('添加 Antigravity').click()
+  // 2) Open "..." to manage the studio: Codex is already present; add Antigravity via a new conversation in emptyproj with initial prompt.
+  await button('管理工作室').click()
   const addDialog = page.locator('dialog[open]')
-  await expect(addDialog).toContainText('已绑定 · 不可修改')
-  await expect(addDialog).toContainText('会话 c2')
-  // Pick "+ 在此项目新建对话" under emptyproj (which has 0 existing sessions!)
-  await addDialog
-    .locator('.picker.antigravity .projectNode', { hasText: 'emptyproj' })
-    .getByRole('button', { name: /在此项目新建对话/ })
-    .click()
+  await expect(addDialog.getByRole('heading', { name: '管理工作室' })).toBeVisible()
+  const codexBookmark = addDialog.locator('.agentBookmark[data-agent="codex"]')
+  const agyBookmark = addDialog.locator('.agentBookmark[data-agent="antigravity"]')
+  await expect(codexBookmark).toContainText('Codex')
+  await expect(codexBookmark).toContainText('当前对话')
+  await expect(codexBookmark).toContainText('会话 c2')
+  await expect(addDialog.locator('.agentRail .agentBookmark')).toHaveCount(3)
+  await expect(agyBookmark).toContainText('未添加')
+  // No per-agent add button in the top bar anymore; adding lives inside "...".
+  await expect(page.locator('.title .addTopBtn')).toHaveCount(0)
+  // Clicking the Antigravity bookmark switches the right pane directly to its picker.
+  await agyBookmark.click()
+  await expect(addDialog.locator('.picker.codex')).toBeHidden()
+  const agyPicker = addDialog.locator('.picker.antigravity')
+  await expect(agyPicker).toBeVisible()
+  // Empty projects have no misleading expand arrow: clicking the row itself picks new conversation.
+  const emptyProjectNode = agyPicker.locator('.projectNode', { hasText: 'emptyproj' })
+  await expect(emptyProjectNode.locator('.projectHeader svg')).toHaveCount(1)
+  await expect(
+    agyPicker.locator('.projectNode').filter({ hasText: '会话 a1' }).locator('.projectHeader svg'),
+  ).toHaveCount(2)
+  await emptyProjectNode.locator('.projectHeader').click()
+  await expect(emptyProjectNode.locator('.newProjectBtn')).toHaveAttribute('aria-pressed', 'true')
+  await expect(agyBookmark).toContainText('待添加 · 新建')
   await expect(addDialog.getByLabel('初始 Prompt')).toBeVisible()
   await addDialog.getByLabel('初始 Prompt').fill('请先阅读架构说明')
-  await addDialog.getByRole('button', { name: '确认添加' }).click()
+  await addDialog.getByRole('button', { name: '保存并新建对话' }).click()
+  await expect(addDialog).toHaveCount(0)
 
   // Room now has 3 participants (1 user + 2 agents), and the initial prompt appears in timeline delivered to Antigravity!
   await expect(page.locator('.title .memberCount')).toHaveText('（3）')
@@ -259,7 +284,7 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   const duoTitleBox = (await page.locator('nav .room .roomText').boundingBox())!
   expect(Math.round(duoTitleBox.x)).toBe(Math.round(soloTitleBox.x))
 
-  // Test double-click inline studio title rename AND modal rename in "工作室详情"!
+  // Test double-click inline studio title rename AND modal rename in "管理工作室"!
   await page.getByRole('heading', { name: '双端联调' }).dblclick()
   const inlineTitle = page.getByLabel('编辑工作室名称')
   await expect(inlineTitle).toHaveValue('双端联调')
@@ -271,11 +296,11 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await expect(page.getByRole('heading', { name: '双端联调 Pro' })).toBeVisible()
   await expect(page.locator('nav .room b').first()).toHaveText('双端联调 Pro')
 
-  await button('工作室详情').click()
+  await button('管理工作室').click()
   const detailDialog = page.locator('dialog[open]')
   await detailDialog.getByLabel('工作室名称').fill('双端联调')
   await detailDialog.getByRole('button', { name: '保存名称' }).click()
-  await detailDialog.getByRole('button', { name: '关闭' }).click()
+  await expect(detailDialog).toHaveCount(0)
   await expect(page.getByRole('heading', { name: '双端联调' })).toBeVisible()
   await expect(page.locator('nav .room b').first()).toHaveText('双端联调')
 
@@ -314,8 +339,21 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   const firstId = firstRooms.rooms[0].id
 
   await button('创建工作室').click()
+  const secondCreate = page.locator('dialog[open]')
+  // Search terms survive Agent bookmark switches; only the active pane is visible.
+  await secondCreate.locator('.agentBookmark[data-agent="dsh"]').click()
+  const dshSearch = secondCreate.getByLabel('搜索 DSH')
+  await expect(secondCreate.locator('.picker.dsh')).toBeVisible()
+  await expect(secondCreate.locator('.picker.codex')).toBeHidden()
+  await dshSearch.fill('emptyproj')
+  await secondCreate.locator('.agentBookmark[data-agent="codex"]').click()
+  await secondCreate.locator('.agentBookmark[data-agent="dsh"]').click()
+  await expect(dshSearch).toHaveValue('emptyproj')
+  await dshSearch.fill('')
+  await secondCreate.locator('.agentBookmark[data-agent="codex"]').click()
   await page.getByLabel('工作室名称').fill('临时二号组')
   await button('会话 c1 c1').click()
+  await secondCreate.locator('.agentBookmark[data-agent="antigravity"]').click()
   await button('会话 a2 a2').click()
   await button('完成创建').click()
   await expect(page.getByRole('heading', { name: '临时二号组' })).toBeVisible()
@@ -332,7 +370,7 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   const rejectActiveDelete = await request.post('/api/rooms/' + firstId + '/delete', { headers })
   expect(rejectActiveDelete.status()).toBe(409)
 
-  await button('工作室详情').click()
+  await button('管理工作室').click()
   await button('归档工作室').click()
   await button('确认归档').click()
   await expect(page.locator('nav .archive')).toContainText('已归档 · 1')
@@ -484,9 +522,12 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await button('工作室菜单').click()
   await expect(page.getByRole('button', { name: '切换后端节点' })).toBeVisible()
   await button('创建工作室').click()
-  await expect(page.getByRole('heading', { name: /Antigravity/ })).toBeVisible()
+  const mobileCreate = page.locator('dialog[open]')
+  await expect(mobileCreate.locator('.pickerSlot:not([hidden]) h3')).toContainText('Codex')
+  await mobileCreate.locator('.agentBookmark[data-agent="antigravity"]').click()
+  await expect(mobileCreate.getByRole('heading', { name: /Antigravity/ })).toBeVisible()
   await button('关闭').click()
-  await button('工作室详情').click()
+  await button('管理工作室').click()
   await button('归档工作室').click()
   await button('确认归档').click()
   await expect(input).toHaveCount(0)
@@ -578,4 +619,490 @@ test('消息中的长标题、行内和块级公式、金额与代码在手机�
   await expect(page.locator('.title .memberCount')).toHaveText('（3）')
   await expect(md.locator('.katex-display')).toHaveCount(5)
   expect(errors).toEqual([])
+})
+
+test('DSH 会话加入工作室、在已有项目下新建对话、更换/移除成员与动态头像', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await page.getByRole('button', { name: '添加并连接' }).click()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const roomRow = () => page.locator('nav .room').filter({ hasText: 'DSH 协作组' })
+
+  // 1) Create a Codex-only studio; DSH is listed as an available agent type after Agy.
+  await button('创建工作室').click()
+  const createDialog = page.locator('dialog[open]')
+  await expect(createDialog.locator('.picker')).toHaveCount(3)
+  await expect(createDialog.locator('.picker').nth(0)).toHaveClass(/codex/)
+  await expect(createDialog.locator('.picker').nth(1)).toHaveClass(/antigravity/)
+  await expect(createDialog.locator('.picker').nth(2)).toHaveClass(/dsh/)
+  await expect(createDialog.locator('.picker.dsh .newProjectBtn')).toHaveCount(2)
+  await expect(createDialog.locator('.agentRail .agentBookmark')).toHaveCount(3)
+  await expect(createDialog.locator('.agentBookmark[data-agent="dsh"]')).toContainText('未选择')
+  // No nested buttons after moving "新建对话" onto the project row.
+  await expect(createDialog.locator('button button')).toHaveCount(0)
+  // At 1280x800 the active list has real room: at least 380px of visible sessions.
+  const createSessionsHeight = (await createDialog
+    .locator('.pickerSlot:not([hidden]) .sessions')
+    .boundingBox())!.height
+  expect(createSessionsHeight).toBeGreaterThanOrEqual(380)
+  // Bookmark switch reveals DSH's own full-height picker and keeps search terms when returning.
+  await createDialog.locator('.agentBookmark[data-agent="dsh"]').click()
+  const createDsh = createDialog.locator('.picker.dsh')
+  await expect(createDsh).toBeVisible()
+  await expect(createDialog.locator('.picker.codex')).toBeHidden()
+  await createDialog.getByLabel('搜索 DSH').fill('studiowire')
+  await createDialog.locator('.agentBookmark[data-agent="codex"]').click()
+  await createDialog.locator('.agentBookmark[data-agent="dsh"]').click()
+  await expect(createDialog.getByLabel('搜索 DSH')).toHaveValue('studiowire')
+  await createDialog.getByLabel('搜索 DSH').fill('')
+  await createDialog.locator('.agentBookmark[data-agent="codex"]').click()
+  await page.getByLabel('工作室名称').fill('DSH 协作组')
+  await button('会话 c2 c2').click()
+  await button('完成创建').click()
+  await expect(page.getByRole('heading', { name: 'DSH 协作组' })).toBeVisible()
+  await expect(roomRow().locator('.pair svg')).toHaveCount(1)
+  await expect(roomRow().locator('.pair svg.codex')).toHaveCount(1)
+  await expect(roomRow().locator('.pair svg.dsh')).toHaveCount(0)
+  // No hard-coded "add Agy/DSH" button in the top-right bar.
+  await expect(page.locator('.title .addTopBtn')).toHaveCount(0)
+
+  // 2) Manage via "...": add DSH by creating a new conversation under an existing DSH project.
+  await button('管理工作室').click()
+  let dialog = page.locator('dialog[open]')
+  await expect(dialog.getByRole('heading', { name: '管理工作室' })).toBeVisible()
+  const dshSlot = dialog.locator('.agentBookmark[data-agent="dsh"]')
+  const agySlot = dialog.locator('.agentBookmark[data-agent="antigravity"]')
+  await expect(dshSlot).toContainText('未添加')
+  // First present member (Codex) is active by default; clicking the DSH bookmark swaps the right pane in one step.
+  await expect(dialog.locator('.picker.codex')).toBeVisible()
+  await dshSlot.click()
+  const dshPicker = dialog.locator('.picker.dsh')
+  await expect(dshPicker).toBeVisible()
+  await expect(dialog.locator('.picker.codex')).toBeHidden()
+  const manageSessionsHeight = (await dshPicker.locator('.sessions').boundingBox())!.height
+  expect(manageSessionsHeight).toBeGreaterThanOrEqual(380)
+  await expect(dshPicker.locator('.projectNode').filter({ hasText: 'emptyproj' })).toHaveCount(1)
+  await dshPicker
+    .locator('.projectNode', { hasText: 'emptyproj' })
+    .locator('.newProjectBtn')
+    .click()
+  await expect(dshSlot).toContainText('待添加 · 新建')
+  await dialog.getByLabel('初始 Prompt').fill('你好 DSH 新对话')
+  await dialog.getByRole('button', { name: '保存并新建对话' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.title .memberCount')).toHaveText('（3）')
+  await expect(page.getByText('你好 DSH 新对话')).toBeVisible()
+  // The onboarding prompt was delivered only to the newly created DSH conversation.
+  const onboard = page.locator('article').filter({ hasText: '你好 DSH 新对话' })
+  await expect(onboard).toContainText('DSH')
+  await expect(onboard.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
+
+  // Sidebar studio avatar is composed from the agents actually in use (Codex + DSH, no Agy).
+  await expect(roomRow().locator('.pair svg')).toHaveCount(2)
+  await expect(roomRow().locator('.pair svg').nth(0)).toHaveClass(/avatar codex/)
+  await expect(roomRow().locator('.pair svg').nth(1)).toHaveClass(/avatar dsh/)
+
+  // 3) @ mention popup includes DSH; send only to DSH and keep sticky @DSH.
+  const input = page.getByLabel('消息正文')
+  await input.click()
+  await input.pressSequentially('@')
+  const mentionList = page.getByRole('listbox', { name: '选择提及对象' })
+  await expect(mentionList.getByRole('option')).toHaveCount(3)
+  await mentionList.getByRole('option', { name: /DSH/ }).click()
+  await expect(input.locator('.mentionToken[data-mention="dsh"]')).toHaveText('@DSH')
+  await input.pressSequentially('继续任务')
+  await button('发送消息').click()
+  await expect(input.locator('.mentionToken[data-mention="dsh"]')).toHaveText('@DSH')
+  const sent = page.locator('article').filter({ hasText: '继续任务' })
+  await expect(sent.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
+  await input.press('Backspace')
+  await input.press('Backspace')
+
+  // 4) Modify the DSH conversation selection to an existing DSH conversation, then save.
+  await button('管理工作室').click()
+  dialog = page.locator('dialog[open]')
+  let dshCard = dialog.locator('.agentBookmark[data-agent="dsh"]')
+  await expect(dshCard).toContainText('当前对话')
+  await expect(dshCard).toContainText(/新建会话 new-dsh-\d+/)
+  await dshCard.click()
+  const dshPickerAgain = dialog.locator('.picker.dsh')
+  await expect(dshPickerAgain.locator('.option[aria-pressed="true"]')).toContainText(
+    /新建会话 new-dsh-\d+/,
+  )
+  await expect(dshPickerAgain.locator('.option').filter({ hasText: '会话 d1' })).toBeVisible()
+  await dshPickerAgain.locator('.option').filter({ hasText: '会话 d1' }).click()
+  await expect(dshCard).toContainText('待更换')
+  await expect(dshCard).toContainText('会话 d1')
+  await expect(dialog.locator('.currentBinding')).toContainText('待更换')
+  await expect(dialog.locator('.currentBinding')).toContainText(/新建会话 new-dsh-\d+/)
+  await expect(dialog.getByRole('button', { name: '保存成员' })).toBeEnabled()
+  await dialog.getByRole('button', { name: '保存成员' }).click()
+  await expect(dialog).toHaveCount(0)
+  await button('管理工作室').click()
+  dialog = page.locator('dialog[open]')
+  dshCard = dialog.locator('.agentBookmark[data-agent="dsh"]')
+  await expect(dshCard).toContainText('当前对话')
+  await expect(dshCard).toContainText('会话 d1')
+  await dshCard.click()
+  await expect(dialog.locator('.currentBinding')).toContainText('会话 d1')
+  await expect(dialog.locator('.currentBinding .copy')).toHaveCount(1)
+
+  // 5) Add Agy as a third agent type -> three-avatar studio header in Codex, Agy, DSH order.
+  const agyBookmark = dialog.locator('.agentBookmark[data-agent="antigravity"]')
+  await agyBookmark.click()
+  const agyPicker = dialog.locator('.picker.antigravity')
+  await expect(agyPicker).toBeVisible()
+  await expect(dialog.locator('.picker.dsh')).toBeHidden()
+  await agyPicker.locator('.option').filter({ hasText: '会话 a1' }).click()
+  await expect(agyBookmark).toContainText('待添加')
+  await expect(agyBookmark).toContainText('会话 a1')
+  // Rename and member changes are saved together by one explicit action.
+  await dialog.getByLabel('工作室名称').fill('DSH 协作组 Pro')
+  await expect(dialog.getByRole('button', { name: '保存全部更改' })).toBeEnabled()
+  await dialog.getByRole('button', { name: '保存全部更改' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'DSH 协作组 Pro' })).toBeVisible()
+  await expect(page.locator('.title .memberCount')).toHaveText('（4）')
+  await expect(roomRow().locator('.pair svg')).toHaveCount(3)
+  await expect(roomRow().locator('.pair svg').nth(0)).toHaveClass(/avatar codex/)
+  await expect(roomRow().locator('.pair svg').nth(1)).toHaveClass(/avatar antigravity/)
+  await expect(roomRow().locator('.pair svg').nth(2)).toHaveClass(/avatar dsh/)
+  // Broadcast now reaches all three agents with separate receipts.
+  await input.fill('三端广播检查')
+  await input.press('Enter')
+  await expect(page.getByRole('button', { name: '全部已发送（3/3）' })).toBeVisible()
+
+  // 6) Remove DSH from the studio through "...", save, and the avatar updates immediately.
+  await button('管理工作室').click()
+  dialog = page.locator('dialog[open]')
+  dshCard = dialog.locator('.agentBookmark[data-agent="dsh"]')
+  await dshCard.click()
+  await dialog
+    .locator('.currentBinding')
+    .getByRole('button', { name: /移除此成员/ })
+    .click()
+  await expect(dshCard).toContainText('待移除')
+  await expect(dialog.locator('.currentBinding')).toContainText('待移除')
+  await expect(
+    dialog.locator('.currentBinding').getByRole('button', { name: '撤销移除' }),
+  ).toBeVisible()
+  await dialog.getByRole('button', { name: '保存成员' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.title .memberCount')).toHaveText('（3）')
+  await expect(roomRow().locator('.pair svg')).toHaveCount(2)
+  await expect(roomRow().locator('.pair svg.antigravity')).toHaveCount(1)
+  await expect(roomRow().locator('.pair svg.dsh')).toHaveCount(0)
+  // Sending now reaches only Codex and Agy (2/2), proving DSH was really removed.
+  await input.fill('移除 DSH 后广播')
+  await input.press('Enter')
+  await expect(page.getByRole('button', { name: '全部已发送（2/2）' })).toBeVisible()
+  // Mobile: the bookmark rail becomes three top tabs and the dialog fits without horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await button('管理工作室').click()
+  const mobileDialog = page.locator('dialog[open]')
+  await expect(mobileDialog.locator('.agentRail .agentBookmark')).toHaveCount(3)
+  const firstTab = (await mobileDialog.locator('.agentBookmark').nth(0).boundingBox())!
+  const secondTab = (await mobileDialog.locator('.agentBookmark').nth(1).boundingBox())!
+  expect(Math.round(firstTab.y)).toBe(Math.round(secondTab.y))
+  expect(secondTab.x).toBeGreaterThan(firstTab.x)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  const dotsFit = async () => {
+    for (const tab of await mobileDialog.locator('.agentBookmark').all()) {
+      const box = (await tab.boundingBox())!
+      const dot = (await tab.locator('.bookmarkDot').boundingBox())!
+      expect(dot.x + dot.width).toBeLessThanOrEqual(box.x + box.width - 3)
+      const title = (await tab.locator('.bookmarkHead b').boundingBox())!
+      expect(title.x + title.width).toBeLessThanOrEqual(dot.x - 1)
+    }
+  }
+  await dotsFit()
+  const dshTab = mobileDialog.locator('.agentBookmark[data-agent="dsh"]')
+  await expect(dshTab).toContainText('未添加')
+  await dshTab.click()
+  await expect(mobileDialog.locator('.picker.dsh')).toBeVisible()
+  expect(
+    await mobileDialog
+      .locator('.picker.dsh .newProjectBtn')
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().right <= window.innerWidth),
+  ).toBe(true)
+  // Even at 360px the three tabs keep the status dots inside their capsules; avatars collapse away.
+  await page.setViewportSize({ width: 360, height: 800 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+  await dotsFit()
+  await expect(mobileDialog.locator('.agentBookmark .avatar').first()).toBeHidden()
+  await button('关闭').click()
+  expect(errors).toEqual([])
+})
+
+test('Hub 登录、节点切换、发消息、持久登录和移除', async ({ page }) => {
+  const endpoint = 'http://127.0.0.1:22310/'
+  const urls: string[] = []
+  page.on('request', (r) => urls.push(r.url()))
+  await page.goto(endpoint)
+  await page.getByLabel('登录邮箱').fill('demo@example.com')
+  await page.getByLabel('一次性登录码').fill('fixture-login')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'mini studio' })).toBeVisible()
+  const input = page.getByLabel('消息正文')
+  await input.fill('Hub 转发测试')
+  await input.press('Enter')
+  await expect(page.getByRole('button', { name: '全部已发送（1/1）' })).toBeVisible()
+  await page.getByRole('button', { name: /管理节点/ }).click()
+  await page.getByRole('button', { name: /air.*在线/ }).click()
+  await expect(page.getByRole('heading', { name: 'air studio' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'air studio' })).toBeVisible()
+  await page.getByRole('button', { name: /管理节点/ }).click()
+  await page.getByRole('button', { name: '添加节点' }).click()
+  await expect(page.locator('.hubCode')).toContainText('studiowire node join')
+  await page.getByRole('button', { name: '移除 air' }).click()
+  await page.getByRole('button', { name: '确认移除' }).click()
+  await expect(page.getByRole('heading', { name: 'mini studio' })).toBeVisible()
+  await expect(page.getByText('Hub 转发测试', { exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page.getByLabel('登录邮箱')).toBeVisible()
+  expect(urls.every((url) => url.startsWith(endpoint) || url.startsWith('data:'))).toBeTruthy()
+})
+
+test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多行输入可用', async ({ page }) => {
+  const endpoint = 'http://127.0.0.1:22310/'
+  await page.setViewportSize({ width: 390, height: 820 })
+  // Android WebView may report a valid visual viewport while all CSS vh units are zero.
+  await page.route('**/assets/*.css', async (route) => {
+    const response = await route.fetch()
+    const css = (await response.text()).replace(/\b\d+d?vh\b/g, '0px')
+    await route.fulfill({ response, body: css })
+  })
+  await page.goto(endpoint)
+  await page.getByLabel('登录邮箱').fill('demo@example.com')
+  await page.getByLabel('一次性登录码').fill('fixture-mobile-login')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'mini studio' })).toBeVisible()
+  const { nodes } = await (await page.request.get(endpoint + 'hub/me')).json()
+  const mini = nodes.find((n: { name: string }) => n.name === 'mini')
+  const { rooms } = await (
+    await page.request.get(endpoint + 'hub/nodes/' + mini.id + '/api/rooms')
+  ).json()
+  const url = endpoint + '?node=' + mini.id + '&room='
+  const before: string[] = []
+  page.on('request', (r) => {
+    if (r.url().includes('/messages')) before.push(r.url())
+  })
+  await page.goto(url)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await expect(page.getByRole('heading', { name: '控制台' })).toBeVisible()
+  await expect(page.locator('.hubDashboard .room').first()).toBeVisible()
+  await expect(page.locator('.chat')).toHaveCount(0)
+  await button('创建工作室').click()
+  const dialog = page.locator('dialog[open]')
+  await expect(dialog.getByLabel('工作室名称')).toBeVisible()
+  expect((await dialog.boundingBox())!.height).toBeGreaterThan(400)
+  await button('关闭').click()
+  await page.reload()
+  await expect(page.locator('.hubDashboard .room').first()).toBeVisible()
+  expect(before).toEqual([])
+  await page.locator('.hubDashboard .room').first().click()
+  await expect(page.getByRole('heading', { name: 'mini studio' })).toBeVisible()
+  await page.goto(url + rooms[0].id)
+  await expect(page.getByRole('heading', { name: 'mini studio' })).toBeVisible()
+  await button('工作室菜单').click()
+  await button('管理节点 · mini').click()
+  await expect(dialog.getByRole('heading', { name: '我的节点' })).toBeVisible()
+  expect((await dialog.boundingBox())!.height).toBeGreaterThan(180)
+  await page.setViewportSize({ width: 390, height: 455 })
+  await expect
+    .poll(async () => dialog.evaluate((el) => parseFloat(getComputedStyle(el).maxHeight)))
+    .toBeLessThan(455)
+  await button('关闭').click()
+  await button('关闭菜单').click({ position: { x: 370, y: 180 } })
+  const input = page.getByLabel('消息正文')
+  await input.fill('第一行')
+  await input.press('Shift+Enter')
+  await page.keyboard.insertText('第二行')
+  expect(
+    await input.evaluate((el) => el.scrollHeight === el.clientHeight && el.clientHeight > 45),
+  ).toBeTruthy()
+  const image = await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 250 } })
+  await page
+    .getByLabel('选择图片文件')
+    .setInputFiles({ name: 'mobile.png', mimeType: 'image/png', buffer: image })
+  await button('发送消息').click()
+  await button('查看图片 mobile.png').click()
+  const preview = dialog.locator('.lightbox img')
+  await expect(preview).toBeVisible()
+  expect((await preview.boundingBox())!.height).toBeGreaterThan(100)
+})
+
+test('紧凑侧栏容纳十个工作室，项目去重、头像对齐和长列表滚动', async ({ page }) => {
+  const rooms = Array.from({ length: 26 }, (_, index) => ({
+    id: 'room-' + index,
+    name: index === 1 ? 'STUDIO' : '工作室 ' + index,
+    members: Object.fromEntries(
+      ['codex', 'antigravity', 'dsh']
+        .slice(0, (index % 3) + 1)
+        .map((agent) => [
+          agent,
+          { id: agent + index, project: 'studio', path: '/work/studio', title: '会话' },
+        ]),
+    ),
+    archived: index >= 24,
+    revision: 1,
+  }))
+  await page.route('**/api/rooms', (route) => route.fulfill({ json: { rooms, sidecar: true } }))
+  await page.route('**/messages*', (route) => route.fulfill({ json: [] }))
+  await page.setViewportSize({ width: 376, height: 750 })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto('/')
+  await button('添加并连接').click()
+  await button('工作室菜单').click()
+  const nav = page.locator('aside nav')
+  const rows = nav.locator('.room')
+  await expect(rows).toHaveCount(24)
+  await expect(rows.first()).toHaveAttribute('aria-current', 'page')
+  await expect(rows.first().locator('small')).toHaveText('studio')
+  await expect(rows.nth(1).locator('small')).toHaveCount(0)
+  const boxes = await rows.evaluateAll((els) =>
+    els.slice(0, 10).map((el) => ({
+      height: el.getBoundingClientRect().height,
+      x: el.querySelector('b')!.getBoundingClientRect().left,
+    })),
+  )
+  expect(boxes.every((b) => b.height >= 48 && b.x === boxes[0].x)).toBe(true)
+  await expect(rows.nth(9)).toBeInViewport({ ratio: 1 })
+  await nav.evaluate((el) => (el.scrollTop = el.scrollHeight))
+  await expect(button('创建工作室')).toBeInViewport({ ratio: 1 })
+  await expect(button('切换后端节点')).toBeInViewport({ ratio: 1 })
+  await button('已归档 · 2').click()
+  await expect(nav.locator('.roomRow')).toHaveCount(2)
+  await rows.nth(23).click()
+  await expect(page.getByRole('heading', { name: '工作室 23' })).toBeVisible()
+  await button('工作室菜单').click()
+  await expect(rows.nth(23)).toHaveAttribute('aria-current', 'page')
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(page.locator('.chat .title')).toBeInViewport({ ratio: 1 })
+  await expect(button('关闭菜单')).toBeHidden()
+})
+
+test.describe('手机消息编辑器', () => {
+  test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 780 } })
+
+  test('底部工具栏、回车换行、展开收起保留光标与附件、发送后回到常规高度', async ({
+    page,
+    request,
+  }) => {
+    const url = 'http://127.0.0.1:22308'
+    const headers = { 'X-StudioWire': '1', Authorization: 'Bearer alpha-key' }
+    const room = await (
+      await request.post(url + '/api/rooms', {
+        headers,
+        data: { name: '手机编辑', codex: 'n1-c2', antigravity: 'n1-a2' },
+      })
+    ).json()
+    expect(room.id).toBeTruthy()
+    await request.post(url + '/api/rooms/' + room.id + '/messages', {
+      headers,
+      data: { to: 'codex', key: 'history', body: '工作室里的已有消息。'.repeat(100) },
+    })
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await page.goto('/')
+    await page.getByLabel('后端地址').fill(url)
+    await page.getByLabel('访问密钥').fill('alpha-key')
+    await button('添加并连接').tap()
+    await expect(page.getByRole('heading', { name: '手机编辑' })).toBeVisible()
+    const input = page.getByLabel('消息正文')
+    const send = button('发送消息')
+    const mention = button('提及成员')
+    const expand = button('展开输入框')
+    const collapse = button('收起输入框')
+    const androidBack = () =>
+      page.evaluate(() => window.dispatchEvent(new Event('studiowire:back', { cancelable: true })))
+    await input.tap()
+    await page.setViewportSize({ width: 390, height: 464 })
+    await page.keyboard.insertText('第一行')
+    for (const icon of [mention, button('添加图片'), expand, send]) {
+      await expect(icon).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
+    }
+    const line = (await input.boundingBox())!
+    const toolbar = (await send.boundingBox())!
+    expect(toolbar.y).toBeGreaterThan(line.y + line.height)
+    expect((await expand.boundingBox())!.x).toBeGreaterThanOrEqual(line.x + line.width)
+    for (const action of [mention, button('添加图片')]) {
+      const box = (await action.boundingBox())!
+      expect(Math.abs(box.y - toolbar.y)).toBeLessThan(5)
+      expect(box.x).toBeLessThan(toolbar.x)
+    }
+    await input.press('Enter')
+    await page.keyboard.insertText('第二行')
+    expect(await input.innerText()).toBe('第一行\n第二行')
+    for (let i = 0; i < 3; i++) await input.press('ArrowLeft')
+    await mention.tap()
+    await page.getByRole('option', { name: /Antigravity/ }).tap()
+    await expect(input).toBeFocused()
+    await page.keyboard.insertText('正文')
+    await expect(input).toHaveText(/第一行\s*@Antigravity 正文第二行/)
+    for (let i = 0; i < 3; i++) await input.press('ArrowRight')
+    await page.keyboard.insertText('这是一条比较长的消息。'.repeat(12))
+    const draft = await input.innerText()
+    const compact = (await input.boundingBox())!
+    expect(compact.height).toBeGreaterThan(line.height * 2)
+    expect(await input.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+    await expand.tap()
+    await expect(input).toBeFocused()
+    await expect(collapse).toBeInViewport({ ratio: 1 })
+    expect((await input.boundingBox())!.height).toBeGreaterThan(compact.height * 2)
+    await expect(send).toBeInViewport({ ratio: 1 })
+    expect(Math.abs((await send.boundingBox())!.y - toolbar.y)).toBeLessThan(2)
+    await mention.tap()
+    await expect(page.getByRole('listbox')).toBeInViewport({ ratio: 1 })
+    expect(await androidBack()).toBe(false)
+    await expect(page.getByRole('listbox')).toBeHidden()
+    await expect(mention).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(collapse).toBeVisible()
+    expect(await input.innerText()).toBe(draft)
+    await page.getByLabel('选择图片文件').setInputFiles({
+      name: '随附截图.png',
+      mimeType: 'image/png',
+      buffer: await page.screenshot(),
+    })
+    await expect(button('预览图片 随附截图.png')).toBeInViewport()
+    await button('预览图片 随附截图.png').tap()
+    await expect(page.locator('.lightbox img')).toBeVisible()
+    expect(await androidBack()).toBe(false)
+    await expect(page.locator('.lightbox img')).toBeHidden()
+    await expect(collapse).toBeVisible()
+    await collapse.tap()
+    await expect(input).toBeFocused()
+    await expect(button('预览图片 随附截图.png')).toBeInViewport()
+    await page.keyboard.insertText('完')
+    expect(await input.innerText()).toBe(draft + '完')
+    await expand.tap()
+    expect(await androidBack()).toBe(false)
+    await expect(expand).toBeVisible()
+    expect(await input.innerText()).toBe(draft + '完')
+    expect(await androidBack()).toBe(true)
+    await expand.tap()
+    await page.setViewportSize({ width: 360, height: 350 })
+    await expect(collapse).toBeInViewport({ ratio: 1 })
+    await expect(send).toBeInViewport({ ratio: 1 })
+    const message = page.waitForRequest(
+      (r) => r.method() === 'POST' && r.url().endsWith('/messages'),
+    )
+    await send.tap()
+    expect((await message).postDataJSON()).toMatchObject({
+      body: draft + '完',
+      to: 'antigravity',
+      images: [{ name: '随附截图.png' }],
+    })
+    await expect(expand).toBeInViewport()
+    await expect(input.locator('.mentionToken')).toHaveText('@Antigravity')
+    await expect(button('查看图片 随附截图.png')).toBeVisible()
+    await expect(send).toBeDisabled()
+  })
 })

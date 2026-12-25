@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "StudioWire 桥接",
+    "description": "让 StudioWire 列出 DSH 的项目与对话、把已有对话加入工作室、在已有项目下新建对话并收发消息。为 DSH 中的 Agent 增加 studio_peers 和 studio_send 工具，并在 ~/.local/share/studiowire/dsh.sock 提供本机 Unix Socket 桥接服务。"
+  }
+}

@@ -16,30 +16,62 @@ import (
 )
 
 type Local struct {
-	Home, CodexHome, CodexBin, Inbox string
+	Home, CodexHome, CodexBin, Inbox, DshSocket string
 }
 
 func New(home, codexHome, bin string) *Local {
+	return NewWithDsh(home, codexHome, bin, filepath.Join(home, ".local/share/studiowire/dsh.sock"))
+}
+
+func NewWithDsh(home, codexHome, bin, dshSocket string) *Local {
 	return &Local{
 		Home:      home,
 		CodexHome: codexHome,
 		CodexBin:  bin,
 		Inbox:     filepath.Join(home, ".gemini/antigravity/sidecar_data/studiowire/data"),
+		DshSocket: dshSocket,
 	}
 }
 
+// Sessions assembles every registered agent provider in AgentTypes order.
 func (l *Local) Sessions() studio.Catalog {
-	out := studio.Catalog{
-		CodexProjects: []studio.Project{},
-		AgyProjects:   []studio.Project{},
-		Errors:        map[string]string{},
-	}
-	var err error
-	if out.Codex, out.CodexProjects, err = l.codex(); err != nil {
-		out.Errors[studio.Codex] = "无法读取 Codex 会话索引，请确认客户端已启动和索引版本"
-	}
-	if out.Agy, out.AgyProjects, err = l.antigravity(); err != nil {
-		out.Errors[studio.Agy] = "无法读取 Antigravity 会话索引，请确认客户端已启动和索引版本"
+	out := studio.Catalog{Agents: make([]studio.AgentCatalog, 0, len(studio.AgentTypes))}
+	for _, at := range studio.AgentTypes {
+		var sessions []studio.Session
+		var projects []studio.Project
+		var err error
+		message := ""
+		switch at.ID {
+		case studio.Codex:
+			sessions, projects, err = l.codex()
+			message = "无法读取 Codex 会话索引，请确认客户端已启动和索引版本"
+		case studio.Agy:
+			sessions, projects, err = l.antigravity()
+			message = "无法读取 Antigravity 会话索引，请确认客户端已启动和索引版本"
+		case studio.Dsh:
+			sessions, projects, err = l.dshCatalog()
+			if err != nil {
+				message = err.Error()
+			}
+		}
+		if sessions == nil {
+			sessions = []studio.Session{}
+		}
+		if projects == nil {
+			projects = []studio.Project{}
+		}
+		entry := studio.AgentCatalog{
+			ID:        at.ID,
+			Label:     at.Name,
+			CanCreate: at.CanCreate,
+			Available: err == nil,
+			Sessions:  sessions,
+			Projects:  projects,
+		}
+		if err != nil {
+			entry.Error = message
+		}
+		out.Agents = append(out.Agents, entry)
 	}
 	return out
 }

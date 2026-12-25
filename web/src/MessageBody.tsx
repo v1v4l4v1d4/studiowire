@@ -42,7 +42,7 @@ function prepare(text: string) {
 }
 
 const mentionPattern =
-  /(^|[^a-zA-Z0-9._+/-])([@＠](?:Codex|Antigravity|所有人|All))(?=$|[^a-zA-Z0-9_-])/gi
+  /(^|[^a-zA-Z0-9._+/-])([@＠](?:Codex|Antigravity|DSH|所有人|All))(?=$|[^a-zA-Z0-9_-])/gi
 
 function remarkMentions() {
   return (tree: any) => {

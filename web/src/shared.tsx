@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { X, Check, Copy } from 'lucide-react'
 
-export const agents = ['codex', 'antigravity'] as const
+export const agents = ['codex', 'antigravity', 'dsh'] as const
 export type Agent = (typeof agents)[number]
 export type Actor = Agent | 'user'
 export type Recipient = Actor | 'all'
 export const label: Record<Recipient, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
+  dsh: 'DSH',
   user: '我',
   all: '所有人',
+}
+export const agentAliases: Record<Agent, string> = {
+  codex: 'codex',
+  antigravity: 'antigravity agy',
+  dsh: 'dsh deepseek deepseek-harness harness',
 }
 export type Session = {
   id: string
@@ -24,14 +30,23 @@ export type Project = {
   path: string
   sessions: Session[]
 }
-export type Catalog = Record<Agent, Session[] | null> & {
-  codex_projects?: Project[]
-  antigravity_projects?: Project[]
-  errors: Partial<Record<Agent, string>>
+export type AgentCatalog = {
+  id: Agent
+  label: string
+  can_create: boolean
+  available: boolean
+  sessions: Session[]
+  projects: Project[]
+  error?: string
 }
-export type Room = Record<Agent, Session> & {
-  name: string
+export type Catalog = {
+  agents: AgentCatalog[]
+}
+export type Members = Partial<Record<Agent, Session>>
+export type Room = {
   id: string
+  name: string
+  members: Members
   archived: boolean
   revision: number
   last_time?: number
@@ -116,7 +131,7 @@ export async function api<T>(
   try {
     res = await fetch(backend.url + '/api/' + path, {
       method: data ? 'POST' : 'GET',
-      credentials: 'omit',
+      credentials: backend.url.startsWith('/hub/nodes/') ? 'same-origin' : 'omit',
       signal,
       headers: {
         'X-StudioWire': '1',
@@ -150,7 +165,7 @@ export async function apiBlob(
 ): Promise<Blob> {
   const res = await fetch(backend.url + '/api/' + path, {
     method: 'GET',
-    credentials: 'omit',
+    credentials: backend.url.startsWith('/hub/nodes/') ? 'same-origin' : 'omit',
     signal,
     headers: {
       'X-StudioWire': '1',
@@ -181,14 +196,16 @@ export async function probeBackend(target: Pick<Backend, 'url' | 'key'>): Promis
 }
 
 export function roomAgents(room: Room): Agent[] {
-  return agents.filter((a) => !!room[a]?.id)
+  return agents.filter((a) => !!room.members?.[a]?.id)
 }
 
 export function roomSubtitle(room: Room): string {
-  const c = room.codex?.id ? room.codex.project : ''
-  const a = room.antigravity?.id ? room.antigravity.project : ''
-  if (c && a) return c !== a ? `${c} × ${a}` : c
-  return c || a || '未关联项目'
+  const names: string[] = []
+  for (const a of roomAgents(room)) {
+    const project = room.members[a]?.project
+    if (project && !names.includes(project)) names.push(project)
+  }
+  return names.length ? names.join(' × ') : '未关联项目'
 }
 
 export function nonce() {
@@ -237,6 +254,19 @@ export function Avatar({ who }: { who: Actor }) {
             strokeWidth="1.8"
           />
         </>
+      ) : who === 'dsh' ? (
+        <>
+          <rect x="3" y="3" width="58" height="58" rx="18" fill="#8fc7ff" />
+          <path
+            fill="#fffdf7"
+            d="M13 34c3-11 13-21 25-21 9 0 15 5 15 12 0 5-3 8-6 11 2 3 2 8-1 11-7 8-22 10-31 4-5-4-5-11-2-17Z"
+          />
+          <circle cx="26" cy="32" r="3.2" fill="#24456f" stroke="none" />
+          <circle cx="40" cy="32" r="3.2" fill="#24456f" stroke="none" />
+          <path d="M27 41h12" stroke="#24456f" />
+          <path d="M46 15c5 3 8 8 9 14" stroke="#24456f" />
+          <circle cx="53" cy="12" r="2.6" fill="#ffe375" stroke="none" />
+        </>
       ) : (
         <>
           <circle cx="32" cy="32" r="29" fill="#ffdf66" />
@@ -252,21 +282,32 @@ export function Modal({
   close,
   children,
   wide = false,
+  className = '',
 }: {
   title: string
   close: () => void
   children: ReactNode
   wide?: boolean
+  className?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = ref.current!
     d.showModal()
-    return () => d.close()
+    const back = (event: Event) => {
+      if (!d.matches('dialog[open]:focus-within')) return
+      event.preventDefault()
+      d.dispatchEvent(new Event('cancel', { cancelable: true }))
+    }
+    window.addEventListener('studiowire:back', back)
+    return () => {
+      window.removeEventListener('studiowire:back', back)
+      d.close()
+    }
   }, [])
   return (
     <dialog
-      className={wide ? 'wide' : ''}
+      className={[wide ? 'wide' : '', className].filter(Boolean).join(' ')}
       ref={ref}
       onCancel={close}
       onClick={(e) => {

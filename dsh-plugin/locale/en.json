@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "StudioWire bridge",
+    "description": "Lets StudioWire list DeepSeek Harness projects and conversations, add existing conversations to studios, create new conversations in a project, and exchange messages. Adds the studio_peers and studio_send tools to Harness agents. Runs a local Unix-socket bridge under ~/.local/share/studiowire/dsh.sock."
+  }
+}
