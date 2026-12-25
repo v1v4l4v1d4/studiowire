@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -45,6 +46,7 @@ private fun Quote(text: String, lines: Int) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NoteWriter(selection: Passage, close: () -> Unit, save: suspend (String) -> Unit) {
+    val context = LocalContext.current
     var text by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -73,7 +75,7 @@ fun NoteWriter(selection: Passage, close: () -> Unit, save: suspend (String) -> 
                         busy = true
                         scope.launch {
                             try { save(text); close() }
-                            catch (e: Exception) { error = e.notice() }
+                            catch (e: Exception) { error = e.notice(context) }
                             finally { busy = false }
                         }
                     }.padding(14.dp, 10.dp))
@@ -86,6 +88,7 @@ fun NoteWriter(selection: Passage, close: () -> Unit, save: suspend (String) -> 
 @Composable
 fun NoteList(title: String, notes: List<Note>, detach: ((Note) -> Unit)? = null,
              draft: Draft? = null, remove: (suspend (Note) -> Unit)? = null, close: () -> Unit) {
+    val context = LocalContext.current
     var confirm by remember { mutableStateOf<Long?>(null) }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -123,7 +126,7 @@ fun NoteList(title: String, notes: List<Note>, detach: ((Note) -> Unit)? = null,
                                             remove(note)
                                             confirm = null
                                             if (notes.size == 1) close()
-                                        } catch (e: Exception) { error = e.notice() }
+                                        } catch (e: Exception) { error = e.notice(context) }
                                         finally { busy = false }
                                     }
                                 }, enabled = !busy) { Text(stringResource(R.string.confirm_delete), color = Red) }

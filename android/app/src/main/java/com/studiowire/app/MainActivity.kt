@@ -24,11 +24,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 val Ink = Color(0xFF24222C)
@@ -44,9 +47,9 @@ val round = RoundedCornerShape(16.dp)
 fun Modifier.screen(background: Color) =
     fillMaxSize().background(background).safeDrawingPadding().imePadding()
 
-fun Throwable.notice(): String {
+fun Throwable.notice(context: Context): String {
     if (this is CancellationException) throw this
-    return if (this is HubError) message.orEmpty() else Hub.networkError()
+    return if (this is HubError) message.orEmpty() else context.getString(R.string.network)
 }
 
 class MainActivity : ComponentActivity() {
@@ -63,39 +66,56 @@ class MainActivity : ComponentActivity() {
     private var account by mutableStateOf<Account?>(null)
     private var busy by mutableStateOf(false)
     private var error by mutableStateOf("")
-    private val preferences by lazy { getSharedPreferences("handoff", MODE_PRIVATE) }
+    private val handoffPrefs by lazy { getSharedPreferences("handoff", MODE_PRIVATE) }
+    private val profiles by lazy { ProfileStore(getSharedPreferences("hub", MODE_PRIVATE)) }
+    private lateinit var hub: Hub
+    private var request: Job? = null
 
-    private fun update(action: suspend () -> Unit = {}) {
-        if (busy) return
+    private fun applyProfiles(next: HubProfiles) {
+        profiles.save(next)
+        if (next.active == hub.origin) return
+        handoffPrefs.edit().clear().apply()
+        request?.cancel()
+        account = null
+        busy = false
+        hub = Hub(this, next.active)
+        update(hub)
+    }
+
+    private fun update(client: Hub, action: (suspend Hub.() -> Unit)? = null) {
+        if (client !== hub || (busy && action == null)) return
+        request?.cancel()
         busy = true
         error = ""
-        lifecycleScope.launch {
+        request = lifecycleScope.launch {
             try {
-                action()
-                account = Hub.account()
+                action?.invoke(client)
+                account = client.account()
             } catch (e: Exception) {
-                error = e.notice()
+                if (isActive) error = e.notice(this@MainActivity)
             } finally {
-                busy = false
+                if (isActive) busy = false
             }
         }
     }
 
-    private fun google() {
-        val verifier = Hub.verifier()
-        preferences.edit().putString("verifier", verifier).apply()
-        val uri = Uri.parse(Hub.origin + "/hub/google?android=" + Hub.challenge(verifier))
+    private fun google(client: Hub) {
+        if (client !== hub) return
+        val verifier = client.verifier()
+        handoffPrefs.edit().putString("origin", client.origin).putString("verifier", verifier).apply()
+        val uri = Uri.parse(client.origin + "/hub/google?android=" + client.challenge(verifier))
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-            .onFailure { error = getString(R.string.no_browser) }
+            .onFailure { handoffPrefs.edit().clear().apply(); error = getString(R.string.no_browser) }
     }
 
     private fun handoff(uri: Uri?): Boolean {
         if (uri == null || uri.scheme != "studiowire" || uri.host != "login" || !uri.isHierarchical) return false
-        val verifier = preferences.getString("verifier", null) ?: return false
-        if (uri.getQueryParameter("challenge") != Hub.challenge(verifier)) return false
+        if (handoffPrefs.getString("origin", null) != hub.origin) return false
+        val verifier = handoffPrefs.getString("verifier", null) ?: return false
+        if (uri.getQueryParameter("challenge") != hub.challenge(verifier)) return false
         val code = uri.getQueryParameter("code") ?: return false
-        preferences.edit().remove("verifier").apply()
-        update { Hub.login(code, verifier = verifier) }
+        handoffPrefs.edit().clear().apply()
+        update(hub) { login(code, verifier = verifier) }
         return true
     }
 
@@ -108,21 +128,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        Hub.init(this)
-        if (!handoff(intent.data)) update()
+        hub = Hub(this, profiles.state.active)
+        if (!handoff(intent.data)) update(hub)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Paper, onBackground = Ink)) {
-                val user = account
-                if (user != null && user.email.isNotBlank()) {
-                    key(user.email) {
-                        Studio(user, refresh = { update() }, logout = { update { Hub.logout(); account = null } },
-                            error = error)
-                    }
-                } else Column(Modifier.screen(Paper)) {
-                    if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-                    if (user == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (busy) CircularProgressIndicator() else TextButton({ update() }) { Text(stringResource(R.string.reconnect)) }
-                    } else Login(user.google)
+                var choosing by rememberSaveable { mutableStateOf(false) }
+                val profile = profiles.state.current
+                val client = hub
+                key(profile.origin) {
+                    val user = account
+                    if (user != null && user.email.isNotBlank()) {
+                        key(user.email) {
+                            Studio(client, user, profile, manageProfiles = { choosing = true },
+                                refresh = { update(client) }, logout = { update(client) { logout(); account = null } },
+                                error = error)
+                        }
+                    } else Login(client, user?.google, profile) { choosing = true }
+                }
+                if (choosing) ProfilePicker(profiles.state, dismiss = { choosing = false }) {
+                    choosing = false
+                    applyProfiles(it)
                 }
             }
         }
@@ -137,31 +162,41 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Login(google: Boolean) {
-        var fallback by rememberSaveable { mutableStateOf(!google) }
+    private fun Login(client: Hub, google: Boolean?, profile: HubProfile, choose: () -> Unit) {
+        var fallback by rememberSaveable { mutableStateOf(false) }
         var email by rememberSaveable { mutableStateOf("") }
         var code by remember { mutableStateOf("") }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Column(Modifier.screen(Paper).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Brand()
             Spacer(Modifier.height(24.dp))
-            Text(stringResource(R.string.sign_in_hint))
+            Text(stringResource(R.string.sign_in_hint), color = Muted, textAlign = TextAlign.Center)
             Spacer(Modifier.height(24.dp))
+            ProfileButton(profile, choose)
+            Spacer(Modifier.height(16.dp))
+            if (error.isNotEmpty()) Text(error, Modifier.padding(bottom = 12.dp), color = Red)
+            if (google == null) {
+                if (busy) CircularProgressIndicator() else TextButton({ update(client) }) { Text(stringResource(R.string.reconnect)) }
+                return@Column
+            }
             if (google) {
-                Button(onClick = { google() }, modifier = Modifier.fillMaxWidth().height(54.dp), enabled = !busy,
+                Button(onClick = { google(client) }, modifier = Modifier.fillMaxWidth().height(54.dp), enabled = !busy,
                     shape = round, border = stroke, colors = ButtonDefaults.buttonColors(containerColor = Sun, contentColor = Ink)) {
                     Text(stringResource(R.string.google), fontWeight = FontWeight.Bold)
                 }
                 TextButton({ fallback = !fallback }) { Text(stringResource(R.string.use_code)) }
             }
-            if (fallback) {
+            if (fallback || !google) {
                 OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), label = { Text(stringResource(R.string.email)) })
                 OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.code)) })
                 Spacer(Modifier.height(16.dp))
-                Button({ update { Hub.login(code, email) } }, Modifier.fillMaxWidth(), enabled = !busy && email.isNotBlank() && code.isNotBlank()) {
+                Button({
+                    handoffPrefs.edit().clear().apply()
+                    update(client) { login(code, email) }
+                }, Modifier.fillMaxWidth(), enabled = !busy && email.isNotBlank() && code.isNotBlank()) {
                     Text(stringResource(R.string.sign_in))
                 }
             }

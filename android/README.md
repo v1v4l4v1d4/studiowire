@@ -8,18 +8,19 @@
 - 全屏阅读时长按选词，拖动手柄调整范围。「全选、复制、评论」浮条优先显示在选区上方，上方空间不足时移到下方。点「评论」后在底部填写内容。保存后点黄色下划线可查看或删除，公式和表格可切换到「原文」选取。返回聊天，点输入框的「N 条评论」核对或移除本次附件。直接发送或同时附上正文、图片，收件人沿用当前 @。关闭工作室后批注保留，可从原文重新添加到输入框。
 - 输入框自动增高至五行，右上角可展开。每条消息最多添加 9 张图片，支持粘贴、选取、左右滑动和点按预览。单独提及一位成员时按账号、节点和工作室记忆收件人。退出工作室会清空草稿。
 - Google 登录使用系统浏览器。应用生成一次性验证值，Hub 完成 Google 授权后通过 `studiowire://login` 返回临时码。只有持有验证值的应用可以兑换登录会话。备用方式是在登录页填写邮箱和 Hub 生成的一次性登录码。
-- 登录态保存在应用私有目录，按 Hub 地址隔离。首次从 1.0.x 升级时通过 CookieManager 迁移旧登录态，后续请求直接使用原生 HTTP 客户端。
+- 登录页和控制台都可以点 Hub 地址，选择已有配置或点「添加配置」。点配置右侧的齿轮可编辑名称、修改地址或移除配置。连接失败时仍可切换。默认连接[官方 Hub](https://console.sophist.dev/)，自托管地址使用 HTTPS，可带端口，例如 `https://hub.example.com:12345`。
+- 应用会记住上次选中的配置。每个 Hub 地址保留一份登录态，切换后可继续使用未过期的会话。改名保留登录，换地址或移除配置会清除本机上原地址的登录信息。退出登录只影响当前 Hub。登录态保存在应用私有目录，旧版默认 Hub 的登录态在升级后沿用。
 
 控制台底部有「退出登录」按钮，确认当前账号后退出。按钮下方显示应用版本号和构建时的 Git 短提交号。Android 目录有未提交的改动时，提交号带有 `-dirty` 后缀。缺少 Git 信息时显示「—」。
 
 工具栏图标与 Web 端共用 Lucide SVG 路径。原生矢量资源已随源码提交，正常构建无需 Node.js。更新图标时，先在 `web/` 运行 `npm ci`，再在 `android/` 运行 `uv run sync_icons.py`。
 
-默认安装包连接 [console.sophist.dev](https://console.sophist.dev/)。切换 Hub 后需要重新登录，节点仍归各自的 Hub 管理。配置 Android SDK 35 和 JDK 17 或更新版本，在本目录执行以下命令。自行部署时指定与服务器一致的 HTTPS 来源，末尾不带斜线。
+配置 Android SDK 35 和 JDK 17 或更新版本，在本目录执行以下命令。可选的 `-PstudioHub=https://hub.example.com:12345` 只改变初始默认地址。用户可以直接在 App 中配置自己的 Hub。
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug
-./gradlew -PstudioHub=https://hub.example.com:12345 assembleDebug
-./gradlew -PstudioHub=https://hub.example.com:12345 assembleRelease
+./gradlew assembleDebug
+./gradlew assembleRelease
 ```
 
 Release 产物在 `app/build/outputs/apk/release/app-release-unsigned.apk`。使用 Android SDK 的 `apksigner sign` 签名并以 `apksigner verify` 检查。后续覆盖安装使用同一把签名密钥并递增 versionCode。签名密钥和口令保存在仓库外。

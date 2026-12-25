@@ -128,7 +128,7 @@
     <string name="show_archived">Show archived</string>
     <string name="shrink_input">Collapse composer</string>
     <string name="sign_in">Sign in</string>
-    <string name="sign_in_hint">Connect your devices and work with your agents.</string>
+    <string name="sign_in_hint">Choose a Hub and sign in.</string>
     <string name="source">Source</string>
     <string name="start_in_project">Start a session in this project</string>
     <string name="studio_count">Studios · %1$d</string>
@@ -148,4 +148,22 @@
         <item quantity="one">%1$d comment</item>
         <item quantity="other">%1$d comments</item>
     </plurals>
+    <string name="official_hub">Official Hub</string>
+    <string name="hub_profiles">Hub profiles</string>
+    <string name="switch_profile">Switch profile</string>
+    <string name="hub_profile">Hub profile</string>
+    <string name="new_profile">Add profile</string>
+    <string name="edit_profile">Edit profile</string>
+    <string name="edit_named_profile">Edit %1$s</string>
+    <string name="profile_name">Profile name (optional)</string>
+    <string name="hub_url">Hub URL</string>
+    <string name="invalid_origin">Enter an HTTPS URL with a host and optional port only.</string>
+    <string name="duplicate_hub">A profile already uses this Hub URL.</string>
+    <string name="invalid_hub">This address did not return a StudioWire Hub response.</string>
+    <string name="use_profile">Save and switch</string>
+    <string name="add_official">Use official Hub</string>
+    <string name="current_profile">Current profile</string>
+    <string name="remove_profile">Remove profile</string>
+    <string name="forget_profile">Remove the profile and its sign-in from this device? Your Hub and nodes will stay connected.</string>
+    <string name="change_origin">Changing the URL clears the old Hub sign-in on this device.</string>
 </resources>

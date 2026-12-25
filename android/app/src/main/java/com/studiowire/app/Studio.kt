@@ -116,16 +116,17 @@ private fun BrandLine(title: String, end: @Composable () -> Unit) {
 }
 
 @Composable
-fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: String) {
+fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -> Unit,
+           refresh: () -> Unit, logout: () -> Unit, error: String) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("studio", Context.MODE_PRIVATE) }
-    val prefix = Hub.origin + "/" + account.email + "/"
+    val prefix = hub.origin + "/" + account.email + "/"
     var selected by rememberSaveable { mutableStateOf(prefs.getString(prefix + "node", "").orEmpty()) }
     val node = account.nodes.find { it.id == selected } ?: account.nodes.firstOrNull { it.online } ?: account.nodes.firstOrNull()
     val nodeId = node?.id.orEmpty()
     val key = prefix + nodeId + "/"
     val images = remember(prefix) { ImageCache() }
-    val api = remember(key) { Hub.Api(nodeId, images) }
+    val api = remember(key) { hub.Api(nodeId, images) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var console by rememberSaveable { mutableStateOf(false) }
     var current by rememberSaveable(nodeId) { mutableStateOf("") }
@@ -168,7 +169,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                     rooms = data
                     if (current.isNotEmpty() && data.list.none { it.id == current }) current = ""
                     warning = ""
-                } catch (e: Exception) { warning = e.notice() }
+                } catch (e: Exception) { warning = e.notice(context) }
                 delay(if (current.isEmpty() || warning.isNotEmpty()) 5500 else 1600)
             }
         }
@@ -200,7 +201,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                                 Online(n)
                             }
                         }
-                        AddNodeButton()
+                        AddNodeButton(hub)
                     }
                     FlowRow(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween,
                         itemVerticalAlignment = Alignment.CenterVertically) {
@@ -267,7 +268,8 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
         }
     }
     if (console) FullscreenDialog({ console = false }) {
-        NodeConsole(account, error, refresh, close = { console = false }, requestLogout = { leaving = true })
+        NodeConsole(hub, account, profile, manageProfiles, error, refresh,
+            close = { console = false }, requestLogout = { leaving = true })
     }
     if (editing) MemberEditor(api, editTarget, list, { editing = false }) { saved ->
         rooms = Rooms(listOf(saved) + list.filterNot { it.id == saved.id }, rooms?.sidecar == true)
@@ -289,7 +291,7 @@ fun Studio(account: Account, refresh: () -> Unit, logout: () -> Unit, error: Str
                     api.archiveOrDelete(r)
                     current = ""
                     reload++
-                } catch (e: Exception) { Toast.makeText(context, e.notice(), Toast.LENGTH_LONG).show() }
+                } catch (e: Exception) { Toast.makeText(context, e.notice(context), Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -342,12 +344,12 @@ private fun NodeSwitcher(nodes: List<Node>, active: Node, select: (Node) -> Unit
 }
 
 @Composable
-private fun AccountProfile(account: Account) {
+private fun AccountProfile(hub: Hub, account: Account) {
     val photo by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, account.email, account.avatar) {
         value = null
         if (account.avatar.isNotEmpty()) {
             value = runCatching {
-                val bytes = Hub.avatar(account.avatar)
+                val bytes = hub.avatar(account.avatar)
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }.getOrNull()
         }
@@ -374,8 +376,10 @@ private fun AccountProfile(account: Account) {
 }
 
 @Composable
-private fun NodeConsole(account: Account, connectionError: String, refresh: () -> Unit,
+private fun NodeConsole(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -> Unit,
+                        connectionError: String, refresh: () -> Unit,
                         close: () -> Unit, requestLogout: () -> Unit) {
+    val context = LocalContext.current
     val nodes = account.nodes
     val scope = rememberCoroutineScope()
     var remove by remember { mutableStateOf<Node?>(null) }
@@ -387,13 +391,17 @@ private fun NodeConsole(account: Account, connectionError: String, refresh: () -
         BrandLine(stringResource(R.string.console)) {
             IconButton(close) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_console)) }
         }
-        AccountProfile(account)
-        Text(stringResource(R.string.console_count, nodes.size), Modifier.padding(vertical = 12.dp), fontWeight = FontWeight.Bold,
-            fontSize = 15.sp, color = Muted)
-        val notice = error.ifBlank { connectionError }
-        if (notice.isNotEmpty()) Text(notice, Modifier.padding(bottom = 8.dp), color = Red)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 12.dp)) {
+            item {
+                AccountProfile(hub, account)
+                Spacer(Modifier.height(8.dp))
+                ProfileButton(profile, manageProfiles)
+                Text(stringResource(R.string.console_count, nodes.size), Modifier.padding(top = 16.dp),
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Muted)
+                val notice = error.ifBlank { connectionError }
+                if (notice.isNotEmpty()) Text(notice, Modifier.padding(top = 8.dp), color = Red)
+            }
             if (nodes.isEmpty()) item { Text(stringResource(R.string.no_nodes), color = Muted) }
             items(nodes, key = { it.id }) { n ->
                 Row(Modifier.fillMaxWidth().panel(Color.White, 14, false)
@@ -426,9 +434,9 @@ private fun NodeConsole(account: Account, connectionError: String, refresh: () -
             error = ""
             scope.launch {
                 try {
-                    Hub.remove(n.id)
+                    hub.remove(n.id)
                     refresh()
-                } catch (e: Exception) { error = e.notice() }
+                } catch (e: Exception) { error = e.notice(context) }
                 finally { busy = false }
             }
         }
@@ -436,7 +444,7 @@ private fun NodeConsole(account: Account, connectionError: String, refresh: () -
 }
 
 @Composable
-private fun AddNodeButton() {
+private fun AddNodeButton(hub: Hub) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var command by remember { mutableStateOf("") }
@@ -444,8 +452,8 @@ private fun AddNodeButton() {
     Row(Modifier.panel(Color.White, 14, false).clickable(enabled = !busy) {
             busy = true
             scope.launch {
-                try { command = Hub.enroll() }
-                catch (e: Exception) { Toast.makeText(context, e.notice(), Toast.LENGTH_LONG).show() }
+                try { command = hub.enroll() }
+                catch (e: Exception) { Toast.makeText(context, e.notice(context), Toast.LENGTH_LONG).show() }
                 finally { busy = false }
             }
         }.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {

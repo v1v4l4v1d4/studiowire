@@ -161,7 +161,7 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
             try {
                 error = ""
                 draft.photos = draft.photos + uris.map { readPhoto(context, it) }
-            } catch (e: Exception) { error = if (e is HubError) e.notice() else readError }
+            } catch (e: Exception) { error = if (e is HubError) e.notice(context) else readError }
             finally { picking = false }
         }
     }
@@ -183,7 +183,7 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
                 send(key, to, body, draft.photos)
                 draft.clear(explicitRecipient(body, members))
                 menu = false
-            } catch (e: Exception) { error = e.notice() }
+            } catch (e: Exception) { error = e.notice(context) }
             finally { draft.sending = false }
         }
     }

@@ -114,7 +114,10 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
             val decoded = withContext(Dispatchers.Default) { decode(data, if (preview) 2560 else if (draft) 224 else 768) }
             if (preview) fullSize = decoded else image = decoded
             failed = decoded == null
-        } catch (e: Exception) { e.notice(); failed = true }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            failed = true
+        }
     }
     val bitmap = image
     val frame = if (fit) modifier.aspectRatio(bitmap?.let { (it.width.toFloat() / it.height).coerceIn(.6f, 3f) } ?: 1.5f)

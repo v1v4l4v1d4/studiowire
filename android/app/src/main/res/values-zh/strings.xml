@@ -127,7 +127,7 @@
     <string name="show_archived">显示已归档</string>
     <string name="shrink_input">收起输入框</string>
     <string name="sign_in">登录</string>
-    <string name="sign_in_hint">连接你的设备，继续和 Agent 协作。</string>
+    <string name="sign_in_hint">选择 Hub，登录后继续协作。</string>
     <string name="source">原文</string>
     <string name="start_in_project">在此项目新建对话</string>
     <string name="studio_count">工作室  %1$d</string>
@@ -146,4 +146,22 @@
     <plurals name="comment_count">
         <item quantity="other">%1$d 条评论</item>
     </plurals>
+    <string name="official_hub">官方 Hub</string>
+    <string name="hub_profiles">Hub 配置</string>
+    <string name="switch_profile">切换配置</string>
+    <string name="hub_profile">Hub 配置</string>
+    <string name="new_profile">添加配置</string>
+    <string name="edit_profile">编辑配置</string>
+    <string name="edit_named_profile">编辑 %1$s</string>
+    <string name="profile_name">配置名称（可选）</string>
+    <string name="hub_url">Hub 地址</string>
+    <string name="invalid_origin">请填写 HTTPS 地址，可带端口，不含路径或参数。</string>
+    <string name="duplicate_hub">已有配置使用了这个 Hub 地址。</string>
+    <string name="invalid_hub">该地址没有返回有效的 StudioWire Hub 数据。</string>
+    <string name="use_profile">保存并切换</string>
+    <string name="add_official">使用官方 Hub</string>
+    <string name="current_profile">当前配置</string>
+    <string name="remove_profile">移除配置</string>
+    <string name="forget_profile">从本机移除该配置并清除登录信息？Hub 和节点将保持连接。</string>
+    <string name="change_origin">修改地址会清除本机上原 Hub 的登录信息。</string>
 </resources>

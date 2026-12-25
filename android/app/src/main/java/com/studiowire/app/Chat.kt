@@ -69,6 +69,7 @@ private class Timeline {
 @Composable
 fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit, edit: () -> Unit,
          archive: () -> Unit, refresh: () -> Unit, read: (Long) -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     var mine by rememberSaveable { mutableStateOf(false) }
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     val dateFormat = remember(locale) {
@@ -96,7 +97,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             feed.loaded = true
             feed.error = ""
             if (follow && feed.messages.isNotEmpty()) scroll.requestScrollToItem(0)
-        } catch (e: Exception) { feed.error = e.notice() }
+        } catch (e: Exception) { feed.error = e.notice(context) }
     }
     LaunchedEffect(atBottom, feed.messages.firstOrNull()?.id, mine) {
         if (atBottom && !mine) feed.messages.firstOrNull { it.from != "user" }?.let { read(it.id) }
@@ -111,7 +112,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                 feed.merge(page)
                 feed.more = page.size == 50
                 feed.error = ""
-            } catch (e: Exception) { feed.error = e.notice() }
+            } catch (e: Exception) { feed.error = e.notice(context) }
             finally { feed.paging = false }
         }
     }

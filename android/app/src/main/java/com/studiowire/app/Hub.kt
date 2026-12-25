@@ -1,7 +1,6 @@
 package com.studiowire.app
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
 import android.util.Base64OutputStream
@@ -14,6 +13,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 data class Node(val id: String, val name: String, val online: Boolean)
@@ -56,27 +56,25 @@ private fun message(j: JSONObject) = Message(j.getLong("id"), j.getLong("time"),
     }, delivery(j), j.optJSONArray("deliveries").objects(::delivery),
     j.optJSONArray("comments").objects(::note), j.optJSONArray("comment_batch").objects(::note))
 
-object Hub {
-    const val origin = BuildConfig.HUB
-    private lateinit var resources: android.content.res.Resources
-    fun networkError() = resources.getString(R.string.network)
-    private lateinit var auth: SharedPreferences
-    private val cookie = if (origin.startsWith("https://")) "__Secure-sw_session=" else "sw_session="
+// Every request, including work still in flight during a switch, belongs to one origin.
+class Hub(context: Context, val origin: String) {
+    private val resources = context.resources
+    private val auth = context.getSharedPreferences("hub", Context.MODE_PRIVATE)
+    private val cookie = "__Secure-sw_session="
 
-    fun init(context: Context) {
-        resources = context.resources
-        auth = context.getSharedPreferences("hub", Context.MODE_PRIVATE)
-        // Import the previous app's login once on upgrade. New installs never open the old store.
-        if (auth.contains(origin)) return
-        val old = if (!context.dataDir.resolve("app_webview").isDirectory) "" else runCatching {
-            val store = android.webkit.CookieManager.getInstance()
-            val value = store.getCookie("$origin/hub/me").orEmpty().split(';').map { it.trim() }
-                .firstOrNull { it.startsWith(cookie) }.orEmpty()
-            store.setCookie("$origin/hub/", "$cookie; Max-Age=0; Path=/hub/; Secure; HttpOnly")
-            store.flush()
-            value
-        }.getOrDefault("")
-        auth.edit().putString(origin, old).apply()
+    init {
+        // Only the original build-time Hub can import a legacy WebView login.
+        if (origin == hubOrigin(BuildConfig.HUB) && !auth.contains(origin) && !auth.contains("profiles")) {
+            val old = if (!context.dataDir.resolve("app_webview").isDirectory) "" else runCatching {
+                val store = android.webkit.CookieManager.getInstance()
+                val value = store.getCookie("$origin/hub/me").orEmpty().split(';').map { it.trim() }
+                    .firstOrNull { it.startsWith(cookie) }.orEmpty()
+                store.setCookie("$origin/hub/", "$cookie; Max-Age=0; Path=/hub/; Secure; HttpOnly")
+                store.flush()
+                value
+            }.getOrDefault("")
+            auth.edit().putString(origin, old).apply()
+        }
     }
 
     private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_PADDING or Base64.NO_WRAP or Base64.URL_SAFE)
@@ -105,20 +103,26 @@ object Hub {
                 val error = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 throw HubError(runCatching { JSONObject(error).getString("error") }.getOrDefault(resources.getString(R.string.connection_status, status)))
             }
-            if (path == "login" || path == "logout") {
-                val value = connection.getHeaderField("Set-Cookie").orEmpty().substringBefore(';')
-                if (path == "login" && !value.startsWith(cookie)) throw HubError(resources.getString(R.string.missing_session))
-                auth.edit().putString(origin, if (path == "login") value else "").apply()
+            val cookieChange = when (path) {
+                "login" -> connection.getHeaderField("Set-Cookie").orEmpty().substringBefore(';')
+                    .takeIf { it.startsWith(cookie) && it.length > cookie.length }
+                    ?: throw HubError(resources.getString(R.string.missing_session))
+                "logout" -> ""
+                else -> null
             }
-            connection.inputStream.use { it.readBytes() }
+            connection.inputStream.use { it.readBytes() } to cookieChange
         } finally {
             connection.disconnect()
         }
+    }.let { (bytes, cookieChange) ->
+        // Commit on the caller's coroutine only after the cancellable I/O boundary.
+        if (cookieChange != null) auth.edit().putString(origin, cookieChange).apply()
+        bytes
     }
 
-    private suspend fun json(path: String, data: JSONObject? = null) = withContext(Dispatchers.IO) {
+    private suspend fun json(path: String, data: JSONObject? = null): JSONObject {
         val bytes = if (data == null) request(path) else request(path) { it.write(data.toString().toByteArray()) }
-        if (bytes.isEmpty()) JSONObject() else JSONObject(String(bytes))
+        return if (bytes.isEmpty()) JSONObject() else withContext(Dispatchers.Default) { JSONObject(String(bytes)) }
     }
 
     suspend fun login(code: String, email: String = "", verifier: String = "") {
@@ -126,7 +130,9 @@ object Hub {
     }
     suspend fun logout() { json("logout", JSONObject()) }
     suspend fun account(): Account {
-        val j = json("me")
+        val j = try { json("me") } catch (_: JSONException) { throw HubError(resources.getString(R.string.invalid_hub)) }
+        if (j.opt("google") !is Boolean || j.optJSONArray("nodes") == null)
+            throw HubError(resources.getString(R.string.invalid_hub))
         return Account(j.optString("email"), j.optJSONArray("nodes").objects {
             Node(it.getString("id"), it.getString("name"), it.getBoolean("online"))
         }, j.optBoolean("google"), j.optString("name"), j.optString("avatar"))
@@ -134,11 +140,15 @@ object Hub {
     suspend fun avatar(id: String) = request("avatar/${Uri.encode(id)}")
     suspend fun enroll(): String {
         val j = json("enroll", JSONObject())
-        return "studiowire node join --hub " + j.getString("hub") + " --token " + j.getString("token")
+        // A custom Hub supplies a token, never shell syntax or a different destination.
+        val token = j.optString("token")
+        if (!token.matches(Regex("[A-Za-z0-9_-]{43}"))) throw HubError(resources.getString(R.string.invalid_hub))
+        val address = if ('[' in origin) "'$origin'" else origin
+        return "studiowire node join --hub $address --token $token"
     }
     suspend fun remove(node: String) { json("nodes/${Uri.encode(node)}/remove", JSONObject()) }
 
-    class Api(node: String, private val images: ImageCache) {
+    inner class Api(node: String, private val images: ImageCache) {
         private var binaryUpload = false
         private val base = "nodes/${Uri.encode(node)}/api/"
         private fun roomPath(id: String) = base + "rooms/" + Uri.encode(id)

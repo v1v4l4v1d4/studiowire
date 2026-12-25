@@ -35,7 +35,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
         rooms.filterNot { it.archived || it.id == old?.id }.mapNotNull { r -> r.members[tab]?.id?.let { it to r.name } }.toMap()
     }
     LaunchedEffect(retry) {
-        if (!readOnly) try { error = ""; catalog = api.catalog() } catch (e: Exception) { error = e.notice() }
+        if (!readOnly) try { error = ""; catalog = api.catalog() } catch (e: Exception) { error = e.notice(context) }
     }
     FullscreenDialog(close, enabled = !saving) {
         Column(Modifier.screen(Paper).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -95,7 +95,7 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
                 scope.launch {
                     try {
                         saved(api.save(old, name, selection, if (creating) prompt else ""))
-                    } catch (e: Exception) { error = e.notice() } finally { saving = false }
+                    } catch (e: Exception) { error = e.notice(context) } finally { saving = false }
                 }
             }, enabled = !saving && selection.isNotEmpty() && (old == null || name.isNotBlank()),
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).height(48.dp), shape = round, border = stroke,
