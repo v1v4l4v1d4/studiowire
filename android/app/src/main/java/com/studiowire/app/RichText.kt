@@ -41,6 +41,7 @@ import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import java.util.concurrent.Executors
 
 private val mathExecutor = Executors.newFixedThreadPool(2)
+private const val PREVIEW_LINES = 12
 
 private class Highlight : CharacterStyle() {
     override fun updateDrawState(tp: TextPaint) {
@@ -91,6 +92,15 @@ internal class MessageTextView(context: Context) : TextView(context) {
     var offsets: SourceOffsets? = null
     var reader: ReaderSelection? = null
     private var readerMode: ReaderMode? = null
+
+    // maxLines clips the view but leaves the full layout scrollable. LinkMovementMethod
+    // can scroll it on the first move, before the timeline takes over the gesture.
+    override fun scrollTo(x: Int, y: Int) {
+        super.scrollTo(x, if (maxLines == PREVIEW_LINES) 0 else y)
+    }
+
+    override fun canScrollVertically(direction: Int): Boolean =
+        maxLines != PREVIEW_LINES && super.canScrollVertically(direction)
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
@@ -230,8 +240,11 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
             }
         }
     }) { view ->
-        val lines = if (collapsed) 12 else Int.MAX_VALUE
-        if (view.maxLines != lines) view.maxLines = lines
+        val lines = if (collapsed) PREVIEW_LINES else Int.MAX_VALUE
+        if (view.maxLines != lines) {
+            view.maxLines = lines
+            if (collapsed) view.scrollTo(0, 0)
+        }
         if (view.tag !== styled || view.reader !== selection) {
             view.reader?.clear()
             view.tag = styled
