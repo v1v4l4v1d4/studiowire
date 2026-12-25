@@ -5,6 +5,26 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TextRulesTest {
+    @Test fun codeBodyDoesNotMatchFenceLanguage() {
+        val source = "```go\ngo\n```"
+        val map = SourceOffsets(source, "go")
+        assertEquals(6, map.passage(0, 2)!!.start)
+    }
+    @Test fun selectionMatchesSourceAcrossFormattingAndDuplicates() {
+        val source = "🍎 重复词\n\n第二行 **重复词** 和 `branch_id`"
+        val visible = "🍎 重复词\n\n第二行 重复词 和 branch_id"
+        val map = SourceOffsets(source, visible)
+        val start = visible.lastIndexOf("重复词")
+        val selection = map.passage(start + 3, start)!!
+        assertEquals(source.lastIndexOf("重复词"), selection.start)
+        assertEquals("重复词", selection.quote)
+        assertEquals(start until start + 3, map.visible(selection.start, selection.end))
+        assertEquals("branch_id", map.passage(visible.indexOf("branch"), visible.length)!!.quote)
+        assertEquals("🍎", map.passage(0, 2)!!.quote)
+        assertNull(map.passage(2, 2))
+        assertEquals("🍎 重复词\n\n第二行 **重复词", map.passage(0, start + 3)!!.quote)
+    }
+
     private val both = setOf("codex", "antigravity")
 
     @Test fun mentionsRespectMembershipAndBoundaries() {

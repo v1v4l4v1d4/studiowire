@@ -281,6 +281,7 @@ export const Composer = forwardRef<
     mobile: boolean
     sidecar: boolean
     posting: boolean
+    commentAttachment?: React.ReactNode
     onError: (msg: string) => void
     onPreview: (src: string, name: string) => void
     onTargetChange?: (to: MentionTarget) => void
@@ -292,7 +293,18 @@ export const Composer = forwardRef<
     ) => void
   }
 >(function Composer(
-  { backendId, room, mobile, sidecar, posting, onError, onPreview, onTargetChange, onSend },
+  {
+    backendId,
+    room,
+    mobile,
+    sidecar,
+    posting,
+    commentAttachment,
+    onError,
+    onPreview,
+    onTargetChange,
+    onSend,
+  },
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null)
@@ -313,7 +325,8 @@ export const Composer = forwardRef<
   const [activeIndex, setActiveIndex] = useState(0)
   const [expanded, setExpanded] = useState(false)
 
-  const canSend = !posting && present.length > 0 && (hasContent || images.length > 0)
+  const canSend =
+    !posting && present.length > 0 && (hasContent || images.length > 0 || !!commentAttachment)
 
   const allOptions: Option[] = [
     ...(present.length > 1
@@ -604,7 +617,7 @@ export const Composer = forwardRef<
     const el = editorRef.current
     if (!el || posting || present.length === 0) return
     const { body, to, explicitSingle, hasMessageText } = extractDraft(el, present)
-    if (!hasMessageText && images.length === 0) return
+    if (!hasMessageText && images.length === 0 && !commentAttachment) return
     onSend(body, to, images, explicitSingle)
   }
 
@@ -627,7 +640,7 @@ export const Composer = forwardRef<
       : mobile
         ? '输入消息…'
         : `默认发给所有人，输入 @ 指定 ${present.map((a) => label[a]).join('、')}…`
-  const compact = mobile && empty && !expanded && !images.length
+  const compact = mobile && empty && !expanded && !images.length && !commentAttachment
 
   return (
     <div
@@ -715,6 +728,7 @@ export const Composer = forwardRef<
           })}
         </div>
       )}
+      {commentAttachment}
       {images.length > 0 && (
         <div className="draftImages">
           {images.map((img) => (

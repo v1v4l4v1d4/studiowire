@@ -1,6 +1,7 @@
 import { Fragment, useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
 import { ManageMembers } from './ManageMembers'
 import { MessageBody } from './MessageBody'
+import { NoteChip, NoteList, notesAt, Reader } from './Comments'
 import { Composer, type ComposerHandle, type DraftImage, type MentionTarget } from './Composer'
 import {
   Archive,
@@ -37,6 +38,7 @@ import {
   type ImageAttachment,
   type ImageUpload,
   type Message,
+  type Note,
   type Room,
 } from './shared'
 
@@ -346,12 +348,16 @@ const date = (t: number) =>
 function Bubble({
   backend,
   m,
+  open,
+  inspect,
   choose,
   closed,
   onPreview,
 }: {
   backend: Backend
   m: Message
+  open: (ids?: number[]) => void
+  inspect: (notes: Note[]) => void
   choose: (a: Agent) => void
   closed: boolean
   onPreview: (src: string, name: string) => void
@@ -385,7 +391,19 @@ function Bubble({
         </div>
         <div className="bubbleRow">
           {user && <DeliveryStatusBadge m={m} />}
-          <div className="bubble">
+          <div
+            className="bubble"
+            onDoubleClick={(e) => {
+              if (m.id > 0 && !(e.target as Element).closest('button,a,img,mark')) open()
+            }}
+            onClick={(e) => {
+              const ids = notesAt(e.target)
+              if (ids && window.getSelection()?.isCollapsed) {
+                e.preventDefault()
+                open(ids)
+              }
+            }}
+          >
             {hasImages && (
               <div className={'msgImages ' + (hasText ? 'withText' : '')}>
                 {m.images!.map((img) => (
@@ -395,8 +413,11 @@ function Bubble({
             )}
             {hasText && (
               <div className={'markdown ' + (long && !expand ? 'short' : '')}>
-                <MessageBody text={m.body} />
+                <MessageBody text={m.body} marks={m.comments} />
               </div>
+            )}
+            {!!m.comment_batch?.length && (
+              <NoteChip notes={m.comment_batch} open={() => inspect(m.comment_batch!)} />
             )}
             {long && (
               <button className="bare more" onClick={() => setExpand(!expand)}>
@@ -410,6 +431,11 @@ function Bubble({
           hasText && (
             <div className="receipt userTools">
               <CopyText text={m.body} />
+              {m.id > 0 && (
+                <button className="openReader" onClick={() => open()}>
+                  详情{m.comments?.length ? ' · ' + m.comments.length + ' 条评论' : ''}
+                </button>
+              )}
             </div>
           )
         ) : (
@@ -418,6 +444,11 @@ function Bubble({
             {status[m.status]}
             {bad && ' · ' + m.detail}
             {hasText && <CopyText text={m.body} />}
+            {hasText && m.id > 0 && (
+              <button className="openReader" onClick={() => open()}>
+                详情{m.comments?.length ? ' · ' + m.comments.length + ' 条评论' : ''}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -464,6 +495,13 @@ export function Chat({
   const [manageDirty, setManageDirty] = useState(false)
   const [savingTitle, setSavingTitle] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
+  const [reading, setReading] = useState<{ id: number; ids?: number[] }>()
+  const [queued, setQueued] = useState<Note[]>([])
+  const [review, setReview] = useState<Note[] | 'draft'>()
+  const reader = messages.find((m) => m.id === reading?.id)
+  const queue = (note: Note) =>
+    setQueued((old) => (old.some((n) => n.id === note.id) ? old : [...old, note]))
+  const detach = (note: Note) => setQueued((old) => old.filter((n) => n.id !== note.id))
   const [older, setOlder] = useState(false)
   const [loading, setLoading] = useState(false)
   const [jump, setJump] = useState(false)
@@ -483,6 +521,7 @@ export function Chat({
     body: '',
     to: '' as MentionTarget | '',
     images: [] as ImageUpload[],
+    notes: '',
   })
   const mobile = useSyncExternalStore(watchLayout, () => compact.matches)
   const endpoint = 'rooms/' + room.id
@@ -685,7 +724,12 @@ export function Chat({
     draftImages: DraftImage[],
     explicitSingle: Agent | null,
   ) {
-    if (posting || (!body.trim() && draftImages.length === 0) || room.archived || !present.length)
+    if (
+      posting ||
+      (!body.trim() && draftImages.length === 0 && !queued.length) ||
+      room.archived ||
+      !present.length
+    )
       return
     setError('')
     setPosting(true)
@@ -694,19 +738,28 @@ export function Chat({
     const sameImages =
       request.current.images.length === uploads.length &&
       request.current.images.every((x, i) => x.data === uploads[i].data)
-    if (request.current.body !== body || request.current.to !== effectiveTo || !sameImages) {
-      request.current = { to: effectiveTo, body, key: nonce(), images: uploads }
+    const ids = queued.map((n) => n.id)
+    const notes = ids.join(',')
+    if (
+      request.current.body !== body ||
+      request.current.to !== effectiveTo ||
+      !sameImages ||
+      request.current.notes !== notes
+    ) {
+      request.current = { to: effectiveTo, body, key: nonce(), images: uploads, notes }
     }
     const req = {
       to: effectiveTo,
       body,
       key: request.current.key,
+      ...(ids.length ? { comment_ids: ids } : {}),
       ...(uploads.length ? { images: uploads } : {}),
     }
     const targets: Agent[] = effectiveTo === 'all' ? present : [effectiveTo]
     const startedAt = Date.now()
     setPending({
       id: -startedAt,
+      comment_batch: queued,
       from: 'user',
       to: effectiveTo,
       body,
@@ -718,7 +771,13 @@ export function Chat({
     composerRef.current?.clear(explicitSingle)
     try {
       const m = await api<Message>(backend, endpoint + '/messages', req)
-      request.current = { key: '', body: '', to: '', images: [] }
+      request.current = { key: '', body: '', to: '', images: [], notes: '' }
+      if (queued.length && m.status === 'failed') {
+        composerRef.current?.restore(body, effectiveTo, draftImages)
+        setError('有收件人投递失败，已保留评论附件。请核对投递详情后重试。')
+      } else {
+        setQueued((old) => old.filter((n) => !ids.includes(n.id)))
+      }
       setPending(undefined)
       setMessages((old) =>
         old.some((x) => x.id === m.id) ? old.map((x) => (x.id === m.id ? m : x)) : [...old, m],
@@ -973,6 +1032,8 @@ export function Chat({
                 <Bubble
                   backend={backend}
                   m={m}
+                  open={(ids) => setReading({ id: m.id, ids })}
+                  inspect={setReview}
                   choose={mentionAgent}
                   closed={room.archived}
                   onPreview={openPreview}
@@ -1039,6 +1100,11 @@ export function Chat({
               mobile={mobile}
               sidecar={sidecar}
               posting={posting}
+              commentAttachment={
+                queued.length > 0 ? (
+                  <NoteChip draft notes={queued} open={() => setReview('draft')} />
+                ) : null
+              }
               onError={setError}
               onPreview={openPreview}
               onSend={(body, to, imgs, explicitSingle) => void send(body, to, imgs, explicitSingle)}
@@ -1046,6 +1112,43 @@ export function Chat({
           </div>
         )}
       </div>
+      {reader && (
+        <Reader
+          key={reader.id}
+          backend={backend}
+          message={reader}
+          endpoint={endpoint}
+          readonly={room.archived || posting}
+          queued={queued}
+          queue={queue}
+          detach={detach}
+          initial={reading?.ids}
+          update={(comments) => {
+            setMessages((old) => old.map((m) => (m.id === reader.id ? { ...m, comments } : m)))
+            refresh()
+          }}
+          close={() => setReading(undefined)}
+        >
+          {reader.images?.length ? (
+            <div className="msgImages withText">
+              {reader.images.map((img) => (
+                <AuthImage key={img.id} backend={backend} image={img} onPreview={openPreview} />
+              ))}
+            </div>
+          ) : null}
+          {!!reader.comment_batch?.length && (
+            <NoteChip notes={reader.comment_batch} open={() => setReview(reader.comment_batch!)} />
+          )}
+        </Reader>
+      )}
+      {review && (
+        <NoteList
+          title={review === 'draft' ? '待发送的评论' : '随消息发送的评论'}
+          notes={review === 'draft' ? queued : review}
+          close={() => setReview(undefined)}
+          detach={review === 'draft' && !posting ? detach : undefined}
+        />
+      )}
       {preview && (
         <Modal title={preview.name} close={() => setPreview(null)} wide>
           <div className="lightbox">

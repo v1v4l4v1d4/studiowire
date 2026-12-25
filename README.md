@@ -35,6 +35,12 @@ studiowire send --id review-2 -- '第二轮修改已完成，请复核'
 
 Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `studiowire`。DSH 则由「StudioWire 桥接」插件直接提供同名的原生工具 `studio_peers` 与 `studio_send`。例如 `studio_send(to="user", request_id="review-1", message="评审已完成。")` 把结果发给网页用户；`to` 也可以填工作室里其他 Agent 的 ID（如 `codex`、`antigravity`、`dsh`）。各 Agent 的 CLI、MCP 与原生工具省略收件人时都默认发给工作室里所有其他 Agent。首次使用可能弹出工具授权。每条新消息使用新 ID，重试同一条消息沿用原 ID。ID 支持 1 到 80 位英文字母、数字、下划线或连字符。
 
+### 消息评论
+
+双击消息或点击 Web 端的「详情」进入阅读页。选中文字后点「评论」，保存后原文会出现黄色标记。点击标记可查看、删除或重新附加评论。公式、表格等内容可切换至「原文」精确选择。归档工作室仅供查阅。
+
+评论保存在所属节点的 SQLite 数据库中。输入框只在当前工作室的内存草稿里收集本次新增或手动添加的评论。点击「N 条评论」可查看附件，从草稿移除会保留原文标记。点击发送后，节点把原消息编号、作者、原文行号、选区、上下文和评论一起发给当前收件人。已发送的消息保留发送时的副本。
+
 ## 安装
 
 验证环境为 macOS、ChatGPT 26.1209.41427、Codex CLI 0.177.4、Antigravity 2.40.0 和 DSH 0.4.0-alpha.1。先登录需要用到的客户端，确认 `codex queue --help`、`agy mcp --help` 可用。构建使用 Go 1.26.4、Node 24、npm，配置脚本使用 Python 3 和 uv。将 `~/.local/bin` 加入 PATH。

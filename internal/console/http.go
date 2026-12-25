@@ -174,17 +174,38 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		ms, e := s.History(c.Param("id"), before, onlyUser)
 		reply(c, ms, e)
 	})
-	api.POST("/rooms/:id/messages", func(_ context.Context, c *app.RequestContext) {
+	api.POST("/rooms/:id/comments", func(_ context.Context, c *app.RequestContext) {
 		var q struct {
-			To     string               `json:"to"`
-			Body   string               `json:"body"`
-			Key    string               `json:"key"`
-			Images []studio.ImageUpload `json:"images"`
+			studio.Selection
+			Key string `json:"key"`
 		}
 		if !body(c, &q) {
 			return
 		}
-		msg, e := s.FromUser(c.Param("id"), q.To, q.Key, q.Body, q.Images...)
+		comment, e := s.AddComment(c.Param("id"), q.Key, q.Selection)
+		reply(c, comment, e)
+	})
+	api.POST("/rooms/:id/comments/delete", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			ID int64 `json:"id"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		reply(c, map[string]bool{"deleted": true}, s.DeleteComment(c.Param("id"), q.ID))
+	})
+	api.POST("/rooms/:id/messages", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			To         string               `json:"to"`
+			Body       string               `json:"body"`
+			Key        string               `json:"key"`
+			Images     []studio.ImageUpload `json:"images"`
+			CommentIDs []int64              `json:"comment_ids"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		msg, e := s.FromUserWithComments(c.Param("id"), q.To, q.Key, q.Body, q.Images, q.CommentIDs)
 		reply(c, msg, e)
 	})
 	api.GET("/media/:day/:file", func(_ context.Context, c *app.RequestContext) {

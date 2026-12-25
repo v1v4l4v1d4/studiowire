@@ -1,0 +1,197 @@
+.markdown mark[data-notes] {
+  background: #ffedaa;
+  color: var(--ink);
+  border-bottom: 2px solid #efb60c;
+  cursor: pointer;
+  padding: 0;
+  box-decoration-break: clone;
+}
+.markdown mark[data-notes]:hover {
+  background: var(--sun);
+}
+.noteChip {
+  border: 1px solid #d2a327;
+  color: #5e4504;
+  font-size: 13px;
+  line-height: 1.4;
+  border-radius: 10px;
+  padding: 6px 10px;
+  background: #fff4c7;
+  font-weight: 600;
+}
+.noteChip.draftNote {
+  margin-bottom: 7px;
+}
+.bubble .noteChip:not(:first-child) {
+  margin-top: 7px;
+}
+.bubble .noteChip:hover,
+.noteChip.draftNote:hover {
+  background: #ffea91;
+}
+.post .openReader {
+  font-size: 12px;
+  padding: 3px 6px;
+  color: var(--muted);
+}
+.post .openReader:hover {
+  color: var(--ink);
+}
+dialog.messageReader {
+  overflow: visible;
+  width: min(850px, 96vw);
+}
+.messageReader > .modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 90dvh;
+  min-height: min(54dvh, 430px);
+  padding-bottom: 12px;
+}
+.messageReader > .modal > header {
+  flex: none;
+}
+.readerActions,
+.noteActions,
+.notePopover:not(.writing) {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
+}
+.readerActions {
+  padding: 8px 0 12px;
+  border-bottom: 1px solid #0002;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--muted);
+}
+.readerActions time {
+  margin-left: auto;
+  font-size: 12px;
+}
+.readerScroll {
+  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  padding: 18px 6px 16px 0;
+  overscroll-behavior: contain;
+}
+.readerScroll .markdown {
+  font-size: 16px;
+  line-height: 1.8;
+  user-select: text;
+}
+.readerScroll .sourceText {
+  white-space: pre-wrap;
+  font:
+    14px/1.7 ui-monospace,
+    monospace;
+}
+.noteHint {
+  font-size: 12px;
+  color: var(--muted);
+  border-top: 1px solid #0002;
+  padding-top: 10px;
+}
+.notePopover {
+  position: fixed;
+  z-index: 5;
+  border: var(--stroke);
+  background: white;
+  box-shadow: 3px 4px 0 var(--ink);
+  padding: 8px 12px;
+  border-radius: 14px;
+  justify-content: center;
+  max-height: 80dvh;
+  overflow: auto;
+}
+.notePopover.writing {
+  padding: 14px;
+}
+.notePopover blockquote,
+.noteList blockquote {
+  margin: 0 0 8px;
+  border-left: 3px solid #efb60c;
+  background: #fff9e2;
+  padding: 6px 9px;
+  white-space: pre-wrap;
+  font-size: 13px;
+  color: #655530;
+  max-height: 9em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.notePopover blockquote {
+  max-height: 3.9em;
+}
+.notePopover textarea,
+.noteList input {
+  width: 100%;
+  border: 1px solid #d6d3de;
+  border-radius: 9px;
+  background: #fafafd;
+  padding: 9px;
+  min-height: 82px;
+  font-size: 16px;
+}
+.notePopover textarea:focus,
+.noteList input:focus {
+  border-color: var(--ink);
+}
+.noteActions {
+  justify-content: flex-end;
+  min-height: 24px;
+  margin-top: 9px;
+  color: var(--muted);
+}
+.noteActions button {
+  padding: 5px;
+}
+.noteActions button.primary {
+  padding: 6px 12px;
+  color: var(--ink);
+}
+.noteList input {
+  min-height: 38px;
+  margin-top: 12px;
+}
+.noteList section {
+  border-top: 1px solid #0002;
+  margin-top: 12px;
+  padding-top: 12px;
+  overflow-wrap: anywhere;
+}
+.noteMeta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.noteList section p {
+  white-space: pre-wrap;
+}
+@media (max-width: 650px) {
+  dialog.messageReader {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    box-shadow: none;
+    border-radius: 0;
+  }
+  .messageReader > .modal {
+    height: 100%;
+    max-height: 100%;
+    padding: 14px 16px;
+  }
+  .notePopover.writing {
+    left: 10px !important;
+    top: auto !important;
+    bottom: 12px;
+    width: calc(100vw - 20px) !important;
+  }
+  .noteHint {
+    font-size: 11px;
+  }
+}

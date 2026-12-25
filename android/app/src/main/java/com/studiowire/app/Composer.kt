@@ -53,19 +53,24 @@ class Draft(initial: String) {
     var expanded by mutableStateOf(false)
     var sending by mutableStateOf(false)
     var photos by mutableStateOf<List<Photo>>(emptyList())
-    private var pending: Triple<String, String, List<Photo>>? = null
+    var comments by mutableStateOf<List<Note>>(emptyList())
+    private data class Request(val to: String, val body: String, val photos: List<Photo>, val notes: List<Note>)
+    private var pending: Request? = null
     private var key = ""
 
     fun requestKey(to: String, text: String): String {
-        val next = Triple(to, text, photos)
+        val next = Request(to, text, photos, comments)
         if (pending != next) { pending = next; key = UUID.randomUUID().toString() }
         return key
     }
+
+    fun resetKey() { pending = null }
 
     fun clear(sticky: String?) {
         pending = null
         field.setTextAndPlaceCursorAtEnd(sticky?.let(::mentionText).orEmpty())
         photos = emptyList()
+        comments = emptyList()
         expanded = false
     }
 
@@ -80,6 +85,14 @@ class Draft(initial: String) {
             selection = TextRange(start + token.length)
         }
         focus.requestFocus()
+    }
+
+    fun attach(note: Note) {
+        if (!sending && comments.none { it.id == note.id }) comments = comments + note
+    }
+
+    fun detach(note: Note) {
+        if (!sending) comments = comments.filterNot { it.id == note.id }
     }
 }
 
@@ -120,9 +133,11 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     var error by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf<String?>(null) }
-    val editing = focused || expanded || text.isNotEmpty() || draft.photos.isNotEmpty()
+    var inspect by remember { mutableStateOf(false) }
+    val editing = focused || expanded || text.isNotEmpty() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty()
     val enabled = !draft.sending && !picking
-    val valid = enabled && (mention.replace(body, "").isNotBlank() || draft.photos.isNotEmpty())
+    val valid = enabled && (mention.replace(body, "").isNotBlank() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty())
+    if (inspect) NoteList("待发送的评论", draft.comments, detach = draft::detach) { inspect = false }
     val active = if (focused && field.selection.collapsed && text != dismissed)
         trigger.find(text.take(field.selection.start)) else null
     val query = active?.groupValues?.get(1).orEmpty()
@@ -201,6 +216,7 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
                 remaining
             }) {
             if (picking || draft.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (draft.comments.isNotEmpty()) NoteChip(draft.comments.size, enabled) { inspect = true }
             if (draft.photos.isNotEmpty()) Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 draft.photos.forEach { photo -> key(photo) {
                     Box {

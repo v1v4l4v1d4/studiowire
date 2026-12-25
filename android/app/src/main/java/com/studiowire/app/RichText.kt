@@ -5,6 +5,12 @@ import android.net.Uri
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
+import android.text.method.ArrowKeyMovementMethod
+import android.text.TextPaint
+import android.text.style.CharacterStyle
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -29,6 +35,34 @@ import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import java.util.concurrent.Executors
 
 private val mathExecutor = Executors.newFixedThreadPool(2)
+
+private class Highlight : CharacterStyle() {
+    override fun updateDrawState(tp: TextPaint) {
+        tp.bgColor = 0xFFFFEDAA.toInt()
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            tp.underlineColor = 0xFFE8A600.toInt()
+            tp.underlineThickness = tp.density * 1.6f
+        } else tp.isUnderlineText = true
+    }
+}
+
+private class CommentAction(val view: TextView, val select: (Int, Int) -> Unit) : ActionMode.Callback {
+    private val commentId = android.view.View.generateViewId()
+    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+        menu.add(Menu.NONE, commentId, 1, "评论").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        return true
+    }
+    override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+    override fun onDestroyActionMode(mode: ActionMode) = Unit
+    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+        if (item.itemId != commentId) return false
+        val start = view.selectionStart
+        val end = view.selectionEnd
+        mode.finish()
+        select(start, end)
+        return true
+    }
+}
 
 @Composable
 fun rememberMarkdown(fontSize: Int = 15): Markwon {
@@ -63,9 +97,14 @@ fun rememberMarkdown(fontSize: Int = 15): Markwon {
 
 @Composable
 fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modifier = Modifier,
-             fontSize: Int = 15, onDoubleTap: (() -> Unit)? = null) {
+             fontSize: Int = 15, onDoubleTap: (() -> Unit)? = null,
+             notes: List<Note> = emptyList(), onHighlight: ((List<Long>) -> Unit)? = null,
+             raw: Boolean = false, onSelect: ((Passage?) -> Unit)? = null, writing: Passage? = null) {
     val open = rememberUpdatedState(onDoubleTap)
-    val styled = remember(markdown, body) {
+    val select = rememberUpdatedState(onSelect)
+    val highlight = rememberUpdatedState(onHighlight)
+    val parsed = remember(markdown, body, raw) {
+        if (raw) return@remember SpannableStringBuilder(body)
         runCatching {
             SpannableStringBuilder(markdown.toMarkdown(markdownMath(body))).also { result ->
                 for (m in mention.findAll(result)) result.setSpan(ForegroundColorSpan(MentionBlue.toArgb()),
@@ -73,22 +112,43 @@ fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modi
             }
         }.getOrElse { SpannableStringBuilder(body) }
     }
+    val mapping = remember(parsed, body) { SourceOffsets(body, parsed.toString()) }
+    val selected = rememberUpdatedState(mapping)
+    val ranges = remember(mapping, notes) {
+        notes.mapNotNull { note -> mapping.visible(note.start, note.end)?.let { note.id to it } }
+    }
+    val current = rememberUpdatedState(ranges)
+    val styled = remember(parsed, ranges, writing) {
+        SpannableStringBuilder(parsed).apply {
+            fun mark(range: IntRange) = setSpan(Highlight(), range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            ranges.forEach { mark(it.second) }
+            writing?.let { mapping.visible(it.start, it.end)?.let(::mark) }
+        }
+    }
     AndroidView(modifier = modifier, factory = { context ->
         TextView(context).apply {
             textSize = fontSize.toFloat()
             setTextColor(Ink.toArgb())
             setLineSpacing(0f, 1.18f)
             setTextIsSelectable(true)
-            movementMethod = LinkMovementMethod.getInstance()
             includeFontPadding = false
             // Selectable TextView handles touches before the surrounding Compose bubble.
-            if (onDoubleTap != null) {
+            if (onDoubleTap != null || onHighlight != null) {
                 val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                    override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                        if (hasSelection()) return false
+                        val offset = getOffsetForPosition(e.x, e.y)
+                        val ids = current.value.filter { offset in it.second }.map { it.first }
+                        if (ids.isEmpty()) return false
+                        highlight.value?.invoke(ids)
+                        return true
+                    }
                     override fun onDoubleTap(e: MotionEvent): Boolean {
+                        if (open.value == null) return false
                         open.value?.invoke()
                         return true
                     }
-                    override fun onDoubleTapEvent(e: MotionEvent) = true
+                    override fun onDoubleTapEvent(e: MotionEvent) = open.value != null
                 }).apply { setIsLongpressEnabled(false) }
                 setOnTouchListener { _, event -> taps.onTouchEvent(event) }
             }
@@ -99,6 +159,9 @@ fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modi
         if (view.tag !== styled) {
             view.tag = styled
             markdown.setParsedMarkdown(view, styled)
+            view.movementMethod = if (onSelect != null) ArrowKeyMovementMethod.getInstance() else LinkMovementMethod.getInstance()
+            view.customSelectionActionModeCallback = if (onSelect == null) null else
+                CommentAction(view) { a, b -> select.value?.invoke(selected.value.passage(a, b)) }
         }
     }
 }

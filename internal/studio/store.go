@@ -151,6 +151,8 @@ type Message struct {
 	From       string     `json:"from"`
 	To         string     `json:"to"`
 	Body       string     `json:"body"`
+	Comments   []Comment  `json:"comments,omitempty"`
+	Batch      []Comment  `json:"comment_batch,omitempty"`
 	Images     []Image    `json:"images,omitempty"`
 	Status     string     `json:"status"`
 	Detail     string     `json:"detail,omitempty"`
@@ -371,7 +373,7 @@ func Open(path string, d Desktop) (*Service, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err := db.Exec(schemaSQL); err != nil {
+	if _, err := db.Exec(schemaSQL + commentSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1042,14 +1044,19 @@ func (s *Service) Peer(provider, id string) (Room, error) {
 	return s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
 }
 
-const messageSQL = "SELECT id,sender,recipient,body,images,status,detail,sent FROM messages"
+const messageSQL = "SELECT id,sender,recipient,body,images,status,detail,sent,COALESCE((SELECT snapshot FROM comment_batches WHERE message_id=messages.id),'') FROM messages"
 
 func readMessage(row scanner) (Message, error) {
 	var m Message
-	var rawImages string
-	err := row.Scan(&m.ID, &m.From, &m.To, &m.Body, &rawImages, &m.Status, &m.Detail, &m.Time)
+	var rawImages, batch string
+	err := row.Scan(&m.ID, &m.From, &m.To, &m.Body, &rawImages, &m.Status, &m.Detail, &m.Time, &batch)
 	if err != nil {
 		return m, err
+	}
+	if batch != "" {
+		if err = json.Unmarshal([]byte(batch), &m.Batch); err != nil {
+			return m, err
+		}
 	}
 	if rawImages != "" && rawImages != "[]" {
 		_ = json.Unmarshal([]byte(rawImages), &m.Images)
@@ -1140,6 +1147,9 @@ func (s *Service) History(id string, before int64, onlyUser ...bool) ([]Message,
 		ms[i], ms[j] = ms[j], ms[i]
 	}
 	if err := s.attachDeliveries(ms); err != nil {
+		return nil, err
+	}
+	if err := s.attachComments(ms); err != nil {
 		return nil, err
 	}
 	return ms, nil
@@ -1295,6 +1305,10 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 }
 
 func (s *Service) FromUser(roomID, to, key, body string, uploads ...ImageUpload) (Message, error) {
+	return s.FromUserWithComments(roomID, to, key, body, uploads, nil)
+}
+
+func (s *Service) FromUserWithComments(roomID, to, key, body string, uploads []ImageUpload, ids []int64) (Message, error) {
 	room, err := s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=? AND r.archived=0", roomID))
 	if err != nil {
 		return Message{}, err
@@ -1307,9 +1321,9 @@ func (s *Service) FromUser(roomID, to, key, body string, uploads ...ImageUpload)
 	switch target {
 	case "", All:
 		if len(present) == 1 {
-			return s.send(room, User, present[0], []string{present[0]}, key, body, uploads)
+			return s.send(room, User, present[0], []string{present[0]}, key, body, uploads, ids...)
 		}
-		return s.send(room, User, All, present, key, body, uploads)
+		return s.send(room, User, All, present, key, body, uploads, ids...)
 	default:
 		if _, ok := AgentTypeOf(target); !ok {
 			return Message{}, errors.New("请选择收件人")
@@ -1317,7 +1331,7 @@ func (s *Service) FromUser(roomID, to, key, body string, uploads ...ImageUpload)
 		if room.Members[target].ID == "" {
 			return Message{}, errors.New("工作室尚未添加 " + AgentName(target) + " 会话")
 		}
-		return s.send(room, User, target, []string{target}, key, body, uploads)
+		return s.send(room, User, target, []string{target}, key, body, uploads, ids...)
 	}
 }
 
@@ -1338,12 +1352,15 @@ func summarizeReceipts(rs []Receipt) (string, string) {
 	return "accepted", ""
 }
 
-func (s *Service) send(room Room, from, to string, targets []string, key, body string, uploads []ImageUpload) (Message, error) {
-	return s.sendWithPrefix(room, from, to, targets, key, body, "", uploads)
+func (s *Service) send(room Room, from, to string, targets []string, key, body string, uploads []ImageUpload, ids ...int64) (Message, error) {
+	return s.sendWithPrefix(room, from, to, targets, key, body, "", uploads, ids...)
 }
 
-func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, key, body, wirePrefix string, uploads []ImageUpload) (Message, error) {
-	if !keyPattern.MatchString(key) || (strings.TrimSpace(body) == "" && len(uploads) == 0) || utf8.RuneCountInString(body) > 12000 || strings.ContainsRune(body, 0) {
+func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, key, body, wirePrefix string, uploads []ImageUpload, ids ...int64) (Message, error) {
+	if len(ids) > 100 {
+		return Message{}, errors.New("单条消息最多附 100 条评论")
+	}
+	if !keyPattern.MatchString(key) || (strings.TrimSpace(body) == "" && len(uploads) == 0 && len(ids) == 0) || utf8.RuneCountInString(body) > 12000 || strings.ContainsRune(body, 0) {
 		return Message{}, ErrBody
 	}
 	decoded, err := decodeUploads(uploads)
@@ -1361,7 +1378,7 @@ func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, k
 	}
 
 	if existing, err := s.loadMessageWhere("WHERE room=? AND sender=? AND request_key=?", room.ID, from, key); err == nil {
-		if existing.To != to || existing.Body != body || len(existing.Images) != len(decoded) {
+		if !sameBatch(existing.Batch, ids) || existing.To != to || existing.Body != body || len(existing.Images) != len(decoded) {
 			return Message{}, ErrReuse
 		}
 		return existing, nil
@@ -1402,7 +1419,7 @@ func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, k
 		if err != nil {
 			return Message{}, err
 		}
-		if m.To != to || m.Body != body || len(m.Images) != len(decoded) {
+		if !sameBatch(m.Batch, ids) || m.To != to || m.Body != body || len(m.Images) != len(decoded) {
 			return Message{}, ErrReuse
 		}
 		return m, nil
@@ -1410,6 +1427,14 @@ func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, k
 	msgID, err := res.LastInsertId()
 	if err != nil {
 		_ = tx.Rollback()
+		return Message{}, err
+	}
+	attached, err := snapshotComments(tx, room.ID, msgID, ids)
+	if err != nil {
+		_ = tx.Rollback()
+		for _, img := range savedImages {
+			_ = os.Remove(img.Path)
+		}
 		return Message{}, err
 	}
 	for _, t := range targets {
@@ -1425,7 +1450,7 @@ func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, k
 		return s.loadMessageWhere("WHERE id=?", msgID)
 	}
 
-	deliveredText := formatDeliveryBody(wirePrefix+body, savedImages)
+	deliveredText := formatDeliveryBody(wirePrefix+body+attached, savedImages)
 	receipts := make([]Receipt, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {

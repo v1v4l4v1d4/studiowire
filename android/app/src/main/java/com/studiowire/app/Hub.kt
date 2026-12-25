@@ -25,8 +25,11 @@ data class Room(val id: String, val name: String, val members: Map<String, Sessi
 data class Rooms(val list: List<Room>, val sidecar: Boolean)
 data class Attachment(val id: String, val name: String)
 data class Delivery(val to: String, val status: String, val detail: String)
+data class Note(val id: Long, val message: Long, val from: String, val start: Int, val end: Int,
+                val line: Int, val lastLine: Int, val quote: String, val text: String)
 data class Message(val id: Long, val time: Long, val from: String, val to: String, val body: String,
-                   val photos: List<Attachment>, val receipt: Delivery, val deliveries: List<Delivery>)
+                   val photos: List<Attachment>, val receipt: Delivery, val deliveries: List<Delivery>,
+                   val comments: List<Note>, val batch: List<Note>)
 class HubError(message: String) : Exception(message)
 
 private fun <T> JSONArray?.objects(parse: (JSONObject) -> T): List<T> =
@@ -43,10 +46,13 @@ private fun room(j: JSONObject): Room {
 }
 
 private fun delivery(j: JSONObject) = Delivery(j.getString("to"), j.getString("status"), j.optString("detail"))
+private fun note(j: JSONObject) = Note(j.getLong("id"), j.getLong("message_id"), j.getString("from"),
+    j.getInt("start"), j.getInt("end"), j.getInt("line"), j.getInt("last_line"), j.getString("quote"), j.getString("text"))
 private fun message(j: JSONObject) = Message(j.getLong("id"), j.getLong("time"), j.getString("from"),
     j.getString("to"), j.getString("body"), j.optJSONArray("images").objects {
         Attachment(it.getString("id"), it.getString("name"))
-    }, delivery(j), j.optJSONArray("deliveries").objects(::delivery))
+    }, delivery(j), j.optJSONArray("deliveries").objects(::delivery),
+    j.optJSONArray("comments").objects(::note), j.optJSONArray("comment_batch").objects(::note))
 
 object Hub {
     const val origin = BuildConfig.HUB
@@ -171,11 +177,21 @@ object Hub {
             require(id.matches(Regex("""[\d-]+/[\w-]+\.\w+""")))
             return request(base + "media/" + id)
         }
-        suspend fun send(id: String, key: String, to: String, body: String, photos: List<Photo>): Message {
+        suspend fun comment(room: String, message: Long, selection: Passage, text: String): Note =
+            note(json(roomPath(room) + "/comments", JSONObject().put("message_id", message)
+                .put("start", selection.start).put("end", selection.end).put("quote", selection.quote)
+                .put("text", text.trim()).put("key", selection.key)))
+
+        suspend fun deleteComment(room: String, id: Long) {
+            json(roomPath(room) + "/comments/delete", JSONObject().put("id", id))
+        }
+
+        suspend fun send(id: String, key: String, to: String, body: String, photos: List<Photo>, comments: List<Note>): Message {
             // Encode directly into the request so four large photos don't require a second full JSON copy.
             val bytes = request(roomPath(id) + "/messages") { out ->
                 fun emit(s: String) = out.write(s.toByteArray())
                 val fields = JSONObject().put("to", to).put("body", body).put("key", key)
+                if (comments.isNotEmpty()) fields.put("comment_ids", JSONArray(comments.map { it.id }))
                 emit(fields.toString().dropLast(1) + ",\"images\":[")
                 photos.forEachIndexed { i, photo ->
                     if (i > 0) emit(",")

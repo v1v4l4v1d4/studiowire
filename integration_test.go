@@ -258,6 +258,25 @@ func TestWebAPI(t *testing.T) {
 	call("GET", "rooms/not-found/messages", "", 404)
 	call("GET", path+"?before=0", "", 400)
 	check(call("GET", fmt.Sprintf("%s?before=%d", path, firstMsg.ID+1), "", 200), "hello")
+	comments := "rooms/" + r.ID + "/comments"
+	notePayload := fmt.Sprintf(`{"key":"comment","message_id":%d,"start":1,"end":4,"quote":"ell","text":"解释一下"}`, firstMsg.ID)
+	call("POST", comments, strings.Replace(notePayload, "ell", "bad", 1), 400)
+	var note studio.Comment
+	if err := json.Unmarshal([]byte(call("POST", comments, notePayload, 200)), &note); err != nil || note.ID == 0 {
+		t.Fatal(note, err)
+	}
+	check(call("GET", path, "", 200), `"comments":[`)
+	bundle := fmt.Sprintf(`{"key":"batch","to":"codex","comment_ids":[%d]}`, note.ID)
+	check(call("POST", path, bundle, 200), `"comment_batch":[`)
+	call("POST", path, bundle, 200)
+	if len(d.sent) != 5 {
+		t.Fatal("comment retry delivered twice", d.sent)
+	}
+	check(d.sent[4].body, "h【ell】o")
+	check(d.sent[4].body, "解释一下")
+	call("POST", comments+"/delete", fmt.Sprintf(`{"id":%d}`, note.ID), 200)
+	call("POST", path, strings.Replace(bundle, "batch", "deleted", 1), 400)
+	check(call("GET", path, "", 200), `"comment_batch":[`)
 	call("POST", "rooms/"+r.ID+"/archive", "{}", 200)
 	call("POST", path, `{"to":"codex","key":"k3","body":"new"}`, 404)
 	check(call("GET", path, "", 200), "hi")
@@ -552,7 +571,7 @@ func TestBrowserFixture(t *testing.T) {
 	if err = center.Allow(email); err != nil {
 		t.Fatal(err)
 	}
-	for _, login := range []string{"fixture-login", "fixture-mobile-login"} {
+	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments"} {
 		sum := sha256.Sum256([]byte(login))
 		if _, err = center.DB.Exec("INSERT INTO codes VALUES (?,?, 'login',unixepoch()+600)", base64.RawURLEncoding.EncodeToString(sum[:]), email); err != nil {
 			t.Fatal(err)

@@ -69,7 +69,9 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val markdown = rememberMarkdown()
-    var reading by remember { mutableStateOf<Message?>(null) }
+    var reading by remember { mutableStateOf<Long?>(null) }
+    var focusedNotes by remember { mutableStateOf<List<Long>?>(null) }
+    var batch by remember { mutableStateOf<List<Note>?>(null) }
     val atBottom by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset < 36 } }
     val latest by rememberUpdatedState(atBottom)
     LaunchedEffect(feed, room.revision, feed.retry) {
@@ -123,10 +125,17 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                                     Text(localTime(m.time).format(dateFormat), color = Muted, fontSize = 12.sp)
                                 }
                             }
-                            Bubble(m, api, markdown, !room.archived && m.from in room.members, open = {
+                            Bubble(m, api, markdown, !room.archived && m.from in room.members,
+                                inspect = { batch = m.batch }, highlight = {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    focusedNotes = it
+                                    reading = m.id
+                                }, open = {
                                 focus.clearFocus()
                                 keyboard?.hide()
-                                reading = m
+                                focusedNotes = null
+                                reading = m.id
                             }) {
                                 draft.insert(m.from)
                                 keyboard?.show()
@@ -150,13 +159,23 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
         }
         if (room.archived) Text("已归档 · 仅供查阅", Modifier.fillMaxWidth().background(Paper).padding(16.dp), color = Muted)
         else Composer(room, draft, if (draft.expanded) Modifier.weight(1f) else Modifier) { key, to, body, images ->
-            val msg = api.send(room.id, key, to, body, images)
+            val msg = api.send(room.id, key, to, body, images, draft.comments)
             feed.merge(listOf(msg))
             refresh()
             scroll.requestScrollToItem(0)
+            if (msg.receipt.status == "failed" && draft.comments.isNotEmpty()) {
+                draft.resetKey()
+                throw HubError("有收件人投递失败，已保留评论附件。请核对投递详情后重试。")
+            }
         }
     }
-    reading?.let { MessageReader(it, api) { reading = null } }
+    feed.messages.firstOrNull { it.id == reading }?.let { message ->
+        MessageReader(message, api, room, draft, focusedNotes, { batch = message.batch }, { notes ->
+            feed.merge(listOf(message.copy(comments = notes)))
+            refresh()
+        }) { reading = null }
+    }
+    batch?.let { NoteList("随消息发送的评论", it) { batch = null } }
 }
 
 @Composable
@@ -212,6 +231,7 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
 
 @Composable
 private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Boolean,
+                   inspect: () -> Unit, highlight: (List<Long>) -> Unit,
                    open: () -> Unit, choose: () -> Unit) {
     val context = LocalContext.current
     val user = m.from == "user"
@@ -249,7 +269,9 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                         }
                     }
                 }
-                if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand, onDoubleTap = open)
+                if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand, onDoubleTap = open,
+                    notes = m.comments, onHighlight = highlight)
+                if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
                 if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(if (expand) "收起" else "展开全文", color = MentionBlue, fontSize = 13.sp)
@@ -273,6 +295,8 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                 }
                 if (m.body.isNotBlank()) Text("复制", Modifier.clip(round).clickable { context.copy(m.body) }
                     .padding(horizontal = 9.dp, vertical = 7.dp), fontSize = 12.sp, color = Muted)
+                if (m.comments.isNotEmpty()) Text("${m.comments.size} 条评论",
+                    Modifier.clip(round).clickable { highlight(emptyList()) }.padding(6.dp), fontSize = 12.sp, color = Muted)
             }
         }
     }
@@ -286,8 +310,13 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
 }
 
 @Composable
-private fun MessageReader(m: Message, api: Hub.Api, close: () -> Unit) {
+private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, initial: List<Long>?,
+                          inspect: () -> Unit, update: (List<Note>) -> Unit, close: () -> Unit) {
     val context = LocalContext.current
+    var writing by remember { mutableStateOf<Passage?>(null) }
+    var selected by remember { mutableStateOf(initial) }
+    var raw by remember { mutableStateOf(false) }
+    val editable = !room.archived && !draft.sending
     FullscreenDialog(close) {
         Column(Modifier.screen(Color.White)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -298,7 +327,10 @@ private fun MessageReader(m: Message, api: Hub.Api, close: () -> Unit) {
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(localTime(m.time).format(readerTime), color = Muted, fontSize = 12.sp)
                 }
-                if (m.body.isNotBlank()) TextButton({ context.copy(m.body) }) { Text("复制") }
+                if (m.body.isNotBlank()) {
+                    TextButton({ raw = !raw }) { Text(if (raw) "预览" else "原文") }
+                    TextButton({ context.copy(m.body) }) { Text("复制") }
+                }
                 IconButton(close) { WireIcon(R.drawable.ic_x, "关闭全屏阅读") }
             }
             HorizontalDivider(color = Ink.copy(alpha = .12f))
@@ -308,8 +340,34 @@ private fun MessageReader(m: Message, api: Hub.Api, close: () -> Unit) {
                     Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true) { api.image(photo.id) }
                 }
                 if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
-                    modifier = Modifier.fillMaxWidth(), fontSize = readerFontSize)
+                    modifier = Modifier.fillMaxWidth(), fontSize = readerFontSize, raw = raw, notes = m.comments,
+                    onHighlight = { selected = it }, writing = writing,
+                    onSelect = if (!editable) null else { passage ->
+                        if (passage == null) android.widget.Toast.makeText(context, "请切换至原文选择这段文字", android.widget.Toast.LENGTH_SHORT).show()
+                        else writing = passage
+                    })
+                if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
             }
+            if (m.body.isNotBlank()) Row(Modifier.fillMaxWidth().background(Paper).padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (editable) Text("长按选择文字后点「评论」", Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
+                if (m.comments.isNotEmpty()) NoteChip(m.comments.size) { selected = emptyList() }
+            }
+        }
+        writing?.let { selection ->
+            NoteWriter(selection, { writing = null }) { text ->
+                val note = api.comment(room.id, m.id, selection, text)
+                update(m.comments.filterNot { it.id == note.id } + note)
+                draft.attach(note)
+            }
+        }
+        selected?.let { ids ->
+            NoteList("消息评论", m.comments.filter { ids.isEmpty() || it.id in ids },
+                draft = draft, remove = if (!editable) null else { note ->
+                    api.deleteComment(room.id, note.id)
+                    update(m.comments.filterNot { it.id == note.id })
+                    draft.detach(note)
+                }) { selected = null }
         }
     }
 }

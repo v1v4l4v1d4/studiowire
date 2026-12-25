@@ -12,7 +12,7 @@ web = android.parent / "web"
 main = android / "app/src/main"
 icons = """
 Menu ListFilter Ellipsis Check X RefreshCw Search ChevronDown ChevronUp ChevronRight
-AtSign ImagePlus Maximize2 Minimize2 ArrowUp Plus Settings Trash2 CircleHelp Waypoints
+AtSign ImagePlus Maximize2 Minimize2 ArrowUp Plus Settings Trash2 CircleHelp Waypoints MessageSquareText
 ArrowRight ArrowDown CheckCheck Clock3 TriangleAlert
 """.split()
 

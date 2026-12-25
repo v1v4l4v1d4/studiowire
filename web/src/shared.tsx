@@ -68,7 +68,21 @@ export type ImageAttachment = {
   path?: string
   preview?: string
 }
+export type Note = {
+  id: number
+  message_id: number
+  from: Actor
+  start: number
+  end: number
+  quote: string
+  line: number
+  last_line: number
+  text: string
+  time: number
+}
 export type Message = {
+  comments?: Note[]
+  comment_batch?: Note[]
   id: number
   from: Actor
   to: Recipient
