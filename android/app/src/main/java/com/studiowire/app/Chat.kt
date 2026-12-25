@@ -1,5 +1,6 @@
 package com.studiowire.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -317,7 +318,10 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
     var selected by remember { mutableStateOf(initial) }
     var raw by remember { mutableStateOf(false) }
     val editable = !room.archived && !draft.sending
-    FullscreenDialog(close) {
+    val selection = remember(m.id) { ReaderSelection() }
+    val selecting = editable && selection.active
+    FullscreenDialog(close, enabled = !selecting) {
+        BackHandler(enabled = selecting, onBack = selection::clear)
         Column(Modifier.screen(Color.White)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -327,7 +331,9 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(localTime(m.time).format(readerTime), color = Muted, fontSize = 12.sp)
                 }
-                if (m.body.isNotBlank()) {
+                if (selecting) {
+                    TextButton(selection::clear) { Text("取消选择") }
+                } else if (m.body.isNotBlank()) {
                     TextButton({ raw = !raw }) { Text(if (raw) "预览" else "原文") }
                     TextButton({ context.copy(m.body) }) { Text("复制") }
                 }
@@ -341,22 +347,33 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                 }
                 if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
                     modifier = Modifier.fillMaxWidth(), fontSize = readerFontSize, raw = raw, notes = m.comments,
-                    onHighlight = { selected = it }, writing = writing,
-                    onSelect = if (!editable) null else { passage ->
-                        if (passage == null) android.widget.Toast.makeText(context, "请切换至原文选择这段文字", android.widget.Toast.LENGTH_SHORT).show()
-                        else writing = passage
-                    })
+                    onHighlight = { selected = it }, writing = writing, selection = selection.takeIf { editable })
                 if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
             }
-            if (m.body.isNotBlank()) Row(Modifier.fillMaxWidth().background(Paper).padding(6.dp),
+            if (m.body.isNotBlank() && (editable || m.comments.isNotEmpty())) Row(
+                Modifier.fillMaxWidth().background(Paper).padding(horizontal = 10.dp, vertical = 6.dp).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (editable) Text("长按选择文字后点「评论」", Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
-                if (m.comments.isNotEmpty()) NoteChip(m.comments.size) { selected = emptyList() }
+                if (selecting) {
+                    TextButton(selection::selectAll) { Text("全选") }
+                    TextButton(selection::copy) { Text("复制") }
+                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.panel(Sun, 12).clickable {
+                        val passage = selection.takePassage()
+                        if (passage == null) android.widget.Toast.makeText(context, "请切换至原文选择这段文字", android.widget.Toast.LENGTH_SHORT).show()
+                        else writing = passage
+                    }.padding(horizontal = 20.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                        WireIcon(R.drawable.ic_message_square_text, size = 18)
+                        Text("评论", Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    if (editable) Text("长按选中文字，在下方点「评论」", Modifier.weight(1f).padding(6.dp), color = Muted, fontSize = 12.sp)
+                    if (m.comments.isNotEmpty()) NoteChip(m.comments.size) { selected = emptyList() }
+                }
             }
         }
-        writing?.let { selection ->
-            NoteWriter(selection, { writing = null }) { text ->
-                val note = api.comment(room.id, m.id, selection, text)
+        writing?.let { passage ->
+            NoteWriter(passage, { writing = null }) { text ->
+                val note = api.comment(room.id, m.id, passage, text)
                 update(m.comments.filterNot { it.id == note.id } + note)
                 draft.attach(note)
             }
