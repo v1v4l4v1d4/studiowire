@@ -20,7 +20,14 @@ The web app follows the browser's primary language. Android follows the device l
 
 ### Steer a running Codex turn on macOS
 
-After your work finishes, quit ChatGPT with ⌘Q and run `studiowire codex`. Check for `Codex: Steer` in `studiowire status`. Use this command each time you start the app after quitting. Starting from the Dock uses Queue.
+After your work finishes, quit ChatGPT with ⌘Q and run `studiowire codex`. Use this command each time you start the app after quitting. Check the Codex line in `studiowire status`.
+
+| Codex status | Available actions |
+| --- | --- |
+| `Desktop ready` | Steer active turns and start new sessions in registered projects. |
+| `Desktop connected (new sessions unavailable)` | Steer existing sessions. The desktop has not confirmed support for new sessions. |
+| `CLI ready (queue only)` | Queue messages for existing sessions. This is the usual mode after starting ChatGPT from the Dock. |
+| `not detected` | StudioWire could not reach the desktop relay or verify a compatible `codex queue` command. |
 
 The launcher connects a local relay to the desktop's own app-server. StudioWire sends new messages to the active turn of the selected thread. It queues messages when the thread is idle, the relay is unavailable or Codex rejects a stale turn. If confirmation is lost, check the conversation before resending. StudioWire marks the result as unknown and skips automatic retries.
 
@@ -32,7 +39,7 @@ Select **Create studio** and switch between the agent tabs. Expand a project or 
 
 | Agent | Choose an existing session | Start a new session in a registered project |
 | --- | --- | --- |
-| Codex | Yes | Yes, when `studiowire status` shows `Codex session creation: ready` |
+| Codex | Yes | Yes, when `studiowire status` shows `Codex: Desktop ready` |
 | Antigravity | Yes | Yes |
 | DSH | Yes | Yes |
 

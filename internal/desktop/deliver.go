@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,6 +134,20 @@ func (l *Local) deliver(to, id, from, body string, initial bool) studio.Receipt 
 		}
 		return l.deliverCodex(id, body)
 	}
+}
+
+// Check the flags used by deliverCodex without touching a real thread.
+func CodexQueueReady(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "codex", "queue", "--help")
+	cmd.WaitDelay = 250 * time.Millisecond
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	flags := strings.Fields(string(out))
+	return slices.Contains(flags, "--thread") && slices.Contains(flags, "--message")
 }
 
 func (l *Local) deliverCodex(id, body string) studio.Receipt {

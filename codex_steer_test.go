@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,78 @@ import (
 	"github.com/v1v4l4v1d4/studiowire/internal/setup"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
 )
+
+func TestCodexStatus(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "sw-status-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("PATH", home)
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	check := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := statusCommand(home, home)
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{})
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for line := range strings.SplitSeq(out.String(), "\n") {
+			if strings.HasPrefix(line, "Codex") {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || lines[0] != "Codex: "+want {
+			t.Fatalf("expected one Codex line (%s), got %q", want, lines)
+		}
+	}
+	check("not detected")
+	cli := func(script string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, "codex"), []byte("#!/bin/sh\n"+script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli("echo --thread --message; exit 1")
+	check("not detected")
+	cli("echo --thread --message-id")
+	check("not detected")
+	cli(`test "$*" = "queue --help" && echo 'Usage: codex queue --thread <THREAD> --message <TEXT>'`)
+	check("CLI ready (queue only)")
+
+	dir := filepath.Join(home, "studiowire")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", filepath.Join(dir, "steer.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var projects atomic.Bool
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req struct{ Op string }
+			if json.NewDecoder(conn).Decode(&req) == nil && req.Op == "capabilities" && projects.Load() {
+				_, _ = io.WriteString(conn, `{"status":"ready"}`)
+			}
+			conn.Close()
+		}
+	}()
+	check("Desktop connected (new sessions unavailable)")
+	projects.Store(true)
+	check("Desktop ready")
+	t.Setenv("LC_ALL", "zh_CN.UTF-8")
+	check("桌面端已就绪")
+}
 
 // Use the actual Codex runtime with an isolated HOME and a local Responses
 // fixture. Verify model input and turn boundaries, not just the RPC receipt.

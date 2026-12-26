@@ -20,7 +20,14 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
 
 ### 向 Codex 当前回合追加消息（macOS）
 
-等任务完成后，用 ⌘Q 完全退出 ChatGPT，再运行 `studiowire codex`。执行 `studiowire status`，看到 `Codex: Steer` 即已启用。每次完全退出后都用这条启动命令。直接从 Dock 启动会使用 Queue。
+等任务完成后，用 ⌘Q 完全退出 ChatGPT，再运行 `studiowire codex`。每次完全退出后都用这条命令启动。执行 `studiowire status` 查看 Codex 一行。
+
+| Codex 状态 | 可用功能 |
+| --- | --- |
+| 桌面端已就绪 | 可向当前回合追加消息，也可在已注册项目中新建对话。 |
+| 桌面端已连接（暂不可新建对话） | 可向已有对话追加消息，桌面端尚未确认支持新建对话。 |
+| CLI 已就绪（仅支持排队） | 可向已有对话排队发消息。从 Dock 启动 ChatGPT 时通常使用此模式。 |
+| 未检测到 | 未连接桌面端，也未检测到兼容的 `codex queue` 命令。 |
 
 启动命令通过本机转发进程接入桌面端自己的 app-server。目标会话正在执行时，StudioWire 把新消息追加到当前回合。会话空闲、转发进程不可用或 Codex 明确拒绝已结束的回合时，消息进入队列。若回执丢失，StudioWire 标记为「结果未知」并跳过自动重发，请先核对原会话。
 
@@ -32,7 +39,7 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
 
 | Agent | 选择已有会话 | 在已注册项目中新建会话 |
 | --- | --- | --- |
-| Codex | 支持 | `studiowire status` 显示「Codex 新建对话：已就绪」时支持 |
+| Codex | 支持 | `studiowire status` 显示「桌面端已就绪」（`Desktop ready`）时支持 |
 | Antigravity | 支持 | 支持 |
 | DSH | 支持 | 支持 |
 

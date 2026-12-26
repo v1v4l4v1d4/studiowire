@@ -258,6 +258,13 @@ func upCommand(home, dir string) *cobra.Command {
 	return cmd
 }
 
+func codexDesktopStatus(codexHome string) string {
+	if desktop.CodexCreateReady(codexHome) {
+		return "Codex: " + i18n.Local("桌面端已就绪")
+	}
+	return "Codex: " + i18n.Local("桌面端已连接（暂不可新建对话）")
+}
+
 func codexCommand(home, dir string) *cobra.Command {
 	return &cobra.Command{
 		Use: "codex", Args: cobra.NoArgs, Short: i18n.Local("启动支持 Steer 的 Codex 桌面端"),
@@ -273,7 +280,7 @@ func codexCommand(home, dir string) *cobra.Command {
 				return err
 			}
 			if desktop.CodexSteerReady(codexHome) {
-				fmt.Fprintln(cmd.OutOrStdout(), "Codex: Steer")
+				fmt.Fprintln(cmd.OutOrStdout(), codexDesktopStatus(codexHome))
 				return nil
 			}
 			if err := exec.CommandContext(cmd.Context(), "/usr/bin/open", "-a", app, "--env", "CODEX_CLI_PATH="+launcher).Run(); err != nil {
@@ -294,7 +301,7 @@ func codexCommand(home, dir string) *cobra.Command {
 				}
 				consecutive++
 				if consecutive >= 8 {
-					fmt.Fprintln(cmd.OutOrStdout(), "Codex: Steer")
+					fmt.Fprintln(cmd.OutOrStdout(), codexDesktopStatus(codexHome))
 					return nil
 				}
 			}
@@ -323,17 +330,13 @@ func statusCommand(home, dir string) *cobra.Command {
 			} else {
 				fmt.Fprintln(out, i18n.Local("控制台连接：未绑定（仅本地模式，执行 studiowire up 接入）"))
 			}
-			if desktop.CodexSteerReady(env("CODEX_HOME", filepath.Join(home, ".codex"))) {
-				fmt.Fprintln(out, "Codex: Steer")
-				if desktop.CodexCreateReady(env("CODEX_HOME", filepath.Join(home, ".codex"))) {
-					fmt.Fprintln(out, i18n.Local("Codex 新建对话：已就绪"))
-				} else {
-					fmt.Fprintln(out, i18n.Local("Codex 新建对话：不可用，请检查桌面端版本或重启连接"))
-				}
-			} else if _, err := exec.LookPath("codex"); err == nil {
-				fmt.Fprintln(out, "Codex: Queue")
+			codexHome := env("CODEX_HOME", filepath.Join(home, ".codex"))
+			if desktop.CodexSteerReady(codexHome) {
+				fmt.Fprintln(out, codexDesktopStatus(codexHome))
+			} else if desktop.CodexQueueReady(ctx) {
+				fmt.Fprintln(out, "Codex: "+i18n.Local("CLI 已就绪（仅支持排队）"))
 			} else {
-				fmt.Fprintln(out, "Codex: "+i18n.Local("未检测到 codex CLI"))
+				fmt.Fprintln(out, "Codex: "+i18n.Local("未检测到"))
 			}
 			if setup.AntigravityReady(home) {
 				fmt.Fprintln(out, "Antigravity: "+i18n.Local("已就绪"))
