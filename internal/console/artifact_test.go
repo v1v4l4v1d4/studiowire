@@ -98,10 +98,34 @@ func TestArtifactEndpointAndCSP(t *testing.T) {
 		t.Fatalf("missing artifact: %d %s", code, body)
 	}
 	for _, blocked := range []string{".env", filepath.Join(dataDir, "access-key")} {
-		if code, body, _ := get(artifactPath + url.QueryEscape(blocked) + "&sender=codex"); code == 200 || !strings.Contains(string(body), "敏感路径") {
+		if code, body, _ := get(artifactPath + url.QueryEscape(blocked) + "&sender=codex"); code != 403 || !strings.Contains(string(body), "敏感路径") {
 			t.Fatalf("blocked artifact %s: %d %s", blocked, code, body)
 		}
 	}
+	// macOS TCC permission denial under ~/Documents maps to HTTP 403 with localized guidance.
+	docPath := filepath.Join(s.Home, "Documents", "checklist.md")
+	consoleFile(t, filepath.Dir(docPath), "checklist.md", []byte("# Checklist\n"))
+	s.ArtifactReadFile = func(p string) ([]byte, error) {
+		if strings.Contains(p, filepath.Join("Documents", "checklist.md")) {
+			return nil, os.ErrPermission
+		}
+		return os.ReadFile(p)
+	}
+	if code, body, _ := get(artifactPath + url.QueryEscape(docPath) + "&sender=codex"); code != 403 || !strings.Contains(string(body), "隐私与安全性") {
+		t.Fatalf("zh TCC 403: %d %s", code, body)
+	}
+	enRes := ut.PerformRequest(h.Engine, "GET", artifactPath+url.QueryEscape(docPath)+"&sender=codex", nil,
+		ut.Header{Key: "X-StudioWire", Value: "1"},
+		ut.Header{Key: "Authorization", Value: "Bearer secret"},
+		ut.Header{Key: "Accept-Language", Value: "en-US"},
+	)
+	var enErr struct {
+		Error string `json:"error"`
+	}
+	if enRes.Code != 403 || json.Unmarshal(enRes.Body.Bytes(), &enErr) != nil || !strings.Contains(enErr.Error, "Privacy & Security") {
+		t.Fatalf("en TCC 403: %d %s", enRes.Code, enRes.Body.String())
+	}
+	s.ArtifactReadFile = nil
 	// CSP on the parent allows media/blob playback and same-origin frame; the
 	// frame itself is served with a unique-origin script sandbox.
 	if code, body, res := get("/"); code != 200 || !strings.Contains(string(res.Header().Peek("Content-Security-Policy")), "media-src 'self' data: blob:; frame-src 'self'") {

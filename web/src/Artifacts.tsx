@@ -432,10 +432,11 @@ export function ArtifactViewer({
         html: artifact.content || '',
         marks: htmlMarks,
         regionMode,
+        clearDraft: !pick && !draft,
       },
       '*',
     )
-  }, [artifact?.kind, artifact?.content, htmlMarks, regionMode, mode, frameReady])
+  }, [artifact?.kind, artifact?.content, htmlMarks, regionMode, mode, frameReady, Boolean(pick || draft)])
 
   useEffect(() => {
     if (!artifact || artifact.kind !== 'html') return

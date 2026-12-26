@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type artifactTestDesktop struct {
@@ -249,4 +251,94 @@ func TestAgentSendingImagesAndMediaShorthand(t *testing.T) {
 	if _, err := s.FromAgentWithImages(Codex, "c1", User, "missing", "x", []string{"missing.png"}); !errors.Is(err, ErrMissing) {
 		t.Fatalf("missing image path: %v", err)
 	}
+}
+
+func TestArtifactMacPermissionAndBlockedPromptGuard(t *testing.T) {
+	s, _, room, home, project := openArtifactTest(t)
+	docA := writeArtifactFixture(t, home, "Documents/Codex/2026-12-24/pi4b-juex/升级检查清单.md", "# 升级检查清单\n\n- 逐人切换\n")
+	docB := writeArtifactFixture(t, home, "Documents/Codex/2026-12-24/pi4b-juex/拆分与升级方案.md", "# 拆分与升级方案\n")
+	projFile := writeArtifactFixture(t, project, "plan.md", "# Project Plan\n")
+
+	// 1. Permission denied inside ~/Documents surfaces ErrForbidden + macOS TCC hint, never ErrMissing.
+	s.ArtifactReadFile = func(p string) ([]byte, error) {
+		if strings.Contains(p, filepath.Join("Documents", "Codex")) {
+			return nil, os.ErrPermission
+		}
+		return os.ReadFile(p)
+	}
+	_, err := s.Artifact(room.ID, docA, Codex)
+	if !errors.Is(err, ErrForbidden) || errors.Is(err, ErrMissing) || !strings.Contains(err.Error(), "macOS 隐私权限不足") {
+		t.Fatalf("expected macOS privacy ErrForbidden, got: %v", err)
+	}
+
+	// 2. General POSIX permission error outside ~/Documents/Desktop/Downloads.
+	s.ArtifactReadFile = func(p string) ([]byte, error) {
+		if p == projFile || strings.HasSuffix(p, "plan.md") {
+			return nil, os.ErrPermission
+		}
+		return os.ReadFile(p)
+	}
+	_, err = s.Artifact(room.ID, projFile, Codex)
+	if !errors.Is(err, ErrForbidden) || errors.Is(err, ErrMissing) || strings.Contains(err.Error(), "文稿/桌面/下载") {
+		t.Fatalf("expected general ErrForbidden, got: %v", err)
+	}
+
+	// 3. Hung read inside ~/Documents (macOS TCC modal prompt waiting on desktop):
+	//    - first call times out quickly and logs/returns TCC prompt hint;
+	//    - second call to another file in ~/Documents fails fast without spawning a second hung reader;
+	//    - project files outside ~/Documents remain unaffected;
+	//    - once the desktop prompt unblocks, subsequent reads succeed immediately.
+	s.ArtifactReadTimeout = 40 * time.Millisecond
+	release := make(chan struct{})
+	var docReads atomic.Int32
+	s.ArtifactReadFile = func(p string) ([]byte, error) {
+		if strings.Contains(p, filepath.Join("Documents", "Codex")) {
+			n := docReads.Add(1)
+			if n == 1 {
+				<-release
+			}
+		}
+		return os.ReadFile(p)
+	}
+
+	_, err = s.Artifact(room.ID, docA, Codex)
+	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "隐私授权弹窗") {
+		t.Fatalf("expected TCC prompt timeout error, got: %v", err)
+	}
+	if got := docReads.Load(); got != 1 {
+		t.Fatalf("expected 1 blocked read, got %d", got)
+	}
+
+	start := time.Now()
+	_, err = s.Artifact(room.ID, docB, Codex)
+	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "隐私授权弹窗") {
+		t.Fatalf("expected fast deduplicated TCC prompt error, got: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 30*time.Millisecond {
+		t.Fatalf("deduplicated blocked scope took too long: %s", elapsed)
+	}
+	if got := docReads.Load(); got != 1 {
+		t.Fatalf("expected second tap in blocked ~/Documents NOT to spawn another reader, got %d", got)
+	}
+
+	// Project files outside ~/Documents still load normally while ~/Documents is blocked.
+	okProj, err := s.Artifact(room.ID, projFile, Codex)
+	if err != nil || okProj.Kind != "markdown" {
+		t.Fatalf("project artifact should still load while ~/Documents is blocked: %+v %v", okProj, err)
+	}
+
+	// User clicks Allow on the Mac -> blocked read finishes -> scope unblocks -> docA loads cleanly.
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		got, tryErr := s.Artifact(room.ID, docA, Codex)
+		if tryErr == nil {
+			if got.Kind != "markdown" || !strings.Contains(got.Content, "逐人切换") {
+				t.Fatalf("recovered doc content mismatch: %+v", got)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("artifact scope did not recover after blocked read completed")
 }

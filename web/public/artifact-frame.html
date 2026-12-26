@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>StudioWire HTML artifact</title>
   <style id="sw-base-style">
-    html.sw-region, html.sw-region * { cursor: crosshair !important; user-select: none !important; -webkit-user-select: none !important; }
+    html.sw-region, html.sw-region * { cursor: crosshair !important; user-select: none !important; -webkit-user-select: none !important; touch-action: pinch-zoom !important; }
     html.sw-region .sw-pin { cursor: pointer !important; }
     .sw-overlay { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2147483647; }
     .sw-region-box { position: absolute; box-sizing: border-box; border: 2px solid #e9a400; border-radius: 6px; background: rgba(255, 220, 98, 0.22); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65) inset; pointer-events: none; }
+    .sw-draft-box { position: absolute; box-sizing: border-box; border: 2px dashed #d18c00; border-radius: 6px; background: rgba(255, 220, 98, 0.22); pointer-events: none; }
     .sw-text-mark { position: absolute; box-sizing: border-box; border-bottom: 2px solid #e9a400; background: rgba(255, 220, 98, 0.2); border-radius: 2px; pointer-events: none; }
     .sw-pin { position: absolute; display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 5px; box-sizing: border-box; border: 1.5px solid #2a2533; border-radius: 999px; background: #ffdc62; color: #24222c; box-shadow: 1px 2px 0 #24222c; font: 700 11px/1 ui-rounded, "SF Pro Rounded", "Avenir Next", system-ui, sans-serif; cursor: pointer; pointer-events: auto; z-index: 2; }
     .sw-pin:hover { background: #ffe680; transform: translateY(-1px); }
@@ -19,7 +20,7 @@
 (function () {
   'use strict'
 
-  var state = { regionMode: false, marks: [], lastHtml: null, drag: null }
+  var state = { regionMode: false, marks: [], lastHtml: null, drag: null, draftBox: null }
 
   function post(type, data) {
     var msg = data || {}
@@ -191,6 +192,15 @@
         attachPin(root, index, mark, size.width - 36, 12 + index * 28)
       }
     })
+    if (state.draftBox) {
+      var draft = document.createElement('div')
+      draft.className = 'sw-draft-box'
+      draft.style.left = state.draftBox.x + 'px'
+      draft.style.top = state.draftBox.y + 'px'
+      draft.style.width = Math.max(4, state.draftBox.w) + 'px'
+      draft.style.height = Math.max(4, state.draftBox.h) + 'px'
+      root.appendChild(draft)
+    }
   }
 
   function updateRegionMode() {
@@ -266,20 +276,32 @@
     })
   }
 
-  document.addEventListener('mousedown', function (event) {
-    if (!state.regionMode || event.button !== 0) return
+  document.addEventListener('pointerdown', function (event) {
+    if (!state.regionMode || !event.isPrimary || event.button > 0) return
     if (event.target && event.target.closest && event.target.closest('.sw-pin')) return
-    state.drag = { x: event.clientX, y: event.clientY, target: event.target, moved: false }
+    state.drag = { x: event.clientX, y: event.clientY, target: event.target, moved: false, id: event.pointerId }
+    try { event.target.setPointerCapture && event.target.setPointerCapture(event.pointerId) } catch (_) {}
     event.preventDefault()
   }, true)
 
-  document.addEventListener('mousemove', function (event) {
-    if (!state.regionMode || !state.drag) return
-    if (Math.hypot(event.clientX - state.drag.x, event.clientY - state.drag.y) > 6) state.drag.moved = true
+  document.addEventListener('pointermove', function (event) {
+    if (!state.regionMode || !state.drag || event.pointerId !== state.drag.id) return
+    var dx = event.clientX - state.drag.x
+    var dy = event.clientY - state.drag.y
+    if (Math.hypot(dx, dy) > 6) state.drag.moved = true
+    if (state.drag.moved) {
+      state.draftBox = {
+        x: Math.min(state.drag.x, event.clientX) + window.scrollX,
+        y: Math.min(state.drag.y, event.clientY) + window.scrollY,
+        w: Math.abs(dx),
+        h: Math.abs(dy),
+      }
+      renderMarks()
+    }
   }, true)
 
-  document.addEventListener('mouseup', function (event) {
-    if (!state.regionMode || !state.drag) return
+  document.addEventListener('pointerup', function (event) {
+    if (!state.regionMode || !state.drag || event.pointerId !== state.drag.id) return
     var start = state.drag
     state.drag = null
     var size = documentSize()
@@ -288,13 +310,17 @@
     if (start.moved || Math.hypot(dx, dy) > 6) {
       event.preventDefault()
       event.stopPropagation()
-      var a = documentPoint(Math.min(start.x, event.clientX), Math.min(start.y, event.clientY), size)
+      var left = Math.min(start.x, event.clientX)
+      var top = Math.min(start.y, event.clientY)
+      state.draftBox = { x: left + window.scrollX, y: top + window.scrollY, w: Math.abs(dx), h: Math.abs(dy) }
+      renderMarks()
+      var a = documentPoint(left, top, size)
       var b = documentPoint(Math.max(start.x, event.clientX), Math.max(start.y, event.clientY), size)
       var startEl = document.elementFromPoint(start.x, start.y) || document.body
       var meta = { x: round(a.x), y: round(a.y), w: round(b.x - a.x), h: round(b.y - a.y), selector: selectorFor(startEl) }
       var rect = {
-        left: Math.min(start.x, event.clientX),
-        top: Math.min(start.y, event.clientY),
+        left: left,
+        top: top,
         bottom: Math.max(start.y, event.clientY),
         width: Math.abs(dx),
         height: Math.abs(dy),
@@ -305,6 +331,8 @@
       event.stopPropagation()
       var el = start.target && start.target.nodeType === 1 ? start.target : document.elementFromPoint(event.clientX, event.clientY) || document.body
       var r = el.getBoundingClientRect()
+      state.draftBox = { x: r.left + window.scrollX, y: r.top + window.scrollY, w: r.width, h: r.height }
+      renderMarks()
       var p = documentPoint(r.left, r.top, size)
       var q = documentPoint(r.right, r.bottom, size)
       postRegion(quoteFor(el), {
@@ -312,6 +340,8 @@
       }, r)
     }
   }, true)
+
+  document.addEventListener('pointercancel', function () { state.drag = null }, true)
 
   document.addEventListener('click', function (event) {
     if (!state.regionMode) return
@@ -331,8 +361,10 @@
       var html = typeof data.html === 'string' ? data.html : ''
       if (html !== state.lastHtml) {
         state.lastHtml = html
+        state.draftBox = null
         renderUserHtml(html)
       }
+      if (!data.regionMode || data.clearDraft) state.draftBox = null
       // Re-append the overlay root in case the user document replaced body children.
       var root = overlayRoot()
       if (!root.isConnected) document.documentElement.appendChild(root)

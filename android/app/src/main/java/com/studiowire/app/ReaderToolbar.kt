@@ -41,8 +41,24 @@ internal fun toolbarPosition(
 
 @Composable
 internal fun BoxScope.ReaderToolbar(selection: ReaderSelection, bounds: IntRect, comment: () -> Unit) {
-    // A sibling of the scroller keeps the Android selection focused and leaves
-    // the rest of the viewport available for native handle drags and scrolling.
+    FloatingActions(
+        bounds = bounds,
+        selectAll = selection::selectAll,
+        copy = selection::copy,
+        comment = comment,
+    )
+}
+
+@Composable
+internal fun BoxScope.FloatingActions(
+    bounds: IntRect,
+    selectAll: (() -> Unit)? = null,
+    copy: (() -> Unit)? = null,
+    cancel: (() -> Unit)? = null,
+    comment: () -> Unit,
+) {
+    // A sibling of the scroller keeps the selection focused and leaves
+    // the rest of the viewport available for handle drags and scrolling.
     Row(Modifier.matchParentSize().layout { measurable, constraints ->
         val gap = 8.dp.roundToPx()
         val size = IntSize(constraints.maxWidth, constraints.maxHeight)
@@ -54,8 +70,9 @@ internal fun BoxScope.ReaderToolbar(selection: ReaderSelection, bounds: IntRect,
         layout(size.width, size.height) { if (pos != null) bar.place(pos) }
     }.width(IntrinsicSize.Max).panel(Color.White, 26).padding(4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Action(stringResource(R.string.select_all), onClick = selection::selectAll)
-        Action(stringResource(R.string.copy), onClick = selection::copy)
+        if (selectAll != null) Action(stringResource(R.string.select_all), onClick = selectAll)
+        if (copy != null) Action(stringResource(R.string.copy), onClick = copy)
+        if (cancel != null) Action(stringResource(R.string.cancel), onClick = cancel)
         Action(stringResource(R.string.comment), primary = true, onClick = comment)
     }
 }

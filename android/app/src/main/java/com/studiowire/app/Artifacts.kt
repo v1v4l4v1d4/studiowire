@@ -1,17 +1,23 @@
 package com.studiowire.app
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.view.ActionMode
+import android.view.View
+import android.view.ViewConfiguration
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.MediaController
+import android.widget.PopupMenu
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
@@ -42,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
@@ -115,10 +122,11 @@ internal fun ArtifactViewer(
     var loadError by remember(request) { mutableStateOf("") }
     var mode by remember(request) { mutableStateOf("preview") }
     var regionMode by remember(request) { mutableStateOf(false) }
+    var htmlSelecting by remember(request) { mutableStateOf(false) }
     var writing by remember(request) { mutableStateOf<ArtifactDraft?>(null) }
     var selectedNotes by remember(request) { mutableStateOf<List<Long>?>(null) }
     val selection = remember(request, mode) { ReaderSelection() }
-    val selecting = editable && selection.active
+    val selecting = editable && (selection.active || htmlSelecting)
 
     LaunchedEffect(request) {
         loading = true
@@ -260,6 +268,8 @@ internal fun ArtifactViewer(
                         artifact = current,
                         regionMode = regionMode,
                         editable = editable,
+                        writingOpen = writing != null || selectedNotes != null,
+                        onSelectingChange = { htmlSelecting = it },
                         onPick = { draftPick -> if (editable) writing = draftPick },
                         onOpenNotes = { ids -> selectedNotes = ids }
                     )
@@ -478,20 +488,159 @@ private fun ArtifactMarkdownStage(
     }
 }
 
+private data class HtmlSelectionPick(
+    val mode: String, // "text" | "region"
+    val quote: String,
+    val meta: String,
+    val jsRect: IntRect?,
+)
+
+// Intercepts Chromium WebView's floating text-selection ActionMode so ROM menus
+// (copy/translate/assistant) never cover the HTML preview, while keeping native
+// teardrop drag handles and magnification alive.
+private class ArtifactWebView(context: Context) : WebView(context) {
+    var onActionHidden: ((Boolean) -> Unit)? = null
+    var onNativeRect: ((IntRect) -> Unit)? = null
+    var onActionFinished: (() -> Unit)? = null
+    private var activeMode: WebReaderMode? = null
+
+    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? =
+        startActionMode(callback, ActionMode.TYPE_FLOATING)
+
+    override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+        if (callback == null || type != ActionMode.TYPE_FLOATING) {
+            return super.startActionMode(callback, type)
+        }
+        activeMode?.finish()
+        val mode = WebReaderMode(callback)
+        if (!callback.onCreateActionMode(mode, mode.menu)) return null
+        activeMode = mode
+        mode.invalidate()
+        mode.reportRect()
+        return mode
+    }
+
+    fun finishSelectionMode() {
+        activeMode?.finish()
+    }
+
+    fun selectAllNative(): Boolean {
+        val mode = activeMode ?: return false
+        val item = mode.menu.findItem(android.R.id.selectAll) ?: return false
+        return mode.performItem(item)
+    }
+
+    private inner class WebReaderMode(private val callback: Callback) : ActionMode() {
+        private val actions = PopupMenu(context, this@ArtifactWebView)
+        init { type = TYPE_FLOATING }
+
+        fun performItem(item: android.view.MenuItem): Boolean =
+            callback.onActionItemClicked(this, item)
+
+        private val reveal = Runnable {
+            if (activeMode === this) {
+                onActionHidden?.invoke(false)
+                reportRect()
+            }
+        }
+
+        fun reportRect() {
+            if (activeMode !== this) return
+            if (callback is Callback2) {
+                val r = Rect()
+                callback.onGetContentRect(this, this@ArtifactWebView, r)
+                if (r.width() > 0 || r.height() > 0) {
+                    onNativeRect?.invoke(IntRect(r.left, r.top, r.right, r.bottom))
+                }
+            }
+        }
+
+        override fun hide(duration: Long) {
+            if (activeMode !== this) return
+            removeCallbacks(reveal)
+            val hiding = duration != 0L
+            onActionHidden?.invoke(hiding)
+            if (hiding) {
+                postDelayed(
+                    reveal,
+                    if (duration < 0) ViewConfiguration.getDefaultActionModeHideDuration() else duration
+                )
+            } else {
+                reportRect()
+            }
+        }
+
+        override fun invalidate() {
+            if (activeMode === this) {
+                callback.onPrepareActionMode(this, menu)
+                reportRect()
+            }
+        }
+
+        override fun invalidateContentRect() {
+            reportRect()
+        }
+
+        override fun finish() {
+            if (activeMode !== this) return
+            removeCallbacks(reveal)
+            onActionHidden?.invoke(false)
+            activeMode = null
+            callback.onDestroyActionMode(this)
+            onActionFinished?.invoke()
+        }
+
+        override fun getMenu() = actions.menu
+        override fun getMenuInflater() = actions.menuInflater
+        override fun setTitle(title: CharSequence?) = Unit
+        override fun setTitle(resId: Int) = Unit
+        override fun getTitle(): CharSequence? = null
+        override fun setSubtitle(subtitle: CharSequence?) = Unit
+        override fun setSubtitle(resId: Int) = Unit
+        override fun getSubtitle(): CharSequence? = null
+        override fun setCustomView(view: View?) = Unit
+        override fun getCustomView(): View? = null
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun ArtifactHtmlStage(
     artifact: ArtifactData,
     regionMode: Boolean,
     editable: Boolean,
+    writingOpen: Boolean,
+    onSelectingChange: (Boolean) -> Unit,
     onPick: (ArtifactDraft) -> Unit,
     onOpenNotes: (List<Long>) -> Unit,
 ) {
+    val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val onPickLatest by rememberUpdatedState(onPick)
     val onOpenLatest by rememberUpdatedState(onOpenNotes)
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewRef by remember { mutableStateOf<ArtifactWebView?>(null) }
     var ready by remember { mutableStateOf(false) }
+    var pick by remember(artifact.path) { mutableStateOf<HtmlSelectionPick?>(null) }
+    var nativeRect by remember(artifact.path) { mutableStateOf<IntRect?>(null) }
+    var actionHidden by remember(artifact.path) { mutableStateOf(false) }
+
+    fun clearHtmlPick() {
+        pick = null
+        nativeRect = null
+        actionHidden = false
+        webViewRef?.finishSelectionMode()
+        webViewRef?.evaluateJavascript("window.__swClearPick && window.__swClearPick();", null)
+    }
+
+    LaunchedEffect(pick != null) {
+        onSelectingChange(pick != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSelectingChange(false) }
+    }
+    LaunchedEffect(regionMode) {
+        clearHtmlPick()
+    }
+    BackHandler(enabled = pick != null, onBack = ::clearHtmlPick)
 
     val marksJson = remember(artifact.comments) {
         val arr = JSONArray()
@@ -517,54 +666,135 @@ private fun ArtifactHtmlStage(
         if (ready) syncFrame(view)
     }
 
+    fun ratioRect(view: WebView?, l: Double, t: Double, r: Double, b: Double): IntRect? {
+        val w = view?.width ?: return null
+        val h = view.height
+        if (w <= 0 || h <= 0 || !l.isFinite() || !t.isFinite() || !r.isFinite() || !b.isFinite()) return null
+        return IntRect(
+            (l * w).roundToInt(),
+            (t * h).roundToInt(),
+            (r * w).roundToInt(),
+            (b * h).roundToInt(),
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.domStorageEnabled = false
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    addJavascriptInterface(object {
-                        @JavascriptInterface
-                        fun onReady() {
-                            mainHandler.post { ready = true }
-                        }
-                        @JavascriptInterface
-                        fun onSelectText(quote: String, selector: String) {
-                            val clean = quote.trim()
-                            if (clean.isEmpty()) return
-                            val meta = JSONObject().put("mode", "text").put("selector", selector.take(240)).toString()
-                            mainHandler.post { onPickLatest(ArtifactDraft("html", 0, 0, clean.take(2000), meta)) }
-                        }
-                        @JavascriptInterface
-                        fun onSelectRegion(quote: String, metaRaw: String) {
-                            val clean = quote.trim().ifEmpty { "region" }
-                            mainHandler.post { onPickLatest(ArtifactDraft("html", 0, 0, clean.take(240), metaRaw.take(1000))) }
-                        }
-                        @JavascriptInterface
-                        fun onOpenPin(id: Long) {
-                            mainHandler.post { onOpenLatest(listOf(id)) }
-                        }
-                    }, "StudioWireBridge")
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, req: WebResourceRequest?): Boolean {
-                            val url = req?.url ?: return true
-                            if (url.scheme in listOf("http", "https")) {
-                                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    ArtifactWebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.domStorageEnabled = false
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        onActionHidden = { hidden -> mainHandler.post { actionHidden = hidden } }
+                        onNativeRect = { rect -> mainHandler.post { nativeRect = rect } }
+                        addJavascriptInterface(object {
+                            @JavascriptInterface
+                            fun onReady() {
+                                mainHandler.post { ready = true }
                             }
-                            return true
+                            @JavascriptInterface
+                            fun onSelectText(quote: String, selector: String, l: Double, t: Double, r: Double, b: Double) {
+                                val clean = quote.trim()
+                                if (clean.isEmpty()) return
+                                val meta = JSONObject().put("mode", "text").put("selector", selector.take(240)).toString()
+                                mainHandler.post {
+                                    pick = HtmlSelectionPick(
+                                        mode = "text",
+                                        quote = clean.take(2000),
+                                        meta = meta,
+                                        jsRect = ratioRect(webViewRef, l, t, r, b),
+                                    )
+                                }
+                            }
+                            @JavascriptInterface
+                            fun onClearText() {
+                                mainHandler.post {
+                                    if (pick?.mode == "text") {
+                                        pick = null
+                                        nativeRect = null
+                                    }
+                                }
+                            }
+                            @JavascriptInterface
+                            fun onSelectRegion(quote: String, metaRaw: String, l: Double, t: Double, r: Double, b: Double) {
+                                val clean = quote.trim().ifEmpty { "region" }
+                                mainHandler.post {
+                                    nativeRect = null
+                                    actionHidden = false
+                                    pick = HtmlSelectionPick(
+                                        mode = "region",
+                                        quote = clean.take(240),
+                                        meta = metaRaw.take(1000),
+                                        jsRect = ratioRect(webViewRef, l, t, r, b),
+                                    )
+                                }
+                            }
+                            @JavascriptInterface
+                            fun onUpdateRect(l: Double, t: Double, r: Double, b: Double) {
+                                mainHandler.post {
+                                    val current = pick ?: return@post
+                                    pick = current.copy(jsRect = ratioRect(webViewRef, l, t, r, b))
+                                }
+                            }
+                            @JavascriptInterface
+                            fun onOpenPin(id: Long) {
+                                mainHandler.post { onOpenLatest(listOf(id)) }
+                            }
+                        }, "StudioWireBridge")
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, req: WebResourceRequest?): Boolean {
+                                val url = req?.url ?: return true
+                                if (url.scheme in listOf("http", "https")) {
+                                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+                                }
+                                return true
+                            }
                         }
+                        webViewRef = this
+                        loadDataWithBaseURL("about:blank", ANDROID_HTML_HARNESS, "text/html", "UTF-8", null)
                     }
-                    webViewRef = this
-                    loadDataWithBaseURL("about:blank", ANDROID_HTML_HARNESS, "text/html", "UTF-8", null)
+                }
+            )
+            val activePick = pick
+            val bounds = if (activePick?.mode == "text") (nativeRect ?: activePick.jsRect) else activePick?.jsRect
+            if (editable && activePick != null && bounds != null && !actionHidden && !writingOpen) {
+                if (activePick.mode == "text") {
+                    FloatingActions(
+                        bounds = bounds,
+                        selectAll = {
+                            if (webViewRef?.selectAllNative() != true) {
+                                webViewRef?.evaluateJavascript("window.__swSelectAll && window.__swSelectAll();", null)
+                            }
+                        },
+                        copy = {
+                            context.copy(activePick.quote)
+                            clearHtmlPick()
+                        },
+                        comment = {
+                            val draft = ArtifactDraft("html", 0, 0, activePick.quote, activePick.meta)
+                            clearHtmlPick()
+                            onPick(draft)
+                        }
+                    )
+                } else {
+                    FloatingActions(
+                        bounds = bounds,
+                        cancel = ::clearHtmlPick,
+                        comment = {
+                            val draft = ArtifactDraft("html", 0, 0, activePick.quote, activePick.meta)
+                            clearHtmlPick()
+                            onPick(draft)
+                        }
+                    )
                 }
             }
-        )
+        }
         if (editable) {
             Text(stringResource(R.string.artifact_html_hint),
                 Modifier.fillMaxWidth().background(Paper).padding(horizontal = 14.dp, vertical = 7.dp),
@@ -836,13 +1066,14 @@ private fun ArtifactVideoStage(
 
 private const val ANDROID_HTML_HARNESS = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style id="sw-base">
-html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:none!important}
+html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:none!important;touch-action:pinch-zoom!important}
 .sw-overlay{position:absolute;left:0;top:0;pointer-events:none;z-index:2147483647}
 .sw-box{position:absolute;box-sizing:border-box;border:2px solid #e9a400;border-radius:6px;background:rgba(255,220,98,.22);pointer-events:none}
+.sw-draft{position:absolute;box-sizing:border-box;border:2px dashed #d18c00;border-radius:6px;background:rgba(255,220,98,.24);pointer-events:none}
 .sw-pin{position:absolute;display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border:1.5px solid #2a2533;border-radius:999px;background:#ffdc62;color:#24222c;box-shadow:1px 2px 0 #24222c;font:700 11px/1 system-ui,sans-serif;pointer-events:auto}
 </style></head><body><script>
 (function(){
-  var state={regionMode:false,marks:[],lastHtml:null,start:null};
+  var state={regionMode:false,marks:[],lastHtml:null,drag:null,draftDoc:null};
   function root(){
     var r=document.getElementById('sw-ov');
     if(!r){r=document.createElement('div');r.id='sw-ov';r.className='sw-overlay';document.documentElement.appendChild(r);}
@@ -852,10 +1083,27 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     var d=document.documentElement,b=document.body;
     return {w:Math.max(window.innerWidth,d?d.scrollWidth:0,b?b.scrollWidth:0),h:Math.max(window.innerHeight,d?d.scrollHeight:0,b?b.scrollHeight:0)};
   }
+  function toRatios(clientLeft,clientTop,clientRight,clientBottom){
+    var vv=window.visualViewport;
+    var ox=vv?vv.offsetLeft:0, oy=vv?vv.offsetTop:0;
+    var vw=Math.max(1,vv?vv.width:window.innerWidth), vh=Math.max(1,vv?vv.height:window.innerHeight);
+    return [(clientLeft-ox)/vw, (clientTop-oy)/vh, (clientRight-ox)/vw, (clientBottom-oy)/vh];
+  }
   function selFor(el){
     if(!el||el.nodeType!==1||el===document.body||el===document.documentElement)return 'body';
     if(el.id)return el.tagName.toLowerCase()+'#'+el.id;
-    return el.tagName.toLowerCase()+(el.className&&typeof el.className==='string'?'.'+el.className.trim().split(/\s+/)[0]:'');
+    var parts=[],n=el;
+    while(n&&n.nodeType===1&&n!==document.body&&parts.length<5){
+      var p=n.tagName.toLowerCase();
+      if(n.id){parts.unshift(p+'#'+n.id);break;}
+      var cls=Array.prototype.slice.call(n.classList||[]).filter(function(c){return c.indexOf('sw-')!==0;}).slice(0,2);
+      cls.forEach(function(c){p+='.'+c;});
+      var sibs=n.parentElement?Array.prototype.filter.call(n.parentElement.children,function(x){return x.tagName===n.tagName;}):[];
+      if(sibs.length>1)p+=':nth-of-type('+(sibs.indexOf(n)+1)+')';
+      parts.unshift(p);
+      n=n.parentElement;
+    }
+    return parts.join(' > ')||'body';
   }
   function quoteFor(el){
     var t=String((el&&(el.innerText||el.textContent))||'').replace(/\s+/g,' ').trim();
@@ -884,10 +1132,47 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       pin.onclick=function(e){e.preventDefault();e.stopPropagation();window.StudioWireBridge&&StudioWireBridge.onOpenPin(m.id);};
       r.appendChild(pin);
     });
+    if(state.draftDoc){
+      var d=document.createElement('div');d.className='sw-draft';
+      d.style.left=state.draftDoc.x+'px';d.style.top=state.draftDoc.y+'px';
+      d.style.width=Math.max(6,state.draftDoc.w)+'px';d.style.height=Math.max(6,state.draftDoc.h)+'px';
+      r.appendChild(d);
+    }
   }
+  function emitActiveRect(){
+    if(state.draftDoc){
+      var cl=state.draftDoc.x-scrollX, ct=state.draftDoc.y-scrollY;
+      var rr=toRatios(cl,ct,cl+state.draftDoc.w,ct+state.draftDoc.h);
+      window.StudioWireBridge&&StudioWireBridge.onUpdateRect(rr[0],rr[1],rr[2],rr[3]);
+      return;
+    }
+    var sel=window.getSelection();
+    if(sel&&sel.rangeCount&&!sel.isCollapsed){
+      var rect=sel.getRangeAt(0).getBoundingClientRect();
+      if(rect.width>0||rect.height>0){
+        var tr=toRatios(rect.left,rect.top,rect.right,rect.bottom);
+        window.StudioWireBridge&&StudioWireBridge.onUpdateRect(tr[0],tr[1],tr[2],tr[3]);
+      }
+    }
+  }
+  window.__swClearPick=function(){
+    state.draftDoc=null;
+    try{var s=window.getSelection();if(s)s.removeAllRanges();}catch(_){}
+    renderMarks();
+  };
+  window.__swSelectAll=function(){
+    try{
+      var range=document.createRange();
+      range.selectNodeContents(document.body);
+      var s=window.getSelection();
+      s.removeAllRanges();
+      s.addRange(range);
+    }catch(_){}
+  };
   window.__swUpdate=function(p){
     if(p.html!==state.lastHtml){
       state.lastHtml=p.html;
+      state.draftDoc=null;
       var parsed=new DOMParser().parseFromString(String(p.html||''),'text/html');
       document.head.querySelectorAll('[data-sw-u]').forEach(function(n){n.remove();});
       parsed.head.querySelectorAll('style').forEach(function(n){var c=document.importNode(n,true);c.setAttribute('data-sw-u','');document.head.appendChild(c);});
@@ -895,33 +1180,86 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       document.body.className=parsed.body.className;
       var st=parsed.body.getAttribute('style');if(st)document.body.setAttribute('style',st);
     }
+    if(!p.regionMode)state.draftDoc=null;
     state.regionMode=!!p.regionMode;
     state.marks=p.marks||[];
     document.documentElement.classList.toggle('sw-region',state.regionMode);
     renderMarks();
   };
+  document.addEventListener('pointerdown',function(e){
+    if(!state.regionMode||!e.isPrimary)return;
+    if(e.target&&e.target.closest&&e.target.closest('.sw-pin'))return;
+    state.drag={x:e.clientX,y:e.clientY,target:e.target,moved:false,id:e.pointerId};
+    try{e.target.setPointerCapture&&e.target.setPointerCapture(e.pointerId);}catch(_){}
+    e.preventDefault();
+  },true);
+  document.addEventListener('pointermove',function(e){
+    if(!state.regionMode||!state.drag||e.pointerId!==state.drag.id)return;
+    var dx=e.clientX-state.drag.x, dy=e.clientY-state.drag.y;
+    if(Math.hypot(dx,dy)>8)state.drag.moved=true;
+    if(state.drag.moved){
+      state.draftDoc={
+        x:Math.min(state.drag.x,e.clientX)+scrollX,
+        y:Math.min(state.drag.y,e.clientY)+scrollY,
+        w:Math.abs(dx),
+        h:Math.abs(dy)
+      };
+      renderMarks();
+    }
+  },true);
+  document.addEventListener('pointerup',function(e){
+    if(!state.regionMode||!state.drag||e.pointerId!==state.drag.id)return;
+    var d=state.drag;state.drag=null;
+    e.preventDefault();e.stopPropagation();
+    var s=docSize(),dx=e.clientX-d.x,dy=e.clientY-d.y;
+    if(d.moved||Math.hypot(dx,dy)>8){
+      var left=Math.min(d.x,e.clientX),top=Math.min(d.y,e.clientY),w=Math.abs(dx),h=Math.abs(dy);
+      state.draftDoc={x:left+scrollX,y:top+scrollY,w:w,h:h};
+      renderMarks();
+      var startEl=document.elementFromPoint(d.x,d.y)||document.body;
+      var meta={mode:'region',x:Math.max(0,(left+scrollX)/s.w),y:Math.max(0,(top+scrollY)/s.h),w:Math.min(1,w/s.w),h:Math.min(1,h/s.h),selector:selFor(startEl)};
+      var rr=toRatios(left,top,left+w,top+h);
+      window.StudioWireBridge&&StudioWireBridge.onSelectRegion(quoteFor(startEl),JSON.stringify(meta),rr[0],rr[1],rr[2],rr[3]);
+    }else{
+      var el=d.target&&d.target.nodeType===1?d.target:(document.elementFromPoint(e.clientX,e.clientY)||document.body);
+      var r=el.getBoundingClientRect();
+      state.draftDoc={x:r.left+scrollX,y:r.top+scrollY,w:r.width,h:r.height};
+      renderMarks();
+      var metaEl={mode:'region',x:Math.max(0,(r.left+scrollX)/s.w),y:Math.max(0,(r.top+scrollY)/s.h),w:Math.min(1,r.width/s.w),h:Math.min(1,r.height/s.h),selector:selFor(el),element:true};
+      var er=toRatios(r.left,r.top,r.right,r.bottom);
+      window.StudioWireBridge&&StudioWireBridge.onSelectRegion(quoteFor(el),JSON.stringify(metaEl),er[0],er[1],er[2],er[3]);
+    }
+  },true);
+  document.addEventListener('pointercancel',function(){state.drag=null;},true);
   document.addEventListener('click',function(e){
     if(!state.regionMode)return;
     if(e.target&&e.target.closest&&e.target.closest('.sw-pin'))return;
     e.preventDefault();e.stopPropagation();
-    var el=e.target&&e.target.nodeType===1?e.target:document.body;
-    var r=el.getBoundingClientRect(),s=docSize();
-    var meta={mode:'region',x:Math.max(0,(r.left+scrollX)/s.w),y:Math.max(0,(r.top+scrollY)/s.h),w:Math.min(1,r.width/s.w),h:Math.min(1,r.height/s.h),selector:selFor(el),element:true};
-    window.StudioWireBridge&&StudioWireBridge.onSelectRegion(quoteFor(el),JSON.stringify(meta));
   },true);
   document.addEventListener('selectionchange',function(){
     if(state.regionMode)return;
-    clearTimeout(window.__swSelT);
-    window.__swSelT=setTimeout(function(){
-      var sel=window.getSelection();
-      if(!sel||sel.isCollapsed)return;
-      var q=sel.toString().trim();
-      if(!q)return;
-      var a=sel.anchorNode;if(a&&a.nodeType!==1)a=a.parentElement;
-      window.StudioWireBridge&&StudioWireBridge.onSelectText(q,selFor(a));
-    },450);
+    var sel=window.getSelection();
+    if(!sel||!sel.rangeCount||sel.isCollapsed){
+      window.StudioWireBridge&&StudioWireBridge.onClearText();
+      return;
+    }
+    var q=sel.toString().trim();
+    if(!q){
+      window.StudioWireBridge&&StudioWireBridge.onClearText();
+      return;
+    }
+    var range=sel.getRangeAt(0);
+    var rect=range.getBoundingClientRect();
+    var a=range.commonAncestorContainer;if(a&&a.nodeType!==1)a=a.parentElement;
+    var rr=toRatios(rect.left,rect.top,rect.right,rect.bottom);
+    window.StudioWireBridge&&StudioWireBridge.onSelectText(q,selFor(a),rr[0],rr[1],rr[2],rr[3]);
   });
-  window.addEventListener('resize',renderMarks);
+  window.addEventListener('scroll',emitActiveRect,{passive:true});
+  window.addEventListener('resize',function(){renderMarks();emitActiveRect();});
+  if(window.visualViewport){
+    window.visualViewport.addEventListener('resize',emitActiveRect);
+    window.visualViewport.addEventListener('scroll',emitActiveRect);
+  }
   window.StudioWireBridge&&StudioWireBridge.onReady();
 })();
 </script></body></html>"""

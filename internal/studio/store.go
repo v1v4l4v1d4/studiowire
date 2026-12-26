@@ -188,18 +188,22 @@ func (s Service) WithLanguage(lang i18n.Language) *Service {
 }
 
 type Service struct {
-	lang     i18n.Language
-	db       *sql.DB
-	mediaDir string
-	thumbMu  *sync.Mutex
-	Home     string
-	Desktop  Desktop
+	lang                i18n.Language
+	db                  *sql.DB
+	mediaDir            string
+	thumbMu             *sync.Mutex
+	artifactReads       *artifactReadGate
+	ArtifactReadTimeout time.Duration
+	ArtifactReadFile    func(string) ([]byte, error)
+	Home                string
+	Desktop             Desktop
 }
 
 var (
 	ErrConflict    = errors.New("会话已被占用，或工作室成员不可变更")
 	ErrNotArchived = errors.New("请先归档工作室后再删除")
 	ErrMissing     = errors.New("当前会话未加入活动工作室")
+	ErrForbidden   = errors.New("系统权限不足，无法读取该文件")
 	ErrBody        = errors.New("请提供 1 至 12000 字的消息（或图片）和有效的请求 ID")
 	ErrReuse       = errors.New("同一个请求 ID 已用于其他消息")
 	keyPattern     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
@@ -405,7 +409,14 @@ func Open(path string, d Desktop) (*Service, error) {
 		absBase = filepath.Dir(path)
 	}
 	home, _ := os.UserHomeDir()
-	return &Service{db: db, mediaDir: filepath.Join(absBase, "media"), thumbMu: new(sync.Mutex), Home: home, Desktop: d}, nil
+	return &Service{
+		db:            db,
+		mediaDir:      filepath.Join(absBase, "media"),
+		thumbMu:       new(sync.Mutex),
+		artifactReads: newArtifactReadGate(),
+		Home:          home,
+		Desktop:       d,
+	}, nil
 }
 
 func (s *Service) Close() error { return s.db.Close() }
@@ -1383,9 +1394,9 @@ func (s *Service) readAgentImages(room Room, provider string, paths []string) ([
 		if info.Size() > MaxImageBytes {
 			return nil, errors.New("单张图片大小不能超过 10MB")
 		}
-		data, err := os.ReadFile(full)
+		data, err := s.readArtifactFile(full)
 		if err != nil {
-			return nil, ErrArtifactMissing
+			return nil, err
 		}
 		if len(data) > MaxImageBytes {
 			return nil, errors.New("单张图片大小不能超过 10MB")
@@ -1554,7 +1565,7 @@ func (s *Service) dispatch(room Room, from, to string, targets []string, key, bo
 		_ = tx.Rollback()
 		return Message{}, err
 	}
-	attached, err := snapshotComments(tx, room.ID, msgID, ids, s.lang)
+	attached, err := s.snapshotComments(tx, room.ID, msgID, ids, s.lang)
 	if err != nil {
 		_ = tx.Rollback()
 		for _, img := range savedImages {

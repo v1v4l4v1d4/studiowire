@@ -45,6 +45,8 @@ func reply(c *app.RequestContext, v any, err error) {
 	switch {
 	case errors.Is(err, studio.ErrMissing):
 		code = 404
+	case errors.Is(err, studio.ErrForbidden):
+		code = 403
 	case errors.Is(err, studio.ErrConflict), errors.Is(err, studio.ErrReuse), errors.Is(err, studio.ErrNotArchived):
 		code = 409
 	}

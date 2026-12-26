@@ -3,19 +3,23 @@ package studio
 import (
 	"bytes"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 )
 
 const (
-	MaxArtifactTextBytes  = 2 << 20
-	MaxArtifactImageBytes = 15 << 20
-	MaxArtifactVideoBytes = 20 << 20
+	MaxArtifactTextBytes       = 2 << 20
+	MaxArtifactImageBytes      = 15 << 20
+	MaxArtifactVideoBytes      = 20 << 20
+	defaultArtifactReadTimeout = 3 * time.Second
 )
 
 type artifactMissingError struct{}
@@ -27,16 +31,38 @@ func (artifactMissingError) Unwrap() error { return ErrMissing }
 // a clear message for a file that disappeared from disk.
 var ErrArtifactMissing error = artifactMissingError{}
 
+type artifactForbiddenError string
+
+func (e artifactForbiddenError) Error() string { return string(e) }
+func (artifactForbiddenError) Unwrap() error   { return ErrForbidden }
+
 var (
-	errArtifactDirectory  = errors.New("该路径是目录，请选择具体文件")
-	errArtifactRegular    = errors.New("仅支持预览常规文件")
-	errArtifactSensitive  = errors.New("出于安全限制，不允许读取该敏感路径")
-	errArtifactFormat     = errors.New("暂不支持预览该文件格式")
-	errArtifactTooLarge   = errors.New("文件超过预览大小限制")
-	errArtifactBadText    = errors.New("文件不是有效的 UTF-8 文本")
-	artifactMediaShortcut = regexp.MustCompile(`^media/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-zA-Z0-9._-]+)$`)
-	artifactColonLine     = regexp.MustCompile(`^(.*?):[0-9]+(?::[0-9]+)?$`)
+	errArtifactDirectory         = errors.New("该路径是目录，请选择具体文件")
+	errArtifactRegular           = errors.New("仅支持预览常规文件")
+	errArtifactSensitive   error = artifactForbiddenError("出于安全限制，不允许读取该敏感路径")
+	errArtifactMacPrivacy  error = artifactForbiddenError("macOS 隐私权限不足，无法读取文稿/桌面/下载目录中的文件；请在节点 Mac 的「系统设置 → 隐私与安全性 → 完全磁盘访问权限（或文件与文件夹）」中允许 studiowire")
+	errArtifactMacPrompt   error = artifactForbiddenError("读取文稿/桌面/下载目录超时：macOS 正在节点桌面上等待隐私授权弹窗确认，请前往该 Mac 点击「允许」，或在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中允许 studiowire")
+	errArtifactReadTimeout error = artifactForbiddenError("读取文件超时，请检查文件所在磁盘或系统隐私权限")
+	errArtifactFormat            = errors.New("暂不支持预览该文件格式")
+	errArtifactTooLarge          = errors.New("文件超过预览大小限制")
+	errArtifactBadText           = errors.New("文件不是有效的 UTF-8 文本")
+	artifactMediaShortcut        = regexp.MustCompile(`^media/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-zA-Z0-9._-]+)$`)
+	artifactColonLine            = regexp.MustCompile(`^(.*?):[0-9]+(?::[0-9]+)?$`)
 )
+
+type artifactReadGate struct {
+	mu      sync.Mutex
+	blocked map[string]struct{}
+}
+
+func newArtifactReadGate() *artifactReadGate {
+	return &artifactReadGate{blocked: map[string]struct{}{}}
+}
+
+type artifactReadResult struct {
+	data []byte
+	err  error
+}
 
 // Artifact is the metadata and preview payload for one local file.
 type Artifact struct {
@@ -110,6 +136,118 @@ func (s *Service) expandArtifactHome(p string) string {
 		return filepath.Join(home, strings.TrimPrefix(p, "~/"))
 	}
 	return p
+}
+
+// protectedMacFolderRoot returns the TCC-protected user folder root
+// (~/Documents, ~/Desktop, ~/Downloads) when path resides inside one.
+func (s *Service) protectedMacFolderRoot(path string) string {
+	home := s.artifactHome()
+	if home == "" || path == "" {
+		return ""
+	}
+	cleanHome, realHome := filepath.Clean(home), canonicalRoot(home)
+	for _, folder := range []string{"Documents", "Desktop", "Downloads"} {
+		root := filepath.Join(cleanHome, folder)
+		realRoot := filepath.Join(realHome, folder)
+		if pathWithin(path, root) || pathWithin(path, realRoot) || pathWithin(path, canonicalRoot(root)) {
+			return root
+		}
+	}
+	return ""
+}
+
+func (s *Service) classifyArtifactFS(path string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrPermission) {
+		log.Printf("[WARN] studio: permission denied accessing artifact %s: %v", path, err)
+		if s.protectedMacFolderRoot(path) != "" {
+			return errArtifactMacPrivacy
+		}
+		return ErrForbidden
+	}
+	return ErrArtifactMissing
+}
+
+func (s *Service) artifactBlockedError(path string) error {
+	if s.protectedMacFolderRoot(path) != "" {
+		return errArtifactMacPrompt
+	}
+	return errArtifactReadTimeout
+}
+
+func (s *Service) artifactLockScope(path string) string {
+	if root := s.protectedMacFolderRoot(path); root != "" {
+		return root
+	}
+	return filepath.Clean(path)
+}
+
+func (s *Service) isArtifactScopeBlocked(path string) bool {
+	if s.artifactReads == nil {
+		return false
+	}
+	scope := s.artifactLockScope(path)
+	s.artifactReads.mu.Lock()
+	_, blocked := s.artifactReads.blocked[scope]
+	s.artifactReads.mu.Unlock()
+	return blocked
+}
+
+// readArtifactFile bounds local file reads so a macOS TCC desktop prompt on
+// ~/Documents, ~/Desktop, or ~/Downloads never hangs HTTP workers or piles up
+// blocked OS threads across retries.
+func (s *Service) readArtifactFile(path string) ([]byte, error) {
+	scope := s.artifactLockScope(path)
+	gate := s.artifactReads
+	if gate != nil {
+		gate.mu.Lock()
+		_, blocked := gate.blocked[scope]
+		gate.mu.Unlock()
+		if blocked {
+			return nil, s.artifactBlockedError(path)
+		}
+	}
+	readFn := os.ReadFile
+	if s.ArtifactReadFile != nil {
+		readFn = s.ArtifactReadFile
+	}
+	timeout := s.ArtifactReadTimeout
+	if timeout <= 0 {
+		timeout = defaultArtifactReadTimeout
+	}
+	ch := make(chan artifactReadResult, 1)
+	go func() {
+		data, err := readFn(path)
+		ch <- artifactReadResult{data: data, err: err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-ch:
+		return res.data, s.classifyArtifactFS(path, res.err)
+	case <-timer.C:
+		if gate != nil {
+			gate.mu.Lock()
+			select {
+			case res := <-ch:
+				gate.mu.Unlock()
+				return res.data, s.classifyArtifactFS(path, res.err)
+			default:
+				gate.blocked[scope] = struct{}{}
+				gate.mu.Unlock()
+				go func() {
+					<-ch
+					gate.mu.Lock()
+					delete(gate.blocked, scope)
+					gate.mu.Unlock()
+				}()
+			}
+		}
+		log.Printf("[WARN] studio: artifact read timed out after %s for %s (likely waiting on macOS Privacy & Security / TCC prompt)", timeout, path)
+		return nil, s.artifactBlockedError(path)
+	}
 }
 
 func (s *Service) checkArtifactAllowed(clean, real string) error {
@@ -198,7 +336,7 @@ func (s *Service) resolveArtifactPath(room Room, rawPath, sender string) (string
 		}
 		info, err := os.Stat(realPath)
 		if err != nil {
-			return "", nil, ErrArtifactMissing
+			return "", nil, s.classifyArtifactFS(realPath, err)
 		}
 		if err := s.checkArtifactAllowed(realPath, realPath); err != nil {
 			return "", nil, err
@@ -227,14 +365,23 @@ func (s *Service) resolveArtifactPath(room Room, rawPath, sender string) (string
 			}
 		}
 		found := ""
+		var permPath string
+		var permErr error
 		for _, base := range candidates {
 			candidate := filepath.Join(base, p)
-			if _, err := os.Stat(candidate); err == nil {
+			_, err := os.Stat(candidate)
+			if err == nil {
 				found = candidate
 				break
 			}
+			if permErr == nil && errors.Is(err, os.ErrPermission) {
+				permPath, permErr = candidate, err
+			}
 		}
 		if found == "" {
+			if permErr != nil {
+				return "", nil, s.classifyArtifactFS(permPath, permErr)
+			}
 			return "", nil, ErrArtifactMissing
 		}
 		p = found
@@ -242,11 +389,11 @@ func (s *Service) resolveArtifactPath(room Room, rawPath, sender string) (string
 	clean := filepath.Clean(p)
 	realPath, err := filepath.EvalSymlinks(clean)
 	if err != nil {
-		return "", nil, ErrArtifactMissing
+		return "", nil, s.classifyArtifactFS(clean, err)
 	}
 	info, err := os.Stat(realPath)
 	if err != nil {
-		return "", nil, ErrArtifactMissing
+		return "", nil, s.classifyArtifactFS(realPath, err)
 	}
 	if info.IsDir() {
 		return "", nil, errArtifactDirectory
@@ -336,9 +483,9 @@ func (s *Service) Artifact(roomID, rawPath, sender string) (Artifact, error) {
 		if info.Size() > MaxArtifactTextBytes {
 			return unsupported(errArtifactTooLarge)
 		}
-		data, readErr := os.ReadFile(realPath)
+		data, readErr := s.readArtifactFile(realPath)
 		if readErr != nil {
-			return Artifact{}, ErrArtifactMissing
+			return Artifact{}, readErr
 		}
 		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 			if class == "text" {
@@ -396,9 +543,9 @@ func (s *Service) ArtifactRaw(roomID, rawPath, sender string, thumb bool) ([]byt
 			return nil, "", errArtifactTooLarge
 		}
 	}
-	data, err := os.ReadFile(realPath)
+	data, err := s.readArtifactFile(realPath)
 	if err != nil {
-		return nil, "", ErrArtifactMissing
+		return nil, "", err
 	}
 	if kind == "text" && (!utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0) {
 		return nil, "", errArtifactFormat

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -79,13 +78,8 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 	if err != nil {
 		return Comment{}, ErrMissing
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Comment{}, err
-	}
-	defer tx.Rollback()
 	var body, sender string
-	if err = tx.QueryRow(`SELECT body,sender FROM messages m JOIN rooms r ON r.id=m.room
+	if err = s.db.QueryRow(`SELECT body,sender FROM messages m JOIN rooms r ON r.id=m.room
  WHERE m.id=? AND m.room=? AND r.archived=0`, input.MessageID, room).Scan(&body, &sender); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Comment{}, ErrMissing
@@ -118,9 +112,9 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 			if input.Start < 0 {
 				return Comment{}, errors.New("选区与文件原文不符，请重新选择")
 			}
-			data, readErr := os.ReadFile(canonical)
+			data, readErr := s.readArtifactFile(canonical)
 			if readErr != nil {
-				return Comment{}, ErrArtifactMissing
+				return Comment{}, readErr
 			}
 			units := utf16.Encode([]rune(string(data)))
 			if a < 0 || a >= b || b > len(units) || strings.TrimSpace(input.Quote) == "" ||
@@ -142,8 +136,8 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 			if len(input.TargetMeta) > 1024 || (input.TargetMeta != "" && !json.Valid([]byte(input.TargetMeta))) {
 				return Comment{}, errors.New("文件批注范围无效")
 			}
-			if input.TargetKind == "html" {
-				if data, readErr := os.ReadFile(canonical); readErr == nil {
+			if input.TargetKind == "html" && !s.isArtifactScopeBlocked(canonical) {
+				if data, readErr := s.readArtifactFile(canonical); readErr == nil {
 					if idx := strings.Index(string(data), input.Quote); idx >= 0 {
 						line = 1 + strings.Count(string(data[:idx]), "\n")
 						lastLine = line + strings.Count(input.Quote, "\n")
@@ -151,6 +145,19 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 				}
 			}
 		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Comment{}, err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRow(`SELECT 1 FROM messages m JOIN rooms r ON r.id=m.room
+ WHERE m.id=? AND m.room=? AND r.archived=0`, input.MessageID, room).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Comment{}, ErrMissing
+		}
+		return Comment{}, err
 	}
 	_, err = tx.Exec(`INSERT INTO comments(message_id,request_key,start,end,quote,text,line,last_line,created,target_path,target_kind,target_meta)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,request_key) DO NOTHING`,
@@ -238,7 +245,7 @@ func (s *Service) attachComments(ms []Message) error {
 
 // Freeze a copy on the outgoing message. Removing a mark later cannot rewrite
 // what was delivered. Never trust a client-supplied quote or author at send time.
-func snapshotComments(tx *sql.Tx, room string, msgID int64, ids []int64, lang i18n.Language) (string, error) {
+func (s *Service) snapshotComments(tx *sql.Tx, room string, msgID int64, ids []int64, lang i18n.Language) (string, error) {
 	if len(ids) == 0 {
 		return "", nil
 	}
@@ -279,8 +286,8 @@ func snapshotComments(tx *sql.Tx, room string, msgID int64, ids []int64, lang i1
 		if c.TargetPath != "" {
 			if c.Line > 0 {
 				fmt.Fprintf(&out, fileLine, i+1, c.TargetPath, lines, c.MessageID, c.ID, c.Quote)
-				if c.End > c.Start {
-					if data, err := os.ReadFile(c.TargetPath); err == nil {
+				if c.End > c.Start && !s.isArtifactScopeBlocked(c.TargetPath) {
+					if data, err := s.readArtifactFile(c.TargetPath); err == nil {
 						if context := commentContext(string(data), c); context != "" {
 							fmt.Fprintf(&out, fileContext, context)
 						}
