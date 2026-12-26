@@ -619,6 +619,7 @@ private fun ArtifactHtmlStage(
     val onOpenLatest by rememberUpdatedState(onOpenNotes)
     var webViewRef by remember { mutableStateOf<ArtifactWebView?>(null) }
     var ready by remember { mutableStateOf(false) }
+    var loadedHtml by remember { mutableStateOf<String?>(null) }
     var pick by remember(artifact.path) { mutableStateOf<HtmlSelectionPick?>(null) }
     var nativeRect by remember(artifact.path) { mutableStateOf<IntRect?>(null) }
     var actionHidden by remember(artifact.path) { mutableStateOf(false) }
@@ -652,18 +653,33 @@ private fun ArtifactHtmlStage(
         arr.toString()
     }
 
-    fun syncFrame(view: WebView) {
+    fun syncOverlayState(view: WebView) {
         val payload = JSONObject()
-            .put("html", artifact.content)
             .put("regionMode", regionMode && editable)
             .put("marks", JSONArray(marksJson))
             .toString()
-        view.evaluateJavascript("window.__swUpdate && window.__swUpdate($payload);", null)
+        view.evaluateJavascript("window.__swSync && window.__swSync($payload);", null)
     }
 
-    LaunchedEffect(webViewRef, ready, artifact.content, marksJson, regionMode, editable) {
+    LaunchedEffect(webViewRef, artifact.content) {
         val view = webViewRef ?: return@LaunchedEffect
-        if (ready) syncFrame(view)
+        if (loadedHtml != artifact.content) {
+            loadedHtml = artifact.content
+            ready = false
+            clearHtmlPick()
+            view.loadDataWithBaseURL(
+                ANDROID_ARTIFACT_BASE_URL,
+                composeAndroidArtifactHtml(artifact.content),
+                "text/html",
+                "UTF-8",
+                null,
+            )
+        }
+    }
+
+    LaunchedEffect(webViewRef, ready, marksJson, regionMode, editable) {
+        val view = webViewRef ?: return@LaunchedEffect
+        if (ready) syncOverlayState(view)
     }
 
     fun ratioRect(view: WebView?, l: Double, t: Double, r: Double, b: Double): IntRect? {
@@ -750,14 +766,29 @@ private fun ArtifactHtmlStage(
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView?, req: WebResourceRequest?): Boolean {
                                 val url = req?.url ?: return true
-                                if (url.scheme in listOf("http", "https")) {
+                                val scheme = url.scheme?.lowercase().orEmpty()
+                                if (!req.isForMainFrame) {
+                                    return scheme !in listOf("http", "https", "about", "data", "blob")
+                                }
+                                if (url.host == ANDROID_ARTIFACT_HOST && !url.fragment.isNullOrEmpty()) {
+                                    return false
+                                }
+                                if (scheme in listOf("http", "https") && url.host != ANDROID_ARTIFACT_HOST) {
                                     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, url)) }
                                 }
                                 return true
                             }
                         }
+                        loadedHtml = artifact.content
+                        ready = false
                         webViewRef = this
-                        loadDataWithBaseURL("about:blank", ANDROID_HTML_HARNESS, "text/html", "UTF-8", null)
+                        loadDataWithBaseURL(
+                            ANDROID_ARTIFACT_BASE_URL,
+                            composeAndroidArtifactHtml(artifact.content),
+                            "text/html",
+                            "UTF-8",
+                            null,
+                        )
                     }
                 }
             )
@@ -1064,22 +1095,93 @@ private fun ArtifactVideoStage(
     }
 }
 
-private const val ANDROID_HTML_HARNESS = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style id="sw-base">
+private const val ANDROID_ARTIFACT_HOST = "artifact.studiowire.invalid"
+private const val ANDROID_ARTIFACT_BASE_URL = "https://artifact.studiowire.invalid/"
+
+private val htmlHeadOpenRegex = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
+private val htmlRootOpenRegex = Regex("<html(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
+private val htmlDoctypeRegex = Regex("^\\s*<!doctype[^>]*>", RegexOption.IGNORE_CASE)
+private val htmlBodyOrScriptRegex = Regex("<(?:body|script)\\b", RegexOption.IGNORE_CASE)
+private val htmlBodyOpenRegex = Regex("<body\\b", RegexOption.IGNORE_CASE)
+private val htmlViewportMetaRegex = Regex("<meta\\b[^>]*\\bname\\s*=\\s*['\"]?viewport['\"]?", RegexOption.IGNORE_CASE)
+private val htmlCharsetMetaRegex = Regex("<meta\\b[^>]*\\bcharset\\s*=", RegexOption.IGNORE_CASE)
+
+// Injects the StudioWire selection/annotation overlay harness into a full HTML
+// document so Chromium's native parser executes inline/external <script> tags,
+// <link rel="stylesheet">, DOMContentLoaded, and interactive widgets identically
+// to desktop browsers.
+internal fun composeAndroidArtifactHtml(rawHtml: String): String {
+    val cutoff = htmlBodyOrScriptRegex.find(rawHtml)?.range?.first ?: rawHtml.length
+    val prologue = rawHtml.substring(0, cutoff)
+    val snippet = buildString {
+        if (!htmlCharsetMetaRegex.containsMatchIn(prologue)) {
+            append("""<meta charset="utf-8">""")
+        }
+        if (!htmlViewportMetaRegex.containsMatchIn(prologue)) {
+            append("""<meta name="viewport" content="width=device-width,initial-scale=1">""")
+        }
+        append(ANDROID_HTML_HARNESS_HEAD)
+    }
+    val headMatch = htmlHeadOpenRegex.find(rawHtml)
+    if (headMatch != null && headMatch.range.first < cutoff) {
+        val at = headMatch.range.last + 1
+        return rawHtml.substring(0, at) + snippet + rawHtml.substring(at)
+    }
+    val htmlMatch = htmlRootOpenRegex.find(rawHtml)
+    if (htmlMatch != null && htmlMatch.range.first < cutoff) {
+        val at = htmlMatch.range.last + 1
+        return rawHtml.substring(0, at) + "<head>" + snippet + "</head>" + rawHtml.substring(at)
+    }
+    val docMatch = htmlDoctypeRegex.find(rawHtml)
+    if (docMatch != null) {
+        val at = docMatch.range.last + 1
+        return rawHtml.substring(0, at) + "<head>" + snippet + "</head>" + rawHtml.substring(at)
+    }
+    return if (htmlBodyOpenRegex.containsMatchIn(rawHtml)) {
+        "<!doctype html><html><head>$snippet</head>$rawHtml</html>"
+    } else {
+        "<!doctype html><html><head>$snippet</head><body>$rawHtml</body></html>"
+    }
+}
+
+private const val ANDROID_HTML_HARNESS_HEAD = """<style id="sw-base">
 html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:none!important;touch-action:pinch-zoom!important}
 .sw-overlay{position:absolute;left:0;top:0;pointer-events:none;z-index:2147483647}
 .sw-box{position:absolute;box-sizing:border-box;border:2px solid #e9a400;border-radius:6px;background:rgba(255,220,98,.22);pointer-events:none}
+.sw-text-mark{position:absolute;box-sizing:border-box;border-bottom:2px solid #d18c00;border-radius:4px;background:rgba(255,224,112,.38);pointer-events:none}
 .sw-draft{position:absolute;box-sizing:border-box;border:2px dashed #d18c00;border-radius:6px;background:rgba(255,220,98,.24);pointer-events:none}
 .sw-pin{position:absolute;display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border:1.5px solid #2a2533;border-radius:999px;background:#ffdc62;color:#24222c;box-shadow:1px 2px 0 #24222c;font:700 11px/1 system-ui,sans-serif;pointer-events:auto}
-</style></head><body><script>
+</style><script id="sw-harness">
 (function(){
-  var state={regionMode:false,marks:[],lastHtml:null,drag:null,draftDoc:null};
+  var bridge=window.StudioWireBridge;
+  try{delete window.StudioWireBridge;}catch(_){}
+  try{
+    if(!window.localStorage){
+      var _mem=Object.create(null);
+      var _store={
+        getItem:function(k){return Object.prototype.hasOwnProperty.call(_mem,k)?_mem[k]:null;},
+        setItem:function(k,v){_mem[k]=String(v);},
+        removeItem:function(k){delete _mem[k];},
+        clear:function(){_mem=Object.create(null);},
+        key:function(i){return Object.keys(_mem)[i]||null;},
+        get length(){return Object.keys(_mem).length;}
+      };
+      Object.defineProperty(window,'localStorage',{value:_store,configurable:true});
+      Object.defineProperty(window,'sessionStorage',{value:_store,configurable:true});
+    }
+  }catch(_){}
+  var state={regionMode:false,marks:[],drag:null,draftDoc:null};
   function root(){
     var r=document.getElementById('sw-ov');
-    if(!r){r=document.createElement('div');r.id='sw-ov';r.className='sw-overlay';document.documentElement.appendChild(r);}
+    if(!r&&document.documentElement){
+      r=document.createElement('div');r.id='sw-ov';r.className='sw-overlay';
+      document.documentElement.appendChild(r);
+    }
     return r;
   }
   function docSize(){
+    var r=document.getElementById('sw-ov');
+    if(r){r.style.width='0px';r.style.height='0px';}
     var d=document.documentElement,b=document.body;
     return {w:Math.max(window.innerWidth,d?d.scrollWidth:0,b?b.scrollWidth:0),h:Math.max(window.innerHeight,d?d.scrollHeight:0,b?b.scrollHeight:0)};
   }
@@ -1109,14 +1211,35 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     var t=String((el&&(el.innerText||el.textContent))||'').replace(/\s+/g,' ').trim();
     return t.slice(0,180)||selFor(el);
   }
+  function locateQuote(quote){
+    var needle=String(quote||'').trim();
+    if(!needle||!document.body)return null;
+    var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null);
+    var node;
+    while((node=walker.nextNode())){
+      var text=node.nodeValue||'';
+      var idx=text.indexOf(needle);
+      if(idx>=0){
+        var range=document.createRange();
+        range.setStart(node,idx);
+        range.setEnd(node,idx+needle.length);
+        var rects=range.getClientRects();
+        var rect=rects.length?rects[0]:range.getBoundingClientRect();
+        if(rect.width>0||rect.height>0)return rect;
+      }
+    }
+    return null;
+  }
   function renderMarks(){
-    var r=root(),s=docSize();
+    var r=root();
+    if(!r)return;
+    var s=docSize();
     r.innerHTML='';r.style.width=s.w+'px';r.style.height=s.h+'px';
     (state.marks||[]).forEach(function(m,i){
       var meta=m.meta;
       var bx,by,bw,bh;
       if(meta&&meta.element&&meta.selector){
-        try{var el=document.querySelector(meta.selector);if(el){var er=el.getBoundingClientRect();if(er.width>0){bx=er.left+scrollX;by=er.top+scrollY;bw=er.width;bh=er.height;}}}catch(_){}
+        try{var el=document.querySelector(meta.selector);if(el&&el!==document.body&&el!==document.documentElement){var er=el.getBoundingClientRect();if(er.width>0){bx=er.left+scrollX;by=er.top+scrollY;bw=er.width;bh=er.height;}}}catch(_){}
       }
       if(bw===undefined&&meta&&typeof meta.w==='number'&&meta.w>0){
         bx=meta.x*s.w;by=meta.y*s.h;bw=Math.max(8,meta.w*s.w);bh=Math.max(8,meta.h*s.h);
@@ -1125,11 +1248,19 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
         var b=document.createElement('div');b.className='sw-box';
         b.style.left=bx+'px';b.style.top=by+'px';b.style.width=bw+'px';b.style.height=bh+'px';
         r.appendChild(b);
+      }else{
+        var qr=locateQuote(m.quote);
+        if(qr){
+          bx=qr.left+scrollX;by=qr.top+scrollY;
+          var tm=document.createElement('div');tm.className='sw-text-mark';
+          tm.style.left=bx+'px';tm.style.top=by+'px';tm.style.width=qr.width+'px';tm.style.height=qr.height+'px';
+          r.appendChild(tm);
+        }
       }
       var pin=document.createElement('button');pin.className='sw-pin';pin.textContent=String(i+1);
       pin.style.left=Math.max(2,(bx!==undefined?bx-9:s.w-32))+'px';
       pin.style.top=Math.max(2,(by!==undefined?by-11:12+i*28))+'px';
-      pin.onclick=function(e){e.preventDefault();e.stopPropagation();window.StudioWireBridge&&StudioWireBridge.onOpenPin(m.id);};
+      pin.onclick=function(e){e.preventDefault();e.stopPropagation();bridge&&bridge.onOpenPin(m.id);};
       r.appendChild(pin);
     });
     if(state.draftDoc){
@@ -1143,7 +1274,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     if(state.draftDoc){
       var cl=state.draftDoc.x-scrollX, ct=state.draftDoc.y-scrollY;
       var rr=toRatios(cl,ct,cl+state.draftDoc.w,ct+state.draftDoc.h);
-      window.StudioWireBridge&&StudioWireBridge.onUpdateRect(rr[0],rr[1],rr[2],rr[3]);
+      bridge&&bridge.onUpdateRect(rr[0],rr[1],rr[2],rr[3]);
       return;
     }
     var sel=window.getSelection();
@@ -1151,7 +1282,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       var rect=sel.getRangeAt(0).getBoundingClientRect();
       if(rect.width>0||rect.height>0){
         var tr=toRatios(rect.left,rect.top,rect.right,rect.bottom);
-        window.StudioWireBridge&&StudioWireBridge.onUpdateRect(tr[0],tr[1],tr[2],tr[3]);
+        bridge&&bridge.onUpdateRect(tr[0],tr[1],tr[2],tr[3]);
       }
     }
   }
@@ -1162,6 +1293,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
   };
   window.__swSelectAll=function(){
     try{
+      if(!document.body)return;
       var range=document.createRange();
       range.selectNodeContents(document.body);
       var s=window.getSelection();
@@ -1169,17 +1301,8 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       s.addRange(range);
     }catch(_){}
   };
-  window.__swUpdate=function(p){
-    if(p.html!==state.lastHtml){
-      state.lastHtml=p.html;
-      state.draftDoc=null;
-      var parsed=new DOMParser().parseFromString(String(p.html||''),'text/html');
-      document.head.querySelectorAll('[data-sw-u]').forEach(function(n){n.remove();});
-      parsed.head.querySelectorAll('style').forEach(function(n){var c=document.importNode(n,true);c.setAttribute('data-sw-u','');document.head.appendChild(c);});
-      document.body.innerHTML=parsed.body.innerHTML;
-      document.body.className=parsed.body.className;
-      var st=parsed.body.getAttribute('style');if(st)document.body.setAttribute('style',st);
-    }
+  window.__swSync=function(p){
+    if(!p)return;
     if(!p.regionMode)state.draftDoc=null;
     state.regionMode=!!p.regionMode;
     state.marks=p.marks||[];
@@ -1219,7 +1342,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       var startEl=document.elementFromPoint(d.x,d.y)||document.body;
       var meta={mode:'region',x:Math.max(0,(left+scrollX)/s.w),y:Math.max(0,(top+scrollY)/s.h),w:Math.min(1,w/s.w),h:Math.min(1,h/s.h),selector:selFor(startEl)};
       var rr=toRatios(left,top,left+w,top+h);
-      window.StudioWireBridge&&StudioWireBridge.onSelectRegion(quoteFor(startEl),JSON.stringify(meta),rr[0],rr[1],rr[2],rr[3]);
+      bridge&&bridge.onSelectRegion(quoteFor(startEl),JSON.stringify(meta),rr[0],rr[1],rr[2],rr[3]);
     }else{
       var el=d.target&&d.target.nodeType===1?d.target:(document.elementFromPoint(e.clientX,e.clientY)||document.body);
       var r=el.getBoundingClientRect();
@@ -1227,7 +1350,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       renderMarks();
       var metaEl={mode:'region',x:Math.max(0,(r.left+scrollX)/s.w),y:Math.max(0,(r.top+scrollY)/s.h),w:Math.min(1,r.width/s.w),h:Math.min(1,r.height/s.h),selector:selFor(el),element:true};
       var er=toRatios(r.left,r.top,r.right,r.bottom);
-      window.StudioWireBridge&&StudioWireBridge.onSelectRegion(quoteFor(el),JSON.stringify(metaEl),er[0],er[1],er[2],er[3]);
+      bridge&&bridge.onSelectRegion(quoteFor(el),JSON.stringify(metaEl),er[0],er[1],er[2],er[3]);
     }
   },true);
   document.addEventListener('pointercancel',function(){state.drag=null;},true);
@@ -1240,19 +1363,19 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     if(state.regionMode)return;
     var sel=window.getSelection();
     if(!sel||!sel.rangeCount||sel.isCollapsed){
-      window.StudioWireBridge&&StudioWireBridge.onClearText();
+      bridge&&bridge.onClearText();
       return;
     }
     var q=sel.toString().trim();
     if(!q){
-      window.StudioWireBridge&&StudioWireBridge.onClearText();
+      bridge&&bridge.onClearText();
       return;
     }
     var range=sel.getRangeAt(0);
     var rect=range.getBoundingClientRect();
     var a=range.commonAncestorContainer;if(a&&a.nodeType!==1)a=a.parentElement;
     var rr=toRatios(rect.left,rect.top,rect.right,rect.bottom);
-    window.StudioWireBridge&&StudioWireBridge.onSelectText(q,selFor(a),rr[0],rr[1],rr[2],rr[3]);
+    bridge&&bridge.onSelectText(q,selFor(a),rr[0],rr[1],rr[2],rr[3]);
   });
   window.addEventListener('scroll',emitActiveRect,{passive:true});
   window.addEventListener('resize',function(){renderMarks();emitActiveRect();});
@@ -1260,6 +1383,20 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     window.visualViewport.addEventListener('resize',emitActiveRect);
     window.visualViewport.addEventListener('scroll',emitActiveRect);
   }
-  window.StudioWireBridge&&StudioWireBridge.onReady();
+  function boot(){
+    try{
+      if(window.ResizeObserver&&document.body){
+        new ResizeObserver(function(){renderMarks();emitActiveRect();}).observe(document.body);
+      }
+    }catch(_){}
+    renderMarks();
+    bridge&&bridge.onReady();
+  }
+  if(document.readyState==='loading'){
+    document.addEventListener('DOMContentLoaded',boot,{once:true});
+  }else{
+    setTimeout(boot,0);
+  }
+  window.addEventListener('load',function(){renderMarks();emitActiveRect();});
 })();
-</script></body></html>"""
+</script>"""

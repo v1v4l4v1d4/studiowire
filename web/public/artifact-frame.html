@@ -207,13 +207,32 @@
     document.documentElement.classList.toggle('sw-region', state.regionMode)
   }
 
+  function cloneExecutableScript(srcNode, markUser) {
+    var script = document.createElement('script')
+    Array.prototype.forEach.call(srcNode.attributes, function (a) {
+      try { script.setAttribute(a.name, a.value) } catch (_) {}
+    })
+    if (markUser) script.setAttribute('data-sw-user', '')
+    if (srcNode.textContent) script.textContent = srcNode.textContent
+    return script
+  }
+
   function renderUserHtml(html) {
     var parsed = new DOMParser().parseFromString(String(html || ''), 'text/html')
     document.head.querySelectorAll('[data-sw-user]').forEach(function (node) { node.remove() })
-    parsed.head.querySelectorAll('style,link[rel="stylesheet"]').forEach(function (node) {
-      var copy = document.importNode(node, true)
-      copy.setAttribute('data-sw-user', '')
-      document.head.appendChild(copy)
+    document.documentElement.className = (parsed.documentElement.className || '').trim()
+    updateRegionMode()
+    var lang = parsed.documentElement.getAttribute('lang')
+    if (lang) document.documentElement.setAttribute('lang', lang)
+    else document.documentElement.removeAttribute('lang')
+    parsed.head.querySelectorAll('style,link[rel="stylesheet"],script').forEach(function (node) {
+      if (node.tagName === 'SCRIPT') {
+        document.head.appendChild(cloneExecutableScript(node, true))
+      } else {
+        var copy = document.importNode(node, true)
+        copy.setAttribute('data-sw-user', '')
+        document.head.appendChild(copy)
+      }
     })
     document.body.innerHTML = ''
     document.body.className = parsed.body.className
@@ -223,25 +242,20 @@
     Array.prototype.slice.call(parsed.body.attributes).forEach(function (attr) {
       if (attr.name.indexOf('data-') === 0) document.body.setAttribute(attr.name, attr.value)
     })
-    var scripts = []
     Array.prototype.slice.call(parsed.body.childNodes).forEach(function (child) {
       if (child.nodeType === 1 && child.tagName === 'SCRIPT') {
-        scripts.push({
-          code: child.textContent || '',
-          attrs: Array.prototype.map.call(child.attributes, function (a) { return [a.name, a.value] }),
-        })
+        document.body.appendChild(cloneExecutableScript(child, false))
         return
       }
-      document.body.appendChild(document.importNode(child, true))
+      var imported = document.importNode(child, true)
+      document.body.appendChild(imported)
+      if (imported.nodeType === 1 && imported.querySelectorAll) {
+        Array.prototype.slice.call(imported.querySelectorAll('script')).forEach(function (nested) {
+          nested.parentNode.replaceChild(cloneExecutableScript(nested, false), nested)
+        })
+      }
     })
-    scripts.forEach(function (info) {
-      var script = document.createElement('script')
-      info.attrs.forEach(function (pair) {
-        try { script.setAttribute(pair[0], pair[1]) } catch (_) {}
-      })
-      if (info.code) script.textContent = info.code
-      document.body.appendChild(script)
-    })
+    try { document.dispatchEvent(new Event('DOMContentLoaded')) } catch (_) {}
   }
 
   function documentPoint(clientX, clientY, size) {
