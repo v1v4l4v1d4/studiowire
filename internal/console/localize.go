@@ -16,6 +16,7 @@ func localSession(s studio.Session, lang i18n.Language) studio.Session {
 	if s.Project == "未关联项目" {
 		s.Project = lang.Text(s.Project)
 	}
+	s.StateDetail = lang.Text(s.StateDetail)
 	return s
 }
 

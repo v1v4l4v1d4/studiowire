@@ -56,4 +56,33 @@ class TextRulesTest {
             assertEquals(s, s, markdownMath(s))
         }
     }
+
+    @Test fun localArtifactLinksAndInlineImages() {
+        assertEquals(
+            LocalArtifactLink("/Users/demo/project/main.go", 45, 68),
+            parseLocalArtifactHref("file:///Users/demo/project/main.go#L45-L68")
+        )
+        assertEquals(
+            LocalArtifactLink("/Users/demo/my doc.md", 12, null),
+            parseLocalArtifactHref("file:///Users/demo/my%20doc.md:12:4")
+        )
+        assertEquals(
+            LocalArtifactLink("~/notes/plan.md", 3, null),
+            parseLocalArtifactHref("~/notes/plan.md#L3")
+        )
+        assertEquals(
+            LocalArtifactLink("internal/studio/artifacts.go", 10, null),
+            parseLocalArtifactHref("internal/studio/artifacts.go:10")
+        )
+        assertEquals(LocalArtifactLink("Makefile"), parseLocalArtifactHref("Makefile"))
+        assertEquals("/work/docs/spec.md", resolveSiblingPath("/work/docs/plan.md", "spec.md"))
+        for (web in listOf("https://console.sophist.dev/docs", "http://127.0.0.1:12307/", "mailto:a@b.com", "#section", "github.com/org/repo")) {
+            assertNull(web, parseLocalArtifactHref(web))
+        }
+        val imgs = extractLocalMarkdownImages("示意图：\n![架构](file:///tmp/arch.svg)\n![远端](https://example.com/a.png)\n![本地](/tmp/shot.png)")
+        assertEquals(
+            listOf(LocalMarkdownImage("架构", "/tmp/arch.svg"), LocalMarkdownImage("本地", "/tmp/shot.png")),
+            imgs
+        )
+    }
 }

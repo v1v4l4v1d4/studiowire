@@ -31,17 +31,26 @@ async function waitFor(check, timeout = 2000) {
 function makeHarness(dir, overrides = {}) {
   const tools = new Map()
   const cleanups = []
+  const listeners = new Map()
+  const state = { running: overrides.running === true }
   const calls = { created: [], prompts: [], promptedSignals: [] }
   const project = '6123728b-72b1-442b-847a-4c386503cfe9'
   const ws = { id: project, title: 'studiowire', defaultEnvironmentId: 'env-1', sessionIds: ['session-live', 'session-archived', 'session-sub', 'session-side', 'session-blank'] }
   const ctx = {
     logger: { info() {}, warn() {} },
     effect(fn) { cleanups.push(fn()) },
+    on(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, [])
+      listeners.get(name).push(fn)
+    },
+    emit(name, ...args) {
+      for (const fn of listeners.get(name) || []) fn(...args)
+    },
     tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     sessionController: {
       async list() {
         return { items: [
-          { sessionId: 'session-live', cwd: '/work/proj', projections: { values: { title: '已命名对话' } } },
+          { sessionId: 'session-live', cwd: '/work/proj', running: state.running, projections: { values: { title: '已命名对话' } } },
           { sessionId: 'session-archived', cwd: '/work/proj', projections: { values: { title: '归档' } } },
           { sessionId: 'session-sub', cwd: '/work/proj', parentSessionId: 'session-live', projections: { values: { title: '子对话' } } },
           { sessionId: 'session-side', cwd: '/work/proj', origin: 'side', projections: { values: { title: '侧边对话' } } },
@@ -67,7 +76,7 @@ function makeHarness(dir, overrides = {}) {
       get: (id) => (id === project ? ws : undefined),
     },
   }
-  return { ctx, tools, cleanups, calls, project }
+  return { ctx, tools, cleanups, calls, project, state }
 }
 
 test('catalog, create and deliver through the local bridge', async () => {
@@ -86,7 +95,7 @@ test('catalog, create and deliver through the local bridge', async () => {
     assert.equal(catalog.body.projects[0].name, 'studiowire')
     assert.equal(catalog.body.projects[0].path, '/work/proj')
     assert.deepEqual(catalog.body.sessions.map((s) => s.id), ['session-live'])
-    assert.deepEqual(catalog.body.sessions[0], { id: 'session-live', project_id: h.project, project: 'studiowire', path: '/work/proj', title: '已命名对话' })
+    assert.deepEqual(catalog.body.sessions[0], { id: 'session-live', project_id: h.project, project: 'studiowire', path: '/work/proj', title: '已命名对话', state: 'idle' })
 
     const created = await call(socketPath, 'POST', '/create', { project_id: h.project })
     assert.equal(created.status, 200)
@@ -165,6 +174,13 @@ test('studio_peers and studio_send tools talk to the StudioWire agent socket', a
     await assert.rejects(() => send.execute({ message: 'x', request_id: 'req-3' }, exec), /目标不可用/)
     sendStatus = 'accepted'
     await assert.rejects(() => send.execute({ message: ' ', request_id: 'req-4' }, exec), zh ? /正文不能为空/ : /Enter a message/)
+    await assert.rejects(() => send.execute({ message: 'x', images: '/tmp/a.png' }, exec), /images/)
+    await send.execute({ message: 'with images', images: ['/tmp/a.png', '/tmp/b.png'], request_id: 'req-images' }, exec)
+    assert.deepEqual(seen.at(-1).payload.images, ['/tmp/a.png', '/tmp/b.png'])
+    assert.equal(seen.at(-1).payload.key, 'req-images')
+    await send.execute({ message: '', images: ['/tmp/a.png'], request_id: 'req-image-only' }, exec)
+    assert.deepEqual(seen.at(-1).payload.images, ['/tmp/a.png'])
+    assert.equal(seen.at(-1).payload.message, '')
     assert.deepEqual(send.parameters.required, ['message'])
     await send.execute({ to: 'user', message: 'auto-id' }, exec)
     assert.match(seen.at(-1).payload.key, /^[0-9a-f-]{36}$/i)
@@ -176,6 +192,47 @@ test('studio_peers and studio_send tools talk to the StudioWire agent socket', a
   } finally {
     for (const cleanup of h.cleanups) cleanup()
     await new Promise((resolve) => studio.close(resolve))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('runtime state follows running rows and session turn events', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sw-dsh-state-'))
+  const socketPath = join(dir, 'dsh.sock')
+  const h = makeHarness(dir)
+  try {
+    apply(h.ctx, { socketPath })
+    await waitFor(() => existsSync(socketPath))
+    const catalogState = async () => {
+      const catalog = await call(socketPath, 'GET', '/catalog')
+      assert.equal(catalog.status, 200)
+      return catalog.body.sessions[0].state
+    }
+    assert.equal(await catalogState(), 'idle')
+    h.state.running = true
+    assert.equal(await catalogState(), 'working')
+    h.state.running = false
+    assert.equal(await catalogState(), 'idle')
+    // A turn that ends in error marks the session as error even when idle.
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/start' })
+    assert.equal(await catalogState(), 'idle')
+    h.state.running = true
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { reason: { kind: 'error' } } })
+    // running still wins while the session row reports active work.
+    assert.equal(await catalogState(), 'working')
+    h.state.running = false
+    assert.equal(await catalogState(), 'error')
+    // Starting the next turn clears the previous error.
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/start' })
+    assert.equal(await catalogState(), 'idle')
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    assert.equal(await catalogState(), 'idle')
+    // Events without a session or unrelated event names are ignored safely.
+    h.ctx.emit('session/event', undefined, { type: 'turn/end', data: { reason: { kind: 'error' } } })
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'message/delta' })
+    assert.equal(await catalogState(), 'idle')
+  } finally {
+    for (const cleanup of h.cleanups) cleanup()
     rmSync(dir, { recursive: true, force: true })
   }
 })

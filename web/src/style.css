@@ -144,6 +144,7 @@ pre {
 aside,
 main,
 dialog,
+.artifactPane,
 .setupCard {
   border: var(--stroke);
   background: #fff;
@@ -151,7 +152,8 @@ dialog,
   box-shadow: 2px 3px 0 var(--ink);
 }
 aside,
-main {
+main,
+.artifactPane {
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1711,6 +1713,13 @@ footer,
 .optionLine {
   justify-content: space-between;
 }
+.modalHeaderBtns,
+.artifactHeaderBtns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
 h2 {
   font-size: 20px;
 }
@@ -2993,5 +3002,99 @@ footer .closeOnly {
 @media (max-width: 370px) {
   .agentBookmark .avatar {
     display: none;
+  }
+}
+
+/* Live agent runtime rings in the studio title bar. */
+.agentStatusBar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 2px;
+  flex: none;
+}
+.statusOrb {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.statusOrb:hover {
+  background: #f1edf9;
+}
+.statusOrbAvatar {
+  width: 21px;
+  height: 21px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.statusOrbAvatar .avatar {
+  display: block;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  transition: none;
+}
+.statusOrbRing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.statusOrbArc {
+  transform-origin: 50% 50%;
+  animation: swOrbSpin 1.1s linear infinite;
+}
+@keyframes swOrbSpin {
+  from {
+    transform: rotate(-90deg);
+  }
+  to {
+    transform: rotate(270deg);
+  }
+}
+@keyframes swOrbPulse {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (max-width: 760px), (max-height: 550px) and (pointer: coarse) {
+  .agentStatusBar {
+    gap: 1px;
+    margin-right: 0;
+  }
+  .statusOrb {
+    width: 26px;
+    height: 26px;
+  }
+  .statusOrbAvatar,
+  .statusOrbAvatar .avatar {
+    width: 18px;
+    height: 18px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .statusOrbArc {
+    animation: swOrbPulse 1.8s ease-in-out infinite !important;
+    transform: rotate(-90deg);
   }
 }

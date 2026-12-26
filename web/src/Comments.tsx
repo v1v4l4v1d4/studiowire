@@ -1,6 +1,6 @@
 import { t, commentsLabel, locale } from './i18n'
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { MessageSquareText, Plus, Trash2, X } from 'lucide-react'
+import { FileText, MessageSquareText, Plus, Trash2, X } from 'lucide-react'
 import { api, label, Modal, nonce, CopyText, type Backend, type Message, type Note } from './shared'
 import { MessageBody } from './MessageBody'
 import './comments.css'
@@ -79,10 +79,32 @@ export function NoteList({
       {shown.map((c) => (
         <section key={c.id}>
           <div className="noteMeta">
-            {label[c.from]} · {t('message_number', c.message_id)} ·{' '}
-            {c.last_line === c.line
-              ? t('line_number', c.line)
-              : t('line_range', c.line, c.last_line)}
+            {c.target_path ? (
+              <>
+                <span className="noteFile" title={c.target_path}>
+                  <FileText size={12} aria-hidden="true" />
+                  {c.target_path.split(/[\\/]/).pop() || c.target_path}
+                </span>{' '}
+                · {label[c.from]} ·{' '}
+                {c.line > 0 ? (
+                  c.last_line > c.line ? (
+                    t('line_range', c.line, c.last_line)
+                  ) : (
+                    t('line_number', c.line)
+                  )
+                ) : (
+                  <span className="noteKind">{c.target_kind || 'file'}</span>
+                )}{' '}
+                · {t('message_number', c.message_id)}
+              </>
+            ) : (
+              <>
+                {label[c.from]} · {t('message_number', c.message_id)} ·{' '}
+                {c.last_line === c.line
+                  ? t('line_number', c.line)
+                  : t('line_range', c.line, c.last_line)}
+              </>
+            )}
           </div>
           <blockquote>{c.quote}</blockquote>
           <p>{c.text}</p>
@@ -182,6 +204,8 @@ export function Reader({
   detach,
   initial,
   children,
+  artifactRoomId,
+  onOpenArtifact,
 }: {
   message: Message
   backend: Backend
@@ -194,6 +218,8 @@ export function Reader({
   detach: (n: Note) => void
   initial?: number[]
   children: React.ReactNode
+  artifactRoomId?: string
+  onOpenArtifact?: (target: import('./MessageBody').LocalArtifactHref) => void
 }) {
   const root = useRef<HTMLDivElement>(null)
   const [raw, setRaw] = useState(false)
@@ -205,9 +231,13 @@ export function Reader({
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const messageNotes = useMemo(
+    () => (m.comments ?? []).filter((note) => !note.target_path),
+    [m.comments],
+  )
   const marks = useMemo(
-    () => (writing ? [...(m.comments ?? []), { ...writing, id: 0 }] : (m.comments ?? [])),
-    [m.comments, writing],
+    () => (writing ? [...messageNotes, { ...writing, id: 0 }] : messageNotes),
+    [messageNotes, writing],
   )
   useEffect(() => {
     if (writing || view) return
@@ -262,7 +292,7 @@ export function Reader({
         ),
       )
     : 0
-  const notes = (m.comments ?? []).filter((n) => !view?.length || view.includes(n.id))
+  const notes = messageNotes.filter((n) => !view?.length || view.includes(n.id))
   return (
     <Modal
       title={label[m.from] + ' · ' + t('message_number', m.id)}
@@ -289,7 +319,7 @@ export function Reader({
             </button>
           </>
         )}
-        {m.comments?.length ? <NoteChip notes={m.comments} open={() => setView([])} /> : null}
+        {messageNotes.length ? <NoteChip notes={messageNotes} open={() => setView([])} /> : null}
         <time>{new Date(m.time).toLocaleString(locale)}</time>
       </div>
       <div className="readerScroll" onScroll={() => setSelected(undefined)}>
@@ -305,7 +335,15 @@ export function Reader({
             }
           }}
         >
-          <MessageBody text={m.body} marks={marks} raw={raw} />
+          <MessageBody
+            text={m.body}
+            marks={marks}
+            raw={raw}
+            artifactBackend={backend}
+            artifactRoomId={artifactRoomId}
+            artifactSender={m.from}
+            onOpenArtifact={onOpenArtifact}
+          />
         </div>
       </div>
       {!readonly && m.body && <div className="noteHint">{t('note_hint')}</div>}

@@ -19,26 +19,34 @@ import org.json.JSONObject
 data class Node(val id: String, val name: String, val online: Boolean)
 data class Account(val email: String, val nodes: List<Node>, val google: Boolean,
                    val name: String = "", val avatar: String = "")
-data class Session(val id: String, val project: String, val path: String, val title: String, val projectId: String)
+data class Session(val id: String, val project: String, val path: String, val title: String, val projectId: String,
+                   val state: String = "idle", val stateDetail: String = "")
 data class Project(val id: String, val name: String, val path: String, val sessions: List<Session>, val existingOnly: Boolean = false)
 data class Catalog(val id: String, val available: Boolean, val canCreate: Boolean, val error: String, val projects: List<Project>)
 data class Room(val id: String, val name: String, val members: Map<String, Session>, val archived: Boolean,
                 val revision: Long, val incoming: Long)
 data class Rooms(val list: List<Room>, val sidecar: Boolean)
-data class Attachment(val id: String, val name: String)
+data class Attachment(val id: String, val name: String, val path: String = "")
 data class Delivery(val to: String, val status: String, val detail: String)
 data class Note(val id: Long, val message: Long, val from: String, val start: Int, val end: Int,
-                val line: Int, val lastLine: Int, val quote: String, val text: String)
+                val line: Int, val lastLine: Int, val quote: String, val text: String,
+                val targetPath: String = "", val targetKind: String = "", val targetMeta: String = "")
 data class Message(val id: Long, val time: Long, val from: String, val to: String, val body: String,
                    val photos: List<Attachment>, val receipt: Delivery, val deliveries: List<Delivery>,
                    val comments: List<Note>, val batch: List<Note>)
+data class ArtifactData(val path: String, val name: String, val kind: String, val size: Long,
+                        val mime: String, val content: String, val reason: String, val comments: List<Note>)
+data class ArtifactRequest(val path: String, val sender: String, val messageId: Long,
+                           val line: Int? = null, val endLine: Int? = null,
+                           val mediaId: String? = null, val nameHint: String? = null)
 class HubError(message: String) : Exception(message)
 
 private fun <T> JSONArray?.objects(parse: (JSONObject) -> T): List<T> =
     if (this == null) emptyList() else List(length()) { parse(getJSONObject(it)) }
 
 private fun session(j: JSONObject) = Session(j.getString("id"), j.optString("project"), j.optString("path"),
-    j.optString("title"), j.optString("project_id"))
+    j.optString("title"), j.optString("project_id"),
+    j.optString("state", "idle").ifBlank { "idle" }, j.optString("state_detail"))
 
 private fun room(j: JSONObject): Room {
     val members = j.getJSONObject("members")
@@ -49,12 +57,16 @@ private fun room(j: JSONObject): Room {
 
 private fun delivery(j: JSONObject) = Delivery(j.getString("to"), j.getString("status"), j.optString("detail"))
 private fun note(j: JSONObject) = Note(j.getLong("id"), j.getLong("message_id"), j.getString("from"),
-    j.getInt("start"), j.getInt("end"), j.getInt("line"), j.getInt("last_line"), j.getString("quote"), j.getString("text"))
+    j.getInt("start"), j.getInt("end"), j.getInt("line"), j.getInt("last_line"), j.getString("quote"), j.getString("text"),
+    j.optString("target_path"), j.optString("target_kind"), j.optString("target_meta"))
 private fun message(j: JSONObject) = Message(j.getLong("id"), j.getLong("time"), j.getString("from"),
     j.getString("to"), j.getString("body"), j.optJSONArray("images").objects {
-        Attachment(it.getString("id"), it.getString("name"))
+        Attachment(it.getString("id"), it.getString("name"), it.optString("path"))
     }, delivery(j), j.optJSONArray("deliveries").objects(::delivery),
     j.optJSONArray("comments").objects(::note), j.optJSONArray("comment_batch").objects(::note))
+private fun artifact(j: JSONObject) = ArtifactData(j.getString("path"), j.optString("name"),
+    j.optString("kind", "unsupported"), j.optLong("size"), j.optString("mime"),
+    j.optString("content"), j.optString("reason"), j.optJSONArray("comments").objects(::note))
 
 // Every request, including work still in flight during a switch, belongs to one origin.
 class Hub(context: Context, val origin: String) {
@@ -198,10 +210,27 @@ class Hub(context: Context, val origin: String) {
             val path = base + "media/" + id + if (full) "" else "?thumb=1"
             return images.load(path) { request(path) }
         }
+        suspend fun artifact(room: String, path: String, sender: String): ArtifactData {
+            val url = roomPath(room) + "/artifact?path=" + Uri.encode(path) + "&sender=" + Uri.encode(sender)
+            return artifact(json(url))
+        }
+        suspend fun artifactRaw(room: String, path: String, sender: String, thumb: Boolean = false, cacheable: Boolean = true): ByteArray {
+            val url = roomPath(room) + "/artifact?path=" + Uri.encode(path) + "&sender=" + Uri.encode(sender) + "&raw=1" + if (thumb) "&thumb=1" else ""
+            return if (cacheable) images.load(url) { request(url) } else request(url)
+        }
         suspend fun comment(room: String, message: Long, selection: Passage, text: String): Note =
             note(json(roomPath(room) + "/comments", JSONObject().put("message_id", message)
                 .put("start", selection.start).put("end", selection.end).put("quote", selection.quote)
                 .put("text", text.trim()).put("key", selection.key)))
+        suspend fun artifactComment(room: String, message: Long, targetPath: String, targetKind: String,
+                                    targetMeta: String, start: Int, end: Int, quote: String, text: String,
+                                    key: String = UUID.randomUUID().toString()): Note {
+            val payload = JSONObject().put("message_id", message).put("start", start).put("end", end)
+                .put("quote", quote).put("text", text.trim()).put("key", key)
+                .put("target_path", targetPath).put("target_kind", targetKind)
+            if (targetMeta.isNotEmpty()) payload.put("target_meta", targetMeta)
+            return note(json(roomPath(room) + "/comments", payload))
+        }
 
         suspend fun deleteComment(room: String, id: Long) {
             json(roomPath(room) + "/comments/delete", JSONObject().put("id", id))

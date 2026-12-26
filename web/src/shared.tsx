@@ -6,6 +6,7 @@ export const agents = ['codex', 'antigravity', 'dsh'] as const
 export type Agent = (typeof agents)[number]
 export type Actor = Agent | 'user'
 export type Recipient = Actor | 'all'
+export type AgentState = 'idle' | 'working' | 'error'
 export const label: Record<Recipient, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
@@ -24,6 +25,8 @@ export type Session = {
   title: string
   path: string
   project: string
+  state?: AgentState
+  state_detail?: string
 }
 export type Project = {
   existing_only?: boolean
@@ -77,6 +80,9 @@ export type Note = {
   last_line: number
   text: string
   time: number
+  target_path?: string
+  target_kind?: string
+  target_meta?: string
 }
 export type Message = {
   comments?: Note[]
@@ -92,6 +98,26 @@ export type Message = {
   time: number
 }
 export type State = { rooms: Room[]; sidecar: boolean; binary_upload?: boolean }
+export type ArtifactKind = 'markdown' | 'text' | 'html' | 'image' | 'video' | 'unsupported'
+export type Artifact = {
+  path: string
+  name: string
+  kind: ArtifactKind
+  size: number
+  mime?: string
+  content?: string
+  reason?: string
+  comments: Note[]
+}
+export type ArtifactTarget = {
+  path: string
+  line?: number
+  endLine?: number
+  sender?: Actor
+  messageId?: number
+  mediaId?: string
+  nameHint?: string
+}
 export type Backend = {
   id: string
   name: string
@@ -297,12 +323,14 @@ export function Modal({
   children,
   wide = false,
   className = '',
+  headerExtra,
 }: {
   title: string
   close: () => void
   children: ReactNode
   wide?: boolean
   className?: string
+  headerExtra?: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -331,9 +359,18 @@ export function Modal({
       <div className="modal">
         <header>
           <h2>{title}</h2>
-          <button aria-label={t('dismiss')} className="icon" onClick={close}>
-            <X />
-          </button>
+          {headerExtra ? (
+            <div className="modalHeaderBtns">
+              {headerExtra}
+              <button aria-label={t('dismiss')} className="icon" onClick={close}>
+                <X />
+              </button>
+            </div>
+          ) : (
+            <button aria-label={t('dismiss')} className="icon" onClick={close}>
+              <X />
+            </button>
+          )}
         </header>
         {children}
       </div>

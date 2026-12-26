@@ -77,7 +77,7 @@ private fun bounds(bytes: ByteArray) = BitmapFactory.Options().apply {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, this)
 }
 
-private fun decode(bytes: ByteArray, max: Int): Bitmap? {
+internal fun decodeBitmap(bytes: ByteArray, max: Int): Bitmap? {
     val options = bounds(bytes)
     options.inJustDecodeBounds = false
     options.inSampleSize = 1
@@ -97,7 +97,8 @@ private fun decode(bytes: ByteArray, max: Int): Bitmap? {
 
 @Composable
 fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = false,
-              fit: Boolean = false, onDoubleTap: (() -> Unit)? = null, bytes: suspend (full: Boolean) -> ByteArray) {
+              fit: Boolean = false, onDoubleTap: (() -> Unit)? = null,
+              onOpen: (() -> Unit)? = null, bytes: suspend (full: Boolean) -> ByteArray) {
     var preview by remember(id) { mutableStateOf(false) }
     var retry by remember(id) { mutableIntStateOf(0) }
     var failed by remember(id) { mutableStateOf(false) }
@@ -111,7 +112,7 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
         failed = false
         try {
             val data = bytes(preview)
-            val decoded = withContext(Dispatchers.Default) { decode(data, if (preview) 2560 else if (draft) 224 else 768) }
+            val decoded = withContext(Dispatchers.Default) { decodeBitmap(data, if (preview) 2560 else if (draft) 224 else 768) }
             if (preview) fullSize = decoded else image = decoded
             failed = decoded == null
         } catch (e: Exception) {
@@ -123,7 +124,11 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
     val frame = if (fit) modifier.aspectRatio(bitmap?.let { (it.width.toFloat() / it.height).coerceIn(.6f, 3f) } ?: 1.5f)
         else modifier
     Box(frame.clip(RoundedCornerShape(10.dp)).background(Ink.copy(alpha = .06f))
-        .combinedClickable(onDoubleClick = onDoubleTap, onClick = { if (failed) retry++ else preview = true }),
+        .combinedClickable(onDoubleClick = onDoubleTap, onClick = {
+            if (failed && onOpen == null) retry++
+            else if (onOpen != null) onOpen()
+            else preview = true
+        }),
         contentAlignment = Alignment.Center) {
         when {
             bitmap != null -> Image(bitmap.asImageBitmap(), name, Modifier.fillMaxSize(),

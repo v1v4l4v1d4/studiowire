@@ -31,7 +31,7 @@ function normalizeTitle(value) {
   return clean || '未命名对话'
 }
 
-async function readCatalog(ctx) {
+async function readCatalog(ctx, failedTurns = new Map()) {
   const registry = ctx.workspaceRegistry
   const archived = new Set(registry.archivedSessionIds || [])
   const summary = await ctx.sessionController.list({}, timeout(10_000))
@@ -61,6 +61,7 @@ async function readCatalog(ctx) {
         project: workspace.title,
         path,
         title: normalizeTitle(row.projections?.values?.title),
+        state: row.running === true ? 'working' : failedTurns.get(id) ? 'error' : 'idle',
       }
       list.push(session)
       sessions.push(session)
@@ -146,7 +147,7 @@ function writeJSON(res, status, value) {
   res.end(raw)
 }
 
-function startServer(ctx, socketPath) {
+function startServer(ctx, socketPath, failedTurns = new Map()) {
   mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 })
   if (existsSync(socketPath)) {
     try {
@@ -163,7 +164,7 @@ function startServer(ctx, socketPath) {
         return
       }
       if (req.method === 'GET' && url.pathname === '/catalog') {
-        writeJSON(res, 200, await readCatalog(ctx))
+        writeJSON(res, 200, await readCatalog(ctx, failedTurns))
         return
       }
       if (req.method === 'POST' && url.pathname === '/create') {
@@ -288,6 +289,14 @@ function registerTools(ctx, agentSocket) {
       properties: {
         to: { type: 'string', description: local('Recipient ID (user, all, codex or antigravity). Defaults to all other agents.', '收件人可填 user、all 或工作室成员 ID（codex、antigravity）。省略时发给其他 Agent。') },
         message: { type: 'string', description: local('Message text', '消息正文') },
+        images: {
+          type: 'array',
+          items: { type: 'string' },
+          description: local(
+            'Optional local image paths on this Mac (PNG/JPG/WEBP/GIF, up to 9), sent with the message.',
+            '可选本机图片路径列表（PNG/JPG/WEBP/GIF，最多 9 张），随消息一并发送。',
+          ),
+        },
         request_id: { type: 'string', description: local('Optional idempotency ID (1–80 letters, digits, underscores or hyphens) for retrying the same message. Auto-generated when omitted.', '可选幂等 ID（1 到 80 个英文数字下划线或连字符），仅在重试同一条消息时传入；省略则自动生成。') },
       },
       required: ['message'],
@@ -295,7 +304,8 @@ function registerTools(ctx, agentSocket) {
     },
     output,
     async execute(args, exec) {
-      if (!args || typeof args.message !== 'string' || !args.message.trim()) throw new Error(local('Enter a message.', '消息正文不能为空'))
+      if (args?.images !== undefined && !Array.isArray(args.images)) throw new Error(local('images must be an array of local image paths.', 'images 必须为本机图片路径数组'))
+      if (!args || typeof args.message !== 'string' || (!args.message.trim() && !(Array.isArray(args.images) && args.images.length))) throw new Error(local('Enter a message.', '消息正文不能为空'))
       if (args.request_id !== undefined && typeof args.request_id !== 'string') throw new Error(local('Invalid request_id', '无效的 request_id'))
       const requestId = (typeof args.request_id === 'string' && args.request_id.trim()) || randomUUID()
       const id = exec.agent?.id
@@ -305,6 +315,7 @@ function registerTools(ctx, agentSocket) {
         to: typeof args.to === 'string' ? args.to : '',
         key: requestId,
         message: args.message,
+        images: Array.isArray(args.images) ? args.images : undefined,
       }, exec.signal)
       if (data.status !== 'queued' && data.status !== 'accepted' && data.status !== 'posted') {
         throw new Error(`${local('Message', '消息')} #${data.id ?? '?'} ${data.status ?? 'unknown'} ${data.detail ?? ''}`.trim())
@@ -315,10 +326,22 @@ function registerTools(ctx, agentSocket) {
 }
 
 export function apply(ctx, config = {}) {
+  const failedTurns = new Map()
+  if (typeof ctx.on === 'function') {
+    ctx.on('session/event', (session, event) => {
+      const sid = session?.id
+      if (!sid || !event) return
+      if (event.type === 'turn/start') failedTurns.delete(sid)
+      else if (event.type === 'turn/end') {
+        if (event.data?.reason?.kind === 'error') failedTurns.set(sid, true)
+        else failedTurns.delete(sid)
+      }
+    })
+  }
   const socketPath = typeof config?.socketPath === 'string' && config.socketPath
     ? config.socketPath
     : defaultSocket()
   const agentSocket = join(dirname(socketPath), 'agent.sock')
-  ctx.effect(() => startServer(ctx, socketPath), 'studiowire-bridge: local socket')
+  ctx.effect(() => startServer(ctx, socketPath, failedTurns), 'studiowire-bridge: local socket')
   registerTools(ctx, agentSocket)
 }

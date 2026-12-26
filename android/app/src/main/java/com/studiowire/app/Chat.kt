@@ -1,10 +1,18 @@
 package com.studiowire.app
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -13,6 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -86,6 +97,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
     var reading by remember { mutableStateOf<Long?>(null) }
     var focusedNotes by remember { mutableStateOf<List<Long>?>(null) }
     var batch by remember { mutableStateOf<List<Note>?>(null) }
+    var artifactReq by remember { mutableStateOf<ArtifactRequest?>(null) }
     val atBottom by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset < 36 } }
     val latest by rememberUpdatedState(atBottom)
     LaunchedEffect(feed, room.revision, feed.retry) {
@@ -139,12 +151,16 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                                     Text(localTime(m.time).format(dateFormat), color = Muted, fontSize = 12.sp)
                                 }
                             }
-                            Bubble(m, api, markdown, !room.archived && m.from in room.members,
+                            Bubble(m, room.id, api, markdown, !room.archived && m.from in room.members,
                                 inspect = { batch = m.batch }, highlight = {
                                     focus.clearFocus()
                                     keyboard?.hide()
                                     focusedNotes = it
                                     reading = m.id
+                                }, openArtifact = { req ->
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    artifactReq = req
                                 }, open = {
                                 focus.clearFocus()
                                 keyboard?.hide()
@@ -162,7 +178,10 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                         }
                     }
                 }
-                Header(room, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive)
+                Header(room, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive) { agent ->
+                    draft.insert(agent)
+                    keyboard?.show()
+                }
                 if (!atBottom) Row(Modifier.align(Alignment.BottomEnd).padding(12.dp)
                     .panel(Sun, 14).clickable { scope.launch { scroll.scrollToItem(0) } }.padding(14.dp, 11.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -184,16 +203,94 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
         }
     }
     feed.messages.firstOrNull { it.id == reading }?.let { message ->
-        MessageReader(message, api, room, draft, focusedNotes, { batch = message.batch }, { notes ->
+        MessageReader(message, api, room, draft, focusedNotes, { batch = message.batch }, { req ->
+            reading = null
+            artifactReq = req
+        }, { notes ->
             feed.merge(listOf(message.copy(comments = notes)))
             refresh()
         }) { reading = null }
+    }
+    artifactReq?.let { req ->
+        ArtifactViewer(
+            request = req,
+            api = api,
+            room = room,
+            draft = draft,
+            onNavigate = { next -> artifactReq = next },
+            onChanged = { feed.retry++; refresh() },
+            close = { artifactReq = null }
+        )
     }
     batch?.let { NoteList(stringResource(R.string.sent_comments), it) { batch = null } }
 }
 
 @Composable
-private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: () -> Unit, edit: () -> Unit, archive: () -> Unit) {
+private fun AgentStatusOrb(agent: String, state: String, detail: String, onPick: () -> Unit) {
+    val context = LocalContext.current
+    val stateText = when (state) {
+        "working" -> stringResource(R.string.status_working)
+        "error" -> stringResource(R.string.status_error)
+        else -> stringResource(R.string.status_idle)
+    }
+    val description = buildString {
+        append(agentName(agent))
+        append(" · ")
+        append(stateText)
+        if (detail.isNotBlank()) {
+            append("：")
+            append(detail.trim())
+        }
+    }
+    val transition = rememberInfiniteTransition(label = "orb-$agent")
+    val angle by transition.animateFloat(
+        initialValue = -90f,
+        targetValue = 270f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+        label = "spin-$agent"
+    )
+    Box(
+        Modifier.size(28.dp).clip(CircleShape)
+            .combinedClickable(
+                onClickLabel = description,
+                onClick = onPick,
+                onLongClick = { Toast.makeText(context, description, Toast.LENGTH_SHORT).show() }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Avatar(agent, 18, Modifier.clip(CircleShape))
+        Canvas(Modifier.fillMaxSize().padding(1.8.dp)) {
+            when (state) {
+                "working" -> {
+                    drawCircle(Color(0xFFF3DFB6), style = Stroke(width = 2.2.dp.toPx()))
+                    drawArc(
+                        color = Color(0xFFE59400),
+                        startAngle = angle,
+                        sweepAngle = 210f,
+                        useCenter = false,
+                        style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                "error" -> {
+                    drawCircle(
+                        color = Color(0xFFD9482B),
+                        style = Stroke(
+                            width = 2.2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(11f, 8f))
+                        )
+                    )
+                }
+                else -> {
+                    drawCircle(Color(0xFF00A67E), style = Stroke(width = 2.1.dp.toPx()))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: () -> Unit, edit: () -> Unit,
+                   archive: () -> Unit, onMention: (String) -> Unit) {
     var dropdown by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
         1f to Color.Transparent)).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -205,6 +302,17 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
             Text(room.name, Modifier.weight(1f, fill = false), fontSize = 17.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("  (${room.members.size + 1})", color = Muted, fontSize = 13.sp, maxLines = 1)
+        }
+        if (!room.archived && room.members.isNotEmpty()) {
+            Row(
+                Modifier.padding(end = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for ((agent, sess) in room.members) {
+                    AgentStatusOrb(agent, sess.state, sess.stateDetail) { onMention(agent) }
+                }
+            }
         }
         Box {
             if (mine) {
@@ -244,8 +352,9 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
 }
 
 @Composable
-private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Boolean,
+private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, canMention: Boolean,
                    inspect: () -> Unit, highlight: (List<Long>) -> Unit,
+                   openArtifact: (ArtifactRequest) -> Unit,
                    open: () -> Unit, choose: () -> Unit) {
     val context = LocalContext.current
     val readerLabel = stringResource(R.string.open_reader)
@@ -259,6 +368,8 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
     var details by remember { mutableStateOf(false) }
     var expand by rememberSaveable { mutableStateOf(false) }
     val long = m.body.length > 700 || m.body.count { it == '\n' } >= 12
+    val messageNotes = remember(m.comments) { m.comments.filter { it.targetPath.isBlank() } }
+    val inlineImages = remember(m.body) { extractLocalMarkdownImages(m.body) }
     Row(Modifier.fillMaxWidth().padding(top = 7.dp, start = if (user) 38.dp else 0.dp),
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
         if (!user) {
@@ -286,12 +397,25 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                         }
                         for (photo in row) key(photo.id) {
                             Thumbnail(photo.id, photo.name, Modifier.width(width)
-                                .padding(bottom = 5.dp).aspectRatio(1.25f), onDoubleTap = open) { full -> api.image(photo.id, full) }
+                                .padding(bottom = 5.dp).aspectRatio(1.25f), onDoubleTap = open,
+                                onOpen = if (m.id > 0L) ({
+                                    openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
+                                }) else null) { full -> api.image(photo.id, full) }
+                        }
+                    }
+                }
+                if (inlineImages.isNotEmpty()) {
+                    for (img in inlineImages) key(img.path) {
+                        Thumbnail("inline:${m.id}:${img.path}", img.alt, Modifier.width(185.dp)
+                            .padding(bottom = 5.dp).aspectRatio(1.35f), onDoubleTap = open,
+                            onOpen = { openArtifact(ArtifactRequest(img.path, m.from, m.id, nameHint = img.alt)) }) { full ->
+                            api.artifactRaw(roomId, img.path, m.from, thumb = !full)
                         }
                     }
                 }
                 if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand, onDoubleTap = open,
-                    notes = m.comments, onHighlight = highlight)
+                    notes = messageNotes, onHighlight = highlight,
+                    onOpenLink = { link -> openArtifact(ArtifactRequest(link.path, m.from, m.id, link.line, link.endLine)) })
                 if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
                 if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -316,7 +440,7 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
                 }
                 if (m.body.isNotBlank()) Text(stringResource(R.string.copy), Modifier.clip(round).clickable { context.copy(m.body) }
                     .padding(horizontal = 9.dp, vertical = 7.dp), fontSize = 12.sp, color = Muted)
-                if (m.comments.isNotEmpty()) Text(pluralStringResource(R.plurals.comment_count, m.comments.size, m.comments.size),
+                if (messageNotes.isNotEmpty()) Text(pluralStringResource(R.plurals.comment_count, messageNotes.size, messageNotes.size),
                     Modifier.clip(round).clickable { highlight(emptyList()) }.padding(6.dp), fontSize = 12.sp, color = Muted)
             }
         }
@@ -332,7 +456,8 @@ private fun Bubble(m: Message, api: Hub.Api, markdown: Markwon, canMention: Bool
 
 @Composable
 private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, initial: List<Long>?,
-                          inspect: () -> Unit, update: (List<Note>) -> Unit, close: () -> Unit) {
+                          inspect: () -> Unit, openArtifact: (ArtifactRequest) -> Unit,
+                          update: (List<Note>) -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val switchHint = stringResource(R.string.switch_source)
     var writing by remember { mutableStateOf<Passage?>(null) }
@@ -344,6 +469,8 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
     val scroll = rememberScrollState()
     var viewportOrigin by remember { mutableStateOf(IntOffset.Zero) }
     var textOrigin by remember { mutableStateOf(IntOffset.Zero) }
+    val messageNotes = remember(m.comments) { m.comments.filter { it.targetPath.isBlank() } }
+    val inlineImages = remember(m.body) { extractLocalMarkdownImages(m.body) }
     FullscreenDialog(close, enabled = !selecting) {
         BackHandler(enabled = selecting, onBack = selection::clear)
         Column(Modifier.screen(Color.White)) {
@@ -370,11 +497,21 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)
                     .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (photo in m.photos) key(photo.id) {
-                        Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true) { full -> api.image(photo.id, full) }
+                        Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true,
+                            onOpen = if (m.id > 0L) ({
+                                openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
+                            }) else null) { full -> api.image(photo.id, full) }
+                    }
+                    for (img in inlineImages) key(img.path) {
+                        Thumbnail("reader-inline:${m.id}:${img.path}", img.alt, Modifier.fillMaxWidth(), fit = true,
+                            onOpen = { openArtifact(ArtifactRequest(img.path, m.from, m.id, nameHint = img.alt)) }) { full ->
+                            api.artifactRaw(room.id, img.path, m.from, thumb = !full)
+                        }
                     }
                     if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
                         modifier = Modifier.fillMaxWidth().onGloballyPositioned { textOrigin = it.positionInRoot().round() },
-                        fontSize = readerFontSize, raw = raw, notes = m.comments, onHighlight = { selected = it },
+                        fontSize = readerFontSize, raw = raw, notes = messageNotes, onHighlight = { selected = it },
+                        onOpenLink = { link -> openArtifact(ArtifactRequest(link.path, m.from, m.id, link.line, link.endLine)) },
                         writing = writing, selection = selection.takeIf { editable })
                     if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
                 }
@@ -388,8 +525,8 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                     }
                 }
             }
-            if (m.comments.isNotEmpty()) Box(Modifier.align(Alignment.End).padding(end = 8.dp)) {
-                NoteChip(m.comments.size) {
+            if (messageNotes.isNotEmpty()) Box(Modifier.align(Alignment.End).padding(end = 8.dp)) {
+                NoteChip(messageNotes.size) {
                     selection.clear()
                     selected = emptyList()
                 }
@@ -403,7 +540,7 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
             }
         }
         selected?.let { ids ->
-            NoteList(stringResource(R.string.message_comments), m.comments.filter { ids.isEmpty() || it.id in ids },
+            NoteList(stringResource(R.string.message_comments), messageNotes.filter { ids.isEmpty() || it.id in ids },
                 draft = draft, remove = if (!editable) null else { note ->
                     api.deleteComment(room.id, note.id)
                     update(m.comments.filterNot { it.id == note.id })

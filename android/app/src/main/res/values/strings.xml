@@ -166,4 +166,24 @@
     <string name="remove_profile">Remove profile</string>
     <string name="forget_profile">Remove the profile and its sign-in from this device? Your Hub and nodes will stay connected.</string>
     <string name="change_origin">Changing the URL clears the old Hub sign-in on this device.</string>
+    <string name="status_working">Working</string>
+    <string name="status_idle">Idle</string>
+    <string name="status_error">Error</string>
+    <string name="artifact_comments">File comments</string>
+    <string name="artifact_loading">Opening file…</string>
+    <string name="artifact_code">Source</string>
+    <string name="artifact_select_region">Select region</string>
+    <string name="artifact_comment_image">Comment on image</string>
+    <string name="artifact_comment_time">Comment at current time</string>
+    <string name="artifact_whole_image">Whole image</string>
+    <string name="artifact_image_region">Image region · x %1$d%%, y %2$d%%, w %3$d%%, h %4$d%%</string>
+    <string name="artifact_image_hint">Tap or drag on the image to mark a region, or comment on the whole image.</string>
+    <string name="artifact_html_hint">Select text in the preview, or turn on Select region to mark an element or area.</string>
+    <string name="artifact_text_hint">Long-press and select text to add a file comment with line numbers.</string>
+    <string name="artifact_video_hint">Pause at a moment and comment at the current time.</string>
+    <string name="artifact_unsupported_title">This file cannot be previewed here.</string>
+    <string name="artifact_unsupported_hint">You can still copy its path and open it on the Mac.</string>
+    <string name="artifact_load_failed">Could not open this file.</string>
+    <string name="file_line_info">%1$s · %2$s · Line %3$s · Message #%4$d</string>
+    <string name="file_kind_info">%1$s · %2$s · [%3$s] · Message #%4$d</string>
 </resources>

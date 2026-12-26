@@ -718,7 +718,7 @@ func TestBrowserFixture(t *testing.T) {
 	if err = center.Allow(email); err != nil {
 		t.Fatal(err)
 	}
-	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale", "fixture-enroll-login"} {
+	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale", "fixture-enroll-login", "fixture-artifacts"} {
 		sum := sha256.Sum256([]byte(login))
 		if _, err = center.DB.Exec("INSERT INTO codes VALUES (?,?, 'login',unixepoch()+600)", base64.RawURLEncoding.EncodeToString(sum[:]), email); err != nil {
 			t.Fatal(err)

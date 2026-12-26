@@ -31,8 +31,11 @@ func TestCommentLifecycleAndBatch(t *testing.T) {
 		t.Fatal("foreign message")
 	}
 	for _, bad := range []Selection{
-		{m.ID, 0, 1, "�", "half"}, {m.ID, 1, 2, "�", "half"},
-		{m.ID, 5, 7, "错误", "x"}, {m.ID, 5, 10, sel.Quote, " "}, {m.ID, -1, 1, "🍎", "x"},
+		{MessageID: m.ID, Start: 0, End: 1, Quote: "�", Text: "half"},
+		{MessageID: m.ID, Start: 1, End: 2, Quote: "�", Text: "half"},
+		{MessageID: m.ID, Start: 5, End: 7, Quote: "错误", Text: "x"},
+		{MessageID: m.ID, Start: 5, End: 10, Quote: sel.Quote, Text: " "},
+		{MessageID: m.ID, Start: -1, End: 1, Quote: "🍎", Text: "x"},
 	} {
 		if _, err := s.AddComment(room.ID, "bad", bad); err == nil {
 			t.Fatal(bad)
@@ -45,7 +48,7 @@ func TestCommentLifecycleAndBatch(t *testing.T) {
 	if again, err := s.AddComment(room.ID, "a", sel); err != nil || again != a {
 		t.Fatal(again, err)
 	}
-	b, err := s.AddComment(room.ID, "b", Selection{m.ID, 5, 7, "重复", "请举例"})
+	b, err := s.AddComment(room.ID, "b", Selection{MessageID: m.ID, Start: 5, End: 7, Quote: "重复", Text: "请举例"})
 	if err != nil {
 		t.Fatal(err)
 	}

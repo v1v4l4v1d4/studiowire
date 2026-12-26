@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>StudioWire HTML artifact</title>
+  <style id="sw-base-style">
+    html.sw-region, html.sw-region * { cursor: crosshair !important; user-select: none !important; -webkit-user-select: none !important; }
+    html.sw-region .sw-pin { cursor: pointer !important; }
+    .sw-overlay { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2147483647; }
+    .sw-region-box { position: absolute; box-sizing: border-box; border: 2px solid #e9a400; border-radius: 6px; background: rgba(255, 220, 98, 0.22); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65) inset; pointer-events: none; }
+    .sw-text-mark { position: absolute; box-sizing: border-box; border-bottom: 2px solid #e9a400; background: rgba(255, 220, 98, 0.2); border-radius: 2px; pointer-events: none; }
+    .sw-pin { position: absolute; display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 5px; box-sizing: border-box; border: 1.5px solid #2a2533; border-radius: 999px; background: #ffdc62; color: #24222c; box-shadow: 1px 2px 0 #24222c; font: 700 11px/1 ui-rounded, "SF Pro Rounded", "Avenir Next", system-ui, sans-serif; cursor: pointer; pointer-events: auto; z-index: 2; }
+    .sw-pin:hover { background: #ffe680; transform: translateY(-1px); }
+  </style>
+</head>
+<body>
+<script>
+(function () {
+  'use strict'
+
+  var state = { regionMode: false, marks: [], lastHtml: null, drag: null }
+
+  function post(type, data) {
+    var msg = data || {}
+    msg.source = 'sw-artifact'
+    msg.type = type
+    window.parent.postMessage(msg, '*')
+  }
+
+  function overlayRoot() {
+    var root = document.getElementById('sw-overlay-root')
+    if (!root) {
+      root = document.createElement('div')
+      root.id = 'sw-overlay-root'
+      root.className = 'sw-overlay'
+      document.documentElement.appendChild(root)
+    }
+    return root
+  }
+
+  function documentSize() {
+    var root = document.documentElement
+    var body = document.body
+    return {
+      width: Math.max(window.innerWidth, root ? root.scrollWidth : 0, body ? body.scrollWidth : 0),
+      height: Math.max(window.innerHeight, root ? root.scrollHeight : 0, body ? body.scrollHeight : 0),
+    }
+  }
+
+  function selectorFor(el) {
+    if (!el || el.nodeType !== 1) return 'body'
+    if (el === document.documentElement) return 'html'
+    if (el === document.body) return 'body'
+    var parts = []
+    var node = el
+    while (node && node.nodeType === 1 && node !== document.body && parts.length < 6) {
+      var part = node.tagName.toLowerCase()
+      if (node.id) {
+        part += '#' + (window.CSS && CSS.escape ? CSS.escape(node.id) : node.id)
+        parts.unshift(part)
+        break
+      }
+      var classNames = Array.prototype.slice.call(node.classList || []).filter(function (name) {
+        return name.indexOf('sw-') !== 0
+      }).slice(0, 2)
+      classNames.forEach(function (name) {
+        part += '.' + (window.CSS && CSS.escape ? CSS.escape(name) : name)
+      })
+      var siblings = node.parentElement
+        ? Array.prototype.filter.call(node.parentElement.children, function (x) { return x.tagName === node.tagName })
+        : []
+      if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')'
+      parts.unshift(part)
+      node = node.parentElement
+    }
+    return parts.join(' > ') || 'body'
+  }
+
+  function quoteFor(el) {
+    if (!el || el.nodeType !== 1) return ''
+    var text = String(el.innerText || el.textContent || el.getAttribute('aria-label') || el.tagName || '')
+      .replace(/\s+/g, ' ').trim()
+    return text.slice(0, 180) || selectorFor(el)
+  }
+
+  function clip01(n) { return Math.max(0, Math.min(1, n)) }
+  function round(n) { return Math.round(n * 100000) / 100000 }
+
+  function attachPin(root, index, mark, left, top) {
+    var pin = document.createElement('button')
+    pin.type = 'button'
+    pin.className = 'sw-pin'
+    pin.textContent = String(index + 1)
+    pin.style.left = Math.max(2, Math.min(root.clientWidth - 26, left - 9)) + 'px'
+    pin.style.top = Math.max(2, Math.min(root.clientHeight - 26, top - 11)) + 'px'
+    if (mark.quote) pin.title = String(mark.quote).slice(0, 120)
+    pin.addEventListener('click', function (event) {
+      event.preventDefault()
+      event.stopPropagation()
+      post('open-notes', { ids: [mark.id] })
+    })
+    root.appendChild(pin)
+  }
+
+  function locateQuote(quote) {
+    var needle = String(quote || '').trim()
+    if (!needle) return null
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        var parent = node.parentElement
+        if (!parent || parent.closest('script,style,noscript,.sw-overlay')) return NodeFilter.FILTER_REJECT
+        return NodeFilter.FILTER_ACCEPT
+      },
+    })
+    var node
+    while ((node = walker.nextNode())) {
+      var idx = node.nodeValue.indexOf(needle)
+      if (idx >= 0) {
+        var range = document.createRange()
+        range.setStart(node, idx)
+        range.setEnd(node, idx + needle.length)
+        var rects = range.getClientRects()
+        var rect = rects.length ? rects[0] : range.getBoundingClientRect()
+        if (rect.width > 0 || rect.height > 0) return rect
+      }
+    }
+    return null
+  }
+
+  function renderMarks() {
+    var root = overlayRoot()
+    root.innerHTML = ''
+    root.style.width = '0'
+    root.style.height = '0'
+    var size = documentSize()
+    root.style.width = size.width + 'px'
+    root.style.height = size.height + 'px'
+    state.marks.forEach(function (mark, index) {
+      var meta = mark.meta
+      if (typeof meta === 'string') {
+        try { meta = JSON.parse(meta) } catch (_) { meta = null }
+      }
+      var hasRegion = meta && [meta.x, meta.y, meta.w, meta.h].every(function (n) { return typeof n === 'number' && Number.isFinite(n) }) && meta.w > 0 && meta.h > 0
+      if (hasRegion) {
+        var boxLeft, boxTop, boxWidth, boxHeight
+        var matchedEl = null
+        if (meta.element && typeof meta.selector === 'string' && meta.selector) {
+          try { matchedEl = document.querySelector(meta.selector) } catch (_) { matchedEl = null }
+        }
+        if (matchedEl && matchedEl !== document.body && matchedEl !== document.documentElement) {
+          var er = matchedEl.getBoundingClientRect()
+          if (er.width > 0 && er.height > 0) {
+            boxLeft = er.left + window.scrollX
+            boxTop = er.top + window.scrollY
+            boxWidth = er.width
+            boxHeight = er.height
+          }
+        }
+        if (boxWidth === undefined) {
+          var x = clip01(meta.x), y = clip01(meta.y)
+          var w = Math.min(1 - x, clip01(meta.w)), h = Math.min(1 - y, clip01(meta.h))
+          boxLeft = x * size.width
+          boxTop = y * size.height
+          boxWidth = Math.max(4, w * size.width)
+          boxHeight = Math.max(4, h * size.height)
+        }
+        var box = document.createElement('div')
+        box.className = 'sw-region-box'
+        box.style.left = boxLeft + 'px'
+        box.style.top = boxTop + 'px'
+        box.style.width = boxWidth + 'px'
+        box.style.height = boxHeight + 'px'
+        root.appendChild(box)
+        attachPin(root, index, mark, boxLeft, boxTop)
+        return
+      }
+      var rect = locateQuote(mark.quote)
+      if (rect) {
+        var left = rect.left + window.scrollX
+        var top = rect.top + window.scrollY
+        var glow = document.createElement('div')
+        glow.className = 'sw-text-mark'
+        glow.style.left = left + 'px'
+        glow.style.top = top + 'px'
+        glow.style.width = rect.width + 'px'
+        glow.style.height = rect.height + 'px'
+        root.appendChild(glow)
+        attachPin(root, index, mark, left - 6, top - 9)
+      } else {
+        attachPin(root, index, mark, size.width - 36, 12 + index * 28)
+      }
+    })
+  }
+
+  function updateRegionMode() {
+    document.documentElement.classList.toggle('sw-region', state.regionMode)
+  }
+
+  function renderUserHtml(html) {
+    var parsed = new DOMParser().parseFromString(String(html || ''), 'text/html')
+    document.head.querySelectorAll('[data-sw-user]').forEach(function (node) { node.remove() })
+    parsed.head.querySelectorAll('style,link[rel="stylesheet"]').forEach(function (node) {
+      var copy = document.importNode(node, true)
+      copy.setAttribute('data-sw-user', '')
+      document.head.appendChild(copy)
+    })
+    document.body.innerHTML = ''
+    document.body.className = parsed.body.className
+    var style = parsed.body.getAttribute('style')
+    if (style) document.body.setAttribute('style', style)
+    else document.body.removeAttribute('style')
+    Array.prototype.slice.call(parsed.body.attributes).forEach(function (attr) {
+      if (attr.name.indexOf('data-') === 0) document.body.setAttribute(attr.name, attr.value)
+    })
+    var scripts = []
+    Array.prototype.slice.call(parsed.body.childNodes).forEach(function (child) {
+      if (child.nodeType === 1 && child.tagName === 'SCRIPT') {
+        scripts.push({
+          code: child.textContent || '',
+          attrs: Array.prototype.map.call(child.attributes, function (a) { return [a.name, a.value] }),
+        })
+        return
+      }
+      document.body.appendChild(document.importNode(child, true))
+    })
+    scripts.forEach(function (info) {
+      var script = document.createElement('script')
+      info.attrs.forEach(function (pair) {
+        try { script.setAttribute(pair[0], pair[1]) } catch (_) {}
+      })
+      if (info.code) script.textContent = info.code
+      document.body.appendChild(script)
+    })
+  }
+
+  function documentPoint(clientX, clientY, size) {
+    return {
+      x: clip01((clientX + window.scrollX) / size.width),
+      y: clip01((clientY + window.scrollY) / size.height),
+    }
+  }
+
+  function postRegion(quote, meta, rect) {
+    post('select-region', {
+      quote: quote || 'region',
+      meta: meta,
+      rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+    })
+  }
+
+  function reportTextSelection() {
+    if (state.regionMode) return
+    var sel = window.getSelection()
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return
+    var quote = sel.toString().trim()
+    if (!quote) return
+    var range = sel.getRangeAt(0)
+    var anchor = range.commonAncestorContainer
+    if (anchor.nodeType !== 1) anchor = anchor.parentElement
+    var rect = range.getBoundingClientRect()
+    post('select-text', {
+      quote: quote.slice(0, 2000),
+      selector: selectorFor(anchor),
+      rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+    })
+  }
+
+  document.addEventListener('mousedown', function (event) {
+    if (!state.regionMode || event.button !== 0) return
+    if (event.target && event.target.closest && event.target.closest('.sw-pin')) return
+    state.drag = { x: event.clientX, y: event.clientY, target: event.target, moved: false }
+    event.preventDefault()
+  }, true)
+
+  document.addEventListener('mousemove', function (event) {
+    if (!state.regionMode || !state.drag) return
+    if (Math.hypot(event.clientX - state.drag.x, event.clientY - state.drag.y) > 6) state.drag.moved = true
+  }, true)
+
+  document.addEventListener('mouseup', function (event) {
+    if (!state.regionMode || !state.drag) return
+    var start = state.drag
+    state.drag = null
+    var size = documentSize()
+    var dx = event.clientX - start.x
+    var dy = event.clientY - start.y
+    if (start.moved || Math.hypot(dx, dy) > 6) {
+      event.preventDefault()
+      event.stopPropagation()
+      var a = documentPoint(Math.min(start.x, event.clientX), Math.min(start.y, event.clientY), size)
+      var b = documentPoint(Math.max(start.x, event.clientX), Math.max(start.y, event.clientY), size)
+      var startEl = document.elementFromPoint(start.x, start.y) || document.body
+      var meta = { x: round(a.x), y: round(a.y), w: round(b.x - a.x), h: round(b.y - a.y), selector: selectorFor(startEl) }
+      var rect = {
+        left: Math.min(start.x, event.clientX),
+        top: Math.min(start.y, event.clientY),
+        bottom: Math.max(start.y, event.clientY),
+        width: Math.abs(dx),
+        height: Math.abs(dy),
+      }
+      postRegion(quoteFor(startEl), meta, rect)
+    } else {
+      event.preventDefault()
+      event.stopPropagation()
+      var el = start.target && start.target.nodeType === 1 ? start.target : document.elementFromPoint(event.clientX, event.clientY) || document.body
+      var r = el.getBoundingClientRect()
+      var p = documentPoint(r.left, r.top, size)
+      var q = documentPoint(r.right, r.bottom, size)
+      postRegion(quoteFor(el), {
+        x: round(p.x), y: round(p.y), w: round(Math.max(0, q.x - p.x)), h: round(Math.max(0, q.y - p.y)), selector: selectorFor(el), element: true,
+      }, r)
+    }
+  }, true)
+
+  document.addEventListener('click', function (event) {
+    if (!state.regionMode) return
+    if (event.target && event.target.closest && event.target.closest('.sw-pin')) return
+    event.preventDefault()
+    event.stopPropagation()
+  }, true)
+
+  document.addEventListener('mouseup', function () { setTimeout(reportTextSelection, 0) })
+  document.addEventListener('keyup', function () { setTimeout(reportTextSelection, 0) })
+  document.addEventListener('touchend', function () { setTimeout(reportTextSelection, 0) })
+
+  window.addEventListener('message', function (event) {
+    if (event.source && event.source !== window.parent) return
+    var data = event.data || {}
+    if (data.type === 'sw-render') {
+      var html = typeof data.html === 'string' ? data.html : ''
+      if (html !== state.lastHtml) {
+        state.lastHtml = html
+        renderUserHtml(html)
+      }
+      // Re-append the overlay root in case the user document replaced body children.
+      var root = overlayRoot()
+      if (!root.isConnected) document.documentElement.appendChild(root)
+      state.marks = Array.isArray(data.marks) ? data.marks : []
+      state.regionMode = !!data.regionMode
+      updateRegionMode()
+      renderMarks()
+    } else if (data.type === 'sw-mode') {
+      state.regionMode = !!data.regionMode
+      updateRegionMode()
+    }
+  })
+
+  window.addEventListener('resize', function () {
+    if (state.marks.length) renderMarks()
+  })
+
+  post('ready')
+})()
+</script>
+</body>
+</html>

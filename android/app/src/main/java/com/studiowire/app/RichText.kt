@@ -98,6 +98,7 @@ internal class ReaderSelection {
 internal class MessageTextView(context: Context) : TextView(context) {
     var offsets: SourceOffsets? = null
     var reader: ReaderSelection? = null
+    var onArtifactLink: ((LocalArtifactLink) -> Unit)? = null
     private var readerMode: ReaderMode? = null
 
     // maxLines clips the view but leaves the full layout scrollable. LinkMovementMethod
@@ -215,9 +216,15 @@ fun rememberMarkdown(fontSize: Int = 15): Markwon {
                         .codeBackgroundColor(0x10000000).codeBlockBackgroundColor(0x10000000)
                 }
                 override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
-                    builder.linkResolver { _, link ->
+                    builder.linkResolver { view, link ->
+                        val local = parseLocalArtifactHref(link)
+                        val handler = (view as? MessageTextView)?.onArtifactLink
+                        if (local != null && handler != null) {
+                            handler(local)
+                            return@linkResolver
+                        }
                         val uri = Uri.parse(link)
-                        if (uri.scheme in listOf("https", "http") && !uri.host.isNullOrBlank()) {
+                        if (uri.scheme in listOf("https", "http", "mailto") && (!uri.host.isNullOrBlank() || uri.scheme == "mailto")) {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                         }
                     }
@@ -230,9 +237,12 @@ fun rememberMarkdown(fontSize: Int = 15): Markwon {
 internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modifier = Modifier,
              fontSize: Int = 15, onDoubleTap: (() -> Unit)? = null,
              notes: List<Note> = emptyList(), onHighlight: ((List<Long>) -> Unit)? = null,
-             raw: Boolean = false, selection: ReaderSelection? = null, writing: Passage? = null) {
+             onOpenLink: ((LocalArtifactLink) -> Unit)? = null,
+             raw: Boolean = false, monospace: Boolean = false,
+             selection: ReaderSelection? = null, writing: Passage? = null) {
     val open = rememberUpdatedState(onDoubleTap)
     val highlight = rememberUpdatedState(onHighlight)
+    val linkHandler = rememberUpdatedState(onOpenLink)
     val parsed = remember(markdown, body, raw) {
         if (raw) return@remember SpannableStringBuilder(body)
         runCatching {
@@ -262,15 +272,24 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
             setTextIsSelectable(true)
             includeFontPadding = false
             // Selectable TextView handles touches before the surrounding Compose bubble.
-            if (onDoubleTap != null || onHighlight != null) {
+            if (onDoubleTap != null || onHighlight != null || selection != null) {
                 val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
                     override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                         if (hasSelection()) return false
                         val offset = getOffsetForPosition(e.x, e.y)
                         val ids = current.value.filter { offset in it.second }.map { it.first }
-                        if (ids.isEmpty()) return false
-                        highlight.value?.invoke(ids)
-                        return true
+                        if (ids.isNotEmpty()) {
+                            highlight.value?.invoke(ids)
+                            return true
+                        }
+                        if (reader != null && offset >= 0) {
+                            val span = (text as? Spanned)?.getSpans(offset, offset, android.text.style.ClickableSpan::class.java)?.firstOrNull()
+                            if (span != null) {
+                                span.onClick(this@apply)
+                                return true
+                            }
+                        }
+                        return false
                     }
                     override fun onDoubleTap(e: MotionEvent): Boolean {
                         if (open.value == null) return false
@@ -283,6 +302,9 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
             }
         }
     }) { view ->
+        view.onArtifactLink = linkHandler.value
+        val wantedTypeface = if (monospace) android.graphics.Typeface.MONOSPACE else android.graphics.Typeface.DEFAULT
+        if (view.typeface !== wantedTypeface) view.typeface = wantedTypeface
         val lines = if (collapsed) PREVIEW_LINES else Int.MAX_VALUE
         if (view.maxLines != lines) {
             view.maxLines = lines

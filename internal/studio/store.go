@@ -28,6 +28,10 @@ const (
 	User     = "user"
 	All      = "all"
 	initHint = "请用 studiowire 工具通信。"
+
+	StateIdle    = "idle"
+	StateWorking = "working"
+	StateError   = "error"
 )
 
 // AgentType describes one kind of agent conversation a studio can contain.
@@ -70,11 +74,13 @@ func agentRank(id string) int {
 }
 
 type Session struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id,omitempty"`
-	Project   string `json:"project"`
-	Path      string `json:"path"`
-	Title     string `json:"title"`
+	ID          string `json:"id"`
+	ProjectID   string `json:"project_id,omitempty"`
+	Project     string `json:"project"`
+	Path        string `json:"path"`
+	Title       string `json:"title"`
+	State       string `json:"state,omitempty"`
+	StateDetail string `json:"state_detail,omitempty"`
 }
 
 type Project struct {
@@ -186,6 +192,7 @@ type Service struct {
 	db       *sql.DB
 	mediaDir string
 	thumbMu  *sync.Mutex
+	Home     string
 	Desktop  Desktop
 }
 
@@ -326,7 +333,7 @@ CREATE TABLE room_members (
 		return err
 	}
 	insertMember := func(roomID, provider, sessionID string, sess Session, active int) error {
-		raw, _ := json.Marshal(sess)
+		raw := snapshotSession(sess)
 		_, err := tx.Exec("INSERT INTO room_members(room_id,provider,session_id,snapshot,active) VALUES(?,?,?,?,?)", roomID, provider, sessionID, string(raw), active)
 		return err
 	}
@@ -390,11 +397,15 @@ func Open(path string, d Desktop) (*Service, error) {
 		return nil, err
 	}
 	_, _ = db.Exec("ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]'")
+	_, _ = db.Exec("ALTER TABLE comments ADD COLUMN target_path TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE comments ADD COLUMN target_kind TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE comments ADD COLUMN target_meta TEXT NOT NULL DEFAULT ''")
 	absBase, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		absBase = filepath.Dir(path)
 	}
-	return &Service{db: db, mediaDir: filepath.Join(absBase, "media"), thumbMu: new(sync.Mutex), Desktop: d}, nil
+	home, _ := os.UserHomeDir()
+	return &Service{db: db, mediaDir: filepath.Join(absBase, "media"), thumbMu: new(sync.Mutex), Home: home, Desktop: d}, nil
 }
 
 func (s *Service) Close() error { return s.db.Close() }
@@ -642,7 +653,7 @@ func (s *Service) CreateRoom(name string, specs map[string]MemberSpec, initialPr
 		if !ok {
 			continue
 		}
-		raw, _ := json.Marshal(sess)
+		raw := snapshotSession(sess)
 		if _, err = tx.Exec("INSERT INTO room_members(room_id,provider,session_id,snapshot,active) VALUES(?,?,?,?,1)", room.ID, at.ID, sess.ID, string(raw)); err != nil {
 			_ = tx.Rollback()
 			if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -760,7 +771,7 @@ func (s *Service) UpdateMembers(roomID string, changes map[string]MemberSpec, in
 			}
 			continue
 		}
-		raw, _ := json.Marshal(op.session)
+		raw := snapshotSession(op.session)
 		res, e := tx.Exec("UPDATE room_members SET session_id=?,snapshot=?,active=1 WHERE room_id=? AND provider=?", op.session.ID, string(raw), room.ID, op.provider)
 		if e != nil {
 			_ = tx.Rollback()
@@ -888,6 +899,13 @@ func freshTitle(current, latest string) (string, bool) {
 	return latest, true
 }
 
+// member snapshots are durable metadata only; runtime states are always live.
+func snapshotSession(sess Session) []byte {
+	sess.State, sess.StateDetail = "", ""
+	raw, _ := json.Marshal(sess)
+	return raw
+}
+
 func (s *Service) Rooms() ([]Room, error) {
 	rows, err := s.db.Query(roomSQL + " ORDER BY r.archived ASC, last_time DESC, r.rowid DESC")
 	if err != nil {
@@ -917,30 +935,64 @@ func (s *Service) Rooms() ([]Room, error) {
 	}
 	if hasActive && s.Desktop != nil {
 		catalog := s.Desktop.Sessions()
-		titles := map[string]map[string]string{}
+		type liveSession struct {
+			title, state, detail string
+		}
+		live := map[string]map[string]liveSession{}
+		agents := map[string]AgentCatalog{}
 		for _, ac := range catalog.Agents {
-			m := make(map[string]string, len(ac.Sessions))
+			m := make(map[string]liveSession, len(ac.Sessions))
 			for _, sess := range ac.Sessions {
-				m[sess.ID] = sess.Title
+				m[sess.ID] = liveSession{title: sess.Title, state: sess.State, detail: sess.StateDetail}
 			}
 			for _, p := range ac.Projects {
 				for _, sess := range p.Sessions {
-					m[sess.ID] = sess.Title
+					m[sess.ID] = liveSession{title: sess.Title, state: sess.State, detail: sess.StateDetail}
 				}
 			}
-			titles[ac.ID] = m
+			live[ac.ID] = m
+			agents[ac.ID] = ac
 		}
 		for i := range rooms {
 			if rooms[i].Archived {
+				for provider, sess := range rooms[i].Members {
+					sess.State, sess.StateDetail = "", ""
+					rooms[i].Members[provider] = sess
+				}
 				continue
 			}
 			for provider, sess := range rooms[i].Members {
-				if next, ok := freshTitle(sess.Title, titles[provider][sess.ID]); ok {
+				info := live[provider][sess.ID]
+				if next, ok := freshTitle(sess.Title, info.title); ok {
 					sess.Title = next
-					rooms[i].Members[provider] = sess
-					raw, _ := json.Marshal(sess)
-					_, _ = s.db.Exec("UPDATE room_members SET snapshot=? WHERE room_id=? AND provider=?", string(raw), rooms[i].ID, provider)
+					_, _ = s.db.Exec("UPDATE room_members SET snapshot=? WHERE room_id=? AND provider=?", string(snapshotSession(sess)), rooms[i].ID, provider)
 				}
+				ac := agents[provider]
+				state, detail := info.state, info.detail
+				if state == "" && ac.Available {
+					state = StateIdle
+				}
+				if !ac.Available {
+					state = StateError
+					detail = ac.Error
+				}
+				if provider == Agy && !s.Desktop.Ready() {
+					state = StateError
+					detail = "Antigravity 未就绪"
+				}
+				state, detail = s.roomDeliveryStatus(rooms[i].ID, provider, state, detail)
+				sess.State, sess.StateDetail = state, detail
+				rooms[i].Members[provider] = sess
+			}
+		}
+	} else {
+		for i := range rooms {
+			if !rooms[i].Archived {
+				continue
+			}
+			for provider, sess := range rooms[i].Members {
+				sess.State, sess.StateDetail = "", ""
+				rooms[i].Members[provider] = sess
 			}
 		}
 	}
@@ -1312,7 +1364,43 @@ func (s *Service) presentAgents(room Room, exclude string) []string {
 }
 
 func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error) {
+	return s.FromAgentWithImages(provider, id, to, key, body, nil)
+}
+
+func (s *Service) readAgentImages(room Room, provider string, paths []string) ([]ImageUpload, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if len(paths) > MaxImagesPerMessage {
+		return nil, fmt.Errorf("单条消息最多附加 %d 张图片", MaxImagesPerMessage)
+	}
+	uploads := make([]ImageUpload, 0, len(paths))
+	for _, raw := range paths {
+		full, info, err := s.resolveArtifactPath(room, raw, provider)
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() > MaxImageBytes {
+			return nil, errors.New("单张图片大小不能超过 10MB")
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil, ErrArtifactMissing
+		}
+		if len(data) > MaxImageBytes {
+			return nil, errors.New("单张图片大小不能超过 10MB")
+		}
+		uploads = append(uploads, ImageUpload{Name: filepath.Base(full), Raw: data})
+	}
+	return uploads, nil
+}
+
+func (s *Service) FromAgentWithImages(provider, id, to, key, body string, imagePaths []string) (Message, error) {
 	room, err := s.Peer(provider, id)
+	if err != nil {
+		return Message{}, err
+	}
+	uploads, err := s.readAgentImages(room, provider, imagePaths)
 	if err != nil {
 		return Message{}, err
 	}
@@ -1320,7 +1408,7 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 	target := strings.ToLower(strings.TrimSpace(to))
 	switch target {
 	case User:
-		return s.send(room, provider, User, []string{User}, key, body, nil)
+		return s.send(room, provider, User, []string{User}, key, body, uploads)
 	case "", "peer", "all":
 		if len(others) == 0 {
 			return Message{}, errors.New("当前工作室尚未添加其他 Agent 会话，仅支持向 user 发信")
@@ -1329,7 +1417,7 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 		if len(others) == 1 {
 			label = others[0]
 		}
-		return s.send(room, provider, label, others, key, body, nil)
+		return s.send(room, provider, label, others, key, body, uploads)
 	default:
 		if target == provider {
 			return Message{}, errors.New("不能给自己发信")
@@ -1337,7 +1425,7 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 		if _, ok := AgentTypeOf(target); !ok || room.Members[target].ID == "" {
 			return Message{}, errors.New("收件人只能是 user 或当前工作室的其他 Agent")
 		}
-		return s.send(room, provider, target, []string{target}, key, body, nil)
+		return s.send(room, provider, target, []string{target}, key, body, uploads)
 	}
 }
 

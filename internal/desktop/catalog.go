@@ -205,8 +205,13 @@ func (l *Local) codex() ([]studio.Session, []studio.Project, error) {
 		pRows.Close()
 	}
 
+	rolloutExpr := "''"
+	if sqliteColumns(db, "threads")["rollout_path"] {
+		rolloutExpr = "coalesce(t.rollout_path,'')"
+	}
 	rows, err := db.Query(`SELECT t.id, coalesce(t.project_id,''), coalesce(p.name,''), t.cwd,
  coalesce(nullif(t.name,''), nullif(substr(t.title,1,160),''), substr(t.preview,1,160), '')
+ ,` + rolloutExpr + `
  FROM threads t LEFT JOIN projects p ON p.id=t.project_id
  WHERE t.archived=0 AND t.attached_thread_parent_id IS NULL
  AND t.source NOT LIKE '{"subagent%' AND t.source NOT IN ('exec','mcp')
@@ -219,8 +224,8 @@ func (l *Local) codex() ([]studio.Session, []studio.Project, error) {
 	list := []studio.Session{}
 	for rows.Next() {
 		var s studio.Session
-		var pid string
-		if err = rows.Scan(&s.ID, &pid, &s.Project, &s.Path, &s.Title); err != nil {
+		var pid, rolloutPath string
+		if err = rows.Scan(&s.ID, &pid, &s.Project, &s.Path, &s.Title, &rolloutPath); err != nil {
 			return nil, nil, err
 		}
 		if !valid(s.ID) {
@@ -240,6 +245,10 @@ func (l *Local) codex() ([]studio.Session, []studio.Project, error) {
 			s.Project = projectName(s.Path)
 		}
 		s.Title = tidy(s.Title)
+		s.State = studio.StateIdle
+		if rolloutPath != "" {
+			s.State, s.StateDetail = codexRolloutState(rolloutPath)
+		}
 		if bucket == nil {
 			key := "path:" + s.Path
 			bucket = byID[key]
@@ -332,7 +341,15 @@ func (l *Local) antigravity() ([]studio.Session, []studio.Project, error) {
 		return nil, nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT conversation_id,title,workspace_uris,project_id
+	columns := sqliteColumns(db, "conversation_summaries")
+	statusExpr, idleExpr := "''", "0"
+	if columns["status"] {
+		statusExpr = "coalesce(c.status,'')"
+	}
+	if columns["not_fully_idle"] {
+		idleExpr = "coalesce(c.not_fully_idle,0)"
+	}
+	rows, err := db.Query(`SELECT conversation_id,title,workspace_uris,project_id,` + statusExpr + `,` + idleExpr + `
  FROM conversation_summaries c WHERE parent_conversation_id='' AND nesting_depth=0 AND killed=0
  AND c.conversation_id NOT IN (SELECT conversation_id FROM conversations_fts WHERE archived=1 AND conversation_id IS NOT NULL)
  ORDER BY last_modified_time DESC`)
@@ -347,8 +364,9 @@ func (l *Local) antigravity() ([]studio.Session, []studio.Project, error) {
 	recentRank := map[string]int{}
 	for rows.Next() {
 		var s studio.Session
-		var raw, project string
-		if err = rows.Scan(&s.ID, &s.Title, &raw, &project); err != nil {
+		var raw, project, runStatus string
+		var notFullyIdle int
+		if err = rows.Scan(&s.ID, &s.Title, &raw, &project, &runStatus, &notFullyIdle); err != nil {
 			return nil, nil, err
 		}
 		if !valid(s.ID) {
@@ -383,6 +401,16 @@ func (l *Local) antigravity() ([]studio.Session, []studio.Project, error) {
 			s.Project = projectName(s.Path)
 		}
 		s.Title = tidy(s.Title)
+		switch {
+		case !l.Ready():
+			s.State, s.StateDetail = studio.StateError, "Antigravity 未就绪"
+		case runStatus == "CASCADE_RUN_STATUS_RUNNING" || notFullyIdle != 0:
+			s.State = studio.StateWorking
+		case strings.Contains(runStatus, "ERROR") || strings.Contains(runStatus, "FAILED"):
+			s.State, s.StateDetail = studio.StateError, "最近回合执行失败"
+		default:
+			s.State = studio.StateIdle
+		}
 		if bucket == nil {
 			key := "path:" + s.Path
 			bucket = byID[key]
@@ -420,4 +448,24 @@ func (l *Local) antigravity() ([]studio.Session, []studio.Project, error) {
 		projects = append(projects, b.Project)
 	}
 	return list, projects, nil
+}
+
+// sqliteColumns lets catalog readers stay compatible with older or synthetic
+// desktop indexes that do not yet expose runtime state columns.
+func sqliteColumns(db *sql.DB, table string) map[string]bool {
+	out := map[string]bool{}
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, kind string
+		var dflt sql.NullString
+		if rows.Scan(&cid, &name, &kind, &notNull, &dflt, &pk) == nil {
+			out[name] = true
+		}
+	}
+	return out
 }

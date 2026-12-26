@@ -104,14 +104,15 @@ func run(home, dir string) error {
 		fmt.Print(out)
 		return err
 	}}
-	send := &cobra.Command{Use: i18n.Local("send [--to user|antigravity|dsh] [--id key] -- '正文'"), Short: i18n.Local("通过 --to user 回复 StudioWire 网页用户，默认发给工作室里其他 Agent"), Args: cobra.ExactArgs(1)}
+	send := &cobra.Command{Use: i18n.Local("send [--to user|antigravity|dsh] [--id key] [--image path] -- '正文'"), Short: i18n.Local("通过 --to user 回复 StudioWire 网页用户，默认发给工作室里其他 Agent"), Args: cobra.ExactArgs(1)}
 	to := send.Flags().String("to", "", i18n.Local("收件人：user 对应网页用户 [User]；其他 Agent 填 antigravity、dsh 等 ID；省略时发给所有其他 Agent"))
 	key := send.Flags().String("id", "", i18n.Local("同一消息重试时复用的请求 ID"))
+	images := send.Flags().StringArray("image", nil, i18n.Local("可选本机图片路径（PNG/JPG/WEBP/GIF，最多 9 张），可重复传入"))
 	send.RunE = func(cmd *cobra.Command, args []string) error {
 		if *key == "" {
 			*key = uuid.NewString()
 		}
-		out, err := client.CLI(cmd.Context(), "send", agent.Request{To: *to, Key: *key, Message: args[0]})
+		out, err := client.CLI(cmd.Context(), "send", agent.Request{To: *to, Key: *key, Message: args[0], Images: *images})
 		fmt.Print(out)
 		return err
 	}

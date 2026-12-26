@@ -77,7 +77,7 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(25*1024*1024), server.WithDisablePreParseMultipartForm(true), server.WithWriteTimeout(45*time.Second))
 	h.Use(func(ctx context.Context, c *app.RequestContext) {
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Security-Policy", "default-src 'self'; connect-src http: https:; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		c.Header("Content-Security-Policy", "default-src 'self'; connect-src http: https:; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("Cache-Control", "no-store")
 		if strings.HasPrefix(string(c.Path()), "/api/") {
@@ -99,8 +99,11 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 	registerAPI(h.Group("/api", auth.requireAccess), s)
 	h.GET("/", static)
 	h.GET("/assets/*file", static)
+	h.GET("/artifact-frame.html", static)
 	return h
 }
+
+const artifactFrameCSP = "sandbox allow-scripts; default-src 'unsafe-inline' 'unsafe-eval' data: blob: https: http:; frame-ancestors 'self'"
 
 func registerAPI(api *route.RouterGroup, s *studio.Service) {
 	api.GET("/sessions", func(_ context.Context, c *app.RequestContext) {
@@ -215,6 +218,29 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		}
 		reply(c, map[string]bool{"deleted": true}, s.DeleteComment(c.Param("id"), q.ID))
 	})
+	api.GET("/rooms/:id/artifact", func(_ context.Context, c *app.RequestContext) {
+		rawPath := c.Query("path")
+		if strings.TrimSpace(rawPath) == "" {
+			reply(c, nil, studio.ErrArtifactMissing)
+			return
+		}
+		sender := c.Query("sender")
+		if c.Query("raw") == "1" {
+			data, mimeType, err := s.ArtifactRaw(c.Param("id"), rawPath, sender, c.Query("thumb") == "1")
+			if err != nil {
+				reply(c, nil, err)
+				return
+			}
+			c.Data(200, mimeType, data)
+			return
+		}
+		artifact, err := s.WithLanguage(language(c)).Artifact(c.Param("id"), rawPath, sender)
+		if err != nil {
+			reply(c, nil, err)
+			return
+		}
+		reply(c, artifact, nil)
+	})
 	api.POST("/rooms/:id/messages", func(_ context.Context, c *app.RequestContext) {
 		q, err := messageBody(c)
 		if err != nil {
@@ -248,6 +274,9 @@ func static(_ context.Context, c *app.RequestContext) {
 	if err != nil {
 		c.AbortWithStatus(404)
 		return
+	}
+	if p == "/artifact-frame.html" {
+		c.Header("Content-Security-Policy", artifactFrameCSP)
 	}
 	c.Data(200, mime.TypeByExtension(path.Ext(p)), data)
 }

@@ -1,0 +1,413 @@
+package studio
+
+import (
+	"bytes"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	MaxArtifactTextBytes  = 2 << 20
+	MaxArtifactImageBytes = 15 << 20
+	MaxArtifactVideoBytes = 20 << 20
+)
+
+type artifactMissingError struct{}
+
+func (artifactMissingError) Error() string { return "文件不存在或已被移动" }
+func (artifactMissingError) Unwrap() error { return ErrMissing }
+
+// ErrArtifactMissing matches ErrMissing for HTTP status mapping while keeping
+// a clear message for a file that disappeared from disk.
+var ErrArtifactMissing error = artifactMissingError{}
+
+var (
+	errArtifactDirectory  = errors.New("该路径是目录，请选择具体文件")
+	errArtifactRegular    = errors.New("仅支持预览常规文件")
+	errArtifactSensitive  = errors.New("出于安全限制，不允许读取该敏感路径")
+	errArtifactFormat     = errors.New("暂不支持预览该文件格式")
+	errArtifactTooLarge   = errors.New("文件超过预览大小限制")
+	errArtifactBadText    = errors.New("文件不是有效的 UTF-8 文本")
+	artifactMediaShortcut = regexp.MustCompile(`^media/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-zA-Z0-9._-]+)$`)
+	artifactColonLine     = regexp.MustCompile(`^(.*?):[0-9]+(?::[0-9]+)?$`)
+)
+
+// Artifact is the metadata and preview payload for one local file.
+type Artifact struct {
+	Path     string    `json:"path"`
+	Name     string    `json:"name"`
+	Kind     string    `json:"kind"`
+	Size     int64     `json:"size"`
+	MIME     string    `json:"mime,omitempty"`
+	Content  string    `json:"content,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
+	Comments []Comment `json:"comments"`
+}
+
+func artifactMIME(ext string) string {
+	switch ext {
+	case ".md", ".markdown", ".mdx":
+		return "text/markdown; charset=utf-8"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".svg":
+		return "image/svg+xml"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	default:
+		return "text/plain; charset=utf-8"
+	}
+}
+
+func canonicalRoot(root string) string {
+	root = filepath.Clean(root)
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	return root
+}
+
+func pathWithin(path, root string) bool {
+	if path == "" || root == "" {
+		return false
+	}
+	cleanPath, cleanRoot := filepath.Clean(path), filepath.Clean(root)
+	return cleanPath == cleanRoot || strings.HasPrefix(cleanPath, cleanRoot+string(filepath.Separator))
+}
+
+func (s *Service) artifactHome() string {
+	if s.Home != "" {
+		return s.Home
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+func (s *Service) expandArtifactHome(p string) string {
+	home := s.artifactHome()
+	if p == "~" {
+		return home
+	}
+	if home != "" && strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, strings.TrimPrefix(p, "~/"))
+	}
+	return p
+}
+
+func (s *Service) checkArtifactAllowed(clean, real string) error {
+	base := strings.ToLower(filepath.Base(real))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		switch base {
+		case ".env.example", ".env.sample", ".env.template":
+		default:
+			return errArtifactSensitive
+		}
+	}
+	switch base {
+	case "id_rsa", "id_ed25519", "credentials.json":
+		return errArtifactSensitive
+	}
+	home := s.artifactHome()
+	protected := []string{"/etc/ssh"}
+	if home != "" {
+		for _, name := range []string{".ssh", ".gnupg", ".aws", filepath.Join(".config", "gcloud")} {
+			protected = append(protected, filepath.Join(home, name))
+		}
+	}
+	for _, root := range protected {
+		if pathWithin(clean, root) || pathWithin(real, canonicalRoot(root)) {
+			return errArtifactSensitive
+		}
+	}
+	dataDir := filepath.Dir(s.mediaDir)
+	dataRoots := []string{dataDir, canonicalRoot(dataDir)}
+	allowedRoots := []string{s.mediaDir, canonicalRoot(s.mediaDir), filepath.Join(dataDir, "dsh-plugin"), canonicalRoot(filepath.Join(dataDir, "dsh-plugin"))}
+	underData := pathWithin(clean, dataRoots[0]) || pathWithin(real, dataRoots[1])
+	if underData {
+		allowed := false
+		for _, root := range allowedRoots {
+			if pathWithin(clean, root) || pathWithin(real, root) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return errArtifactSensitive
+		}
+	}
+	return nil
+}
+
+// resolveArtifactPath validates a link target, expands ~ and media shorthands,
+// resolves relative paths against studio projects, and blocks private data.
+func (s *Service) resolveArtifactPath(room Room, rawPath, sender string) (string, os.FileInfo, error) {
+	raw := strings.TrimSpace(rawPath)
+	if raw == "" {
+		return "", nil, ErrArtifactMissing
+	}
+	var p string
+	if strings.HasPrefix(strings.ToLower(raw), "file://") {
+		u, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(u.Scheme, "file") || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) {
+			return "", nil, ErrArtifactMissing
+		}
+		p = u.Path
+		if decoded, err := url.PathUnescape(u.EscapedPath()); err == nil {
+			p = decoded
+		}
+	} else {
+		if before, _, ok := strings.Cut(raw, "#"); ok {
+			raw = before
+		}
+		p = raw
+		if decoded, err := url.PathUnescape(p); err == nil {
+			p = decoded
+		}
+	}
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil, ErrArtifactMissing
+	}
+	if m := artifactColonLine.FindStringSubmatch(p); m != nil {
+		if _, err := os.Stat(s.expandArtifactHome(p)); err != nil {
+			p = m[1]
+		}
+	}
+	if m := artifactMediaShortcut.FindStringSubmatch(filepath.ToSlash(p)); m != nil {
+		realPath, _, err := s.MediaPath(m[1], m[2])
+		if err != nil {
+			return "", nil, ErrArtifactMissing
+		}
+		info, err := os.Stat(realPath)
+		if err != nil {
+			return "", nil, ErrArtifactMissing
+		}
+		if err := s.checkArtifactAllowed(realPath, realPath); err != nil {
+			return "", nil, err
+		}
+		return realPath, info, nil
+	}
+	p = s.expandArtifactHome(p)
+	if !filepath.IsAbs(p) {
+		candidates := []string{}
+		seen := map[string]bool{}
+		addCandidate := func(base string) {
+			if base == "" || seen[base] {
+				return
+			}
+			seen[base] = true
+			candidates = append(candidates, base)
+		}
+		if sender != "" {
+			if sess, ok := room.Members[sender]; ok && sess.Path != "" {
+				addCandidate(sess.Path)
+			}
+		}
+		for _, at := range AgentTypes {
+			if sess, ok := room.Members[at.ID]; ok && sess.ID != "" && sess.Path != "" {
+				addCandidate(sess.Path)
+			}
+		}
+		found := ""
+		for _, base := range candidates {
+			candidate := filepath.Join(base, p)
+			if _, err := os.Stat(candidate); err == nil {
+				found = candidate
+				break
+			}
+		}
+		if found == "" {
+			return "", nil, ErrArtifactMissing
+		}
+		p = found
+	}
+	clean := filepath.Clean(p)
+	realPath, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return "", nil, ErrArtifactMissing
+	}
+	info, err := os.Stat(realPath)
+	if err != nil {
+		return "", nil, ErrArtifactMissing
+	}
+	if info.IsDir() {
+		return "", nil, errArtifactDirectory
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, errArtifactRegular
+	}
+	if err := s.checkArtifactAllowed(clean, realPath); err != nil {
+		return "", nil, err
+	}
+	return realPath, info, nil
+}
+
+func artifactKind(ext string, info os.FileInfo) string {
+	switch ext {
+	case ".md", ".markdown", ".mdx":
+		return "markdown"
+	case ".html", ".htm":
+		return "html"
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg":
+		return "image"
+	case ".mp4", ".webm", ".mov":
+		return "video"
+	}
+	if artifactBinaryExtension(ext) {
+		return "unsupported"
+	}
+	if info.Size() <= MaxArtifactTextBytes {
+		return "text"
+	}
+	return "unsupported"
+}
+
+func artifactBinaryExtension(ext string) bool {
+	switch ext {
+	case ".pdf", ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+		".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+		".exe", ".dll", ".dylib", ".so", ".o", ".a", ".bin", ".class", ".jar", ".war", ".wasm",
+		".dmg", ".iso", ".pkg", ".apk", ".ipa", ".deb", ".rpm",
+		".db", ".sqlite", ".sqlite3", ".ttf", ".otf", ".woff", ".woff2", ".eot",
+		".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".oga", ".opus",
+		".ico", ".icns", ".psd", ".ai", ".sketch", ".heic", ".tiff", ".tif",
+		".bmp", ".avif":
+		return true
+	}
+	return false
+}
+
+// Artifact returns a safe preview payload and the comments attached to a file.
+func (s *Service) Artifact(roomID, rawPath, sender string) (Artifact, error) {
+	room, err := s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", roomID))
+	if err != nil {
+		return Artifact{}, ErrMissing
+	}
+	realPath, info, err := s.resolveArtifactPath(room, rawPath, sender)
+	if err != nil {
+		return Artifact{}, err
+	}
+	ext := strings.ToLower(filepath.Ext(realPath))
+	kind := artifactKind(ext, info)
+	out := Artifact{Path: realPath, Name: filepath.Base(realPath), Size: info.Size(), MIME: artifactMIME(ext), Kind: kind}
+	unsupported := func(reason error) (Artifact, error) {
+		out.Kind = "unsupported"
+		out.Reason = s.lang.Text(reason.Error())
+		out.Content = ""
+		out.MIME = ""
+		return out, nil
+	}
+	class := ""
+	switch ext {
+	case ".md", ".markdown", ".mdx":
+		class = "markdown"
+	case ".html", ".htm":
+		class = "html"
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg":
+		class = "image"
+	case ".mp4", ".webm", ".mov":
+		class = "video"
+	default:
+		if artifactBinaryExtension(ext) {
+			return unsupported(errArtifactFormat)
+		}
+		class = "text"
+	}
+	switch class {
+	case "markdown", "html", "text":
+		if info.Size() > MaxArtifactTextBytes {
+			return unsupported(errArtifactTooLarge)
+		}
+		data, readErr := os.ReadFile(realPath)
+		if readErr != nil {
+			return Artifact{}, ErrArtifactMissing
+		}
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+			if class == "text" {
+				return unsupported(errArtifactFormat)
+			}
+			return unsupported(errArtifactBadText)
+		}
+		out.Kind, out.Content = class, string(data)
+	case "image":
+		if info.Size() > MaxArtifactImageBytes {
+			return unsupported(errArtifactTooLarge)
+		}
+	case "video":
+		if info.Size() > MaxArtifactVideoBytes {
+			return unsupported(errArtifactTooLarge)
+		}
+	}
+	comments, err := s.roomArtifactComments(roomID, realPath)
+	if err != nil {
+		return Artifact{}, err
+	}
+	if comments == nil {
+		comments = []Comment{}
+	}
+	out.Comments = comments
+	return out, nil
+}
+
+// ArtifactRaw streams the original (or an image thumbnail) from a resolved file.
+func (s *Service) ArtifactRaw(roomID, rawPath, sender string, thumb bool) ([]byte, string, error) {
+	room, err := s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", roomID))
+	if err != nil {
+		return nil, "", ErrMissing
+	}
+	realPath, info, err := s.resolveArtifactPath(room, rawPath, sender)
+	if err != nil {
+		return nil, "", err
+	}
+	ext := strings.ToLower(filepath.Ext(realPath))
+	kind := artifactKind(ext, info)
+	if kind == "unsupported" || (ext != "" && kind == "text" && info.Size() > MaxArtifactTextBytes) {
+		return nil, "", errArtifactFormat
+	}
+	switch kind {
+	case "image":
+		if info.Size() > MaxArtifactImageBytes {
+			return nil, "", errArtifactTooLarge
+		}
+	case "video":
+		if info.Size() > MaxArtifactVideoBytes {
+			return nil, "", errArtifactTooLarge
+		}
+	default:
+		if info.Size() > MaxArtifactTextBytes {
+			return nil, "", errArtifactTooLarge
+		}
+	}
+	data, err := os.ReadFile(realPath)
+	if err != nil {
+		return nil, "", ErrArtifactMissing
+	}
+	if kind == "text" && (!utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0) {
+		return nil, "", errArtifactFormat
+	}
+	mimeType := artifactMIME(ext)
+	if kind == "image" && thumb {
+		if small := thumbnail(data); len(small) > 0 && len(small) < len(data) {
+			return small, http.DetectContentType(small), nil
+		}
+	}
+	return data, mimeType, nil
+}

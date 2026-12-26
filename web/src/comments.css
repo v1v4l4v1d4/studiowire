@@ -168,6 +168,27 @@ dialog.messageReader {
   color: var(--muted);
   margin-bottom: 6px;
 }
+.noteMeta .noteFile {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #4b4558;
+  font-weight: 600;
+  vertical-align: bottom;
+}
+.noteMeta .noteFile svg {
+  flex: none;
+  color: #716a7f;
+}
+.noteMeta .noteKind {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid #d8d2e3;
+  border-radius: 5px;
+  background: #f5f2fa;
+  color: #5b536c;
+  font: 600 10.5px/1.55 ui-monospace, Menlo, monospace;
+}
 .noteList section p {
   white-space: pre-wrap;
 }

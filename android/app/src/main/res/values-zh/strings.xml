@@ -164,4 +164,24 @@
     <string name="remove_profile">移除配置</string>
     <string name="forget_profile">从本机移除该配置并清除登录信息？Hub 和节点将保持连接。</string>
     <string name="change_origin">修改地址会清除本机上原 Hub 的登录信息。</string>
+    <string name="status_working">工作中</string>
+    <string name="status_idle">空闲</string>
+    <string name="status_error">异常</string>
+    <string name="artifact_comments">文件批注</string>
+    <string name="artifact_loading">正在打开文件…</string>
+    <string name="artifact_code">源码</string>
+    <string name="artifact_select_region">框选区域</string>
+    <string name="artifact_comment_image">评论图片</string>
+    <string name="artifact_comment_time">在当前时间点评论</string>
+    <string name="artifact_whole_image">整张图片</string>
+    <string name="artifact_image_region">图片区域 · x %1$d%%，y %2$d%%，w %3$d%%，h %4$d%%</string>
+    <string name="artifact_image_hint">在图片上点击或拖动框选区域，也可以直接评论整张图片。</string>
+    <string name="artifact_html_hint">在预览中长按划选文字，或开启「框选区域」点选/拖动范围。</string>
+    <string name="artifact_text_hint">长按划选文本即可添加带源码行号的文件批注。</string>
+    <string name="artifact_video_hint">暂停在需要的画面，在当前时间点添加评论。</string>
+    <string name="artifact_unsupported_title">该文件暂不支持在此预览。</string>
+    <string name="artifact_unsupported_hint">你仍可复制文件路径，在电脑应用中打开。</string>
+    <string name="artifact_load_failed">无法打开该文件。</string>
+    <string name="file_line_info">%1$s · %2$s · 第 %3$s 行 · 消息 #%4$d</string>
+    <string name="file_kind_info">%1$s · %2$s · [%3$s] · 消息 #%4$d</string>
 </resources>

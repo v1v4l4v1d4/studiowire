@@ -2,9 +2,10 @@ import { t, commentsLabel, locale } from './i18n'
 import { Fragment, useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
 import { Picture, uploadBody, type DraftImage } from './Media'
 import { ManageMembers } from './ManageMembers'
-import { MessageBody } from './MessageBody'
+import { MessageBody, type LocalArtifactHref } from './MessageBody'
 import { NoteChip, NoteList, notesAt, Reader } from './Comments'
 import { Composer, type ComposerHandle, type MentionTarget } from './Composer'
+import { ArtifactViewer } from './Artifacts'
 import {
   Archive,
   ArrowDown,
@@ -33,6 +34,9 @@ import {
   nonce,
   roomAgents,
   type Agent,
+  type AgentState,
+  type Actor,
+  type ArtifactTarget,
   type Backend,
   type Delivery,
   type DeliveryStatus,
@@ -46,6 +50,11 @@ const compact = window.matchMedia('(max-width: 760px), (max-height: 550px) and (
 function watchLayout(change: () => void) {
   compact.addEventListener('change', change)
   return () => compact.removeEventListener('change', change)
+}
+const splitMedia = window.matchMedia('(min-width: 1100px) and (min-height: 560px)')
+function watchSplitLayout(change: () => void) {
+  splitMedia.addEventListener('change', change)
+  return () => splitMedia.removeEventListener('change', change)
 }
 
 export type MessageFilter = 'all' | 'mine'
@@ -103,6 +112,80 @@ function messageDeliveries(m: Message): Delivery[] {
     return [{ to: m.to, status: m.status, detail: m.detail }]
   }
   return []
+}
+
+const agentStates: AgentState[] = ['idle', 'working', 'error']
+const stateLabel = {
+  idle: 'status_idle',
+  working: 'status_working',
+  error: 'status_error',
+} as const
+
+function AgentStatusOrb({
+  agent,
+  state,
+  detail,
+  onPick,
+}: {
+  agent: Agent
+  state: AgentState
+  detail?: string
+  onPick: (agent: Agent) => void
+}) {
+  const extra = detail?.trim()
+  const tooltip =
+    label[agent] +
+    ' · ' +
+    t(stateLabel[state]) +
+    (extra ? (locale === 'zh-CN' ? '：' : ': ') + extra : '')
+  return (
+    <button
+      type="button"
+      className="statusOrb"
+      data-agent={agent}
+      data-state={state}
+      title={tooltip}
+      aria-label={tooltip}
+      onClick={() => onPick(agent)}
+    >
+      <span className="statusOrbAvatar">
+        <Avatar who={agent} />
+      </span>
+      <svg className="statusOrbRing" viewBox="0 0 36 36" aria-hidden="true">
+        {state === 'working' && (
+          <>
+            <circle cx="18" cy="18" r="15" fill="none" stroke="#f3dfb6" strokeWidth="2.8" />
+            <circle
+              className="statusOrbArc"
+              cx="18"
+              cy="18"
+              r="15"
+              fill="none"
+              stroke="#e59400"
+              strokeWidth="2.8"
+              strokeLinecap="round"
+              strokeDasharray="58 42"
+            />
+          </>
+        )}
+        {state === 'idle' && (
+          <circle cx="18" cy="18" r="15" fill="none" stroke="#00a67e" strokeWidth="2.4" />
+        )}
+        {state === 'error' && (
+          <circle
+            className="statusOrbError"
+            cx="18"
+            cy="18"
+            r="15"
+            fill="none"
+            stroke="#d9482b"
+            strokeWidth="2.5"
+            strokeDasharray="4.5 3.2"
+          />
+        )}
+      </svg>
+    </button>
+  )
 }
 
 function sectorPath(ratio: number) {
@@ -305,20 +388,24 @@ const date = (t: number) =>
 
 function Bubble({
   backend,
+  roomId,
   m,
   open,
   inspect,
   choose,
   closed,
   onPreview,
+  onOpenArtifact,
 }: {
   backend: Backend
+  roomId: string
   m: Message
   open: (ids?: number[]) => void
   inspect: (notes: Note[]) => void
   choose: (a: Agent) => void
   closed: boolean
   onPreview: (image: ImageAttachment) => void
+  onOpenArtifact: (target: LocalArtifactHref) => void
 }) {
   const [expand, setExpand] = useState(false)
   const long = m.body.length > 700 || m.body.split('\n').length > 12
@@ -327,6 +414,7 @@ function Bubble({
   const user = who === 'user'
   const hasImages = !!m.images?.length
   const hasText = m.body.trim().length > 0
+  const messageComments = (m.comments ?? []).filter((note) => !note.target_path)
   return (
     <article className={'line ' + who}>
       {!user && (
@@ -371,7 +459,14 @@ function Bubble({
             )}
             {hasText && (
               <div className={'markdown ' + (long && !expand ? 'short' : '')}>
-                <MessageBody text={m.body} marks={m.comments} />
+                <MessageBody
+                  text={m.body}
+                  marks={messageComments}
+                  artifactBackend={backend}
+                  artifactRoomId={roomId}
+                  artifactSender={m.from}
+                  onOpenArtifact={onOpenArtifact}
+                />
               </div>
             )}
             {!!m.comment_batch?.length && (
@@ -392,7 +487,7 @@ function Bubble({
               {m.id > 0 && (
                 <button className="openReader" onClick={() => open()}>
                   {t('details')}
-                  {m.comments?.length ? ' · ' + commentsLabel(m.comments.length) : ''}
+                  {messageComments.length ? ' · ' + commentsLabel(messageComments.length) : ''}
                 </button>
               )}
             </div>
@@ -406,7 +501,7 @@ function Bubble({
             {hasText && m.id > 0 && (
               <button className="openReader" onClick={() => open()}>
                 {t('details')}
-                {m.comments?.length ? ' · ' + commentsLabel(m.comments.length) : ''}
+                {messageComments.length ? ' · ' + commentsLabel(messageComments.length) : ''}
               </button>
             )}
           </div>
@@ -442,6 +537,8 @@ export function Chat({
   const [filterOpen, setFilterOpen] = useState(false)
   const [preview, setPreview] = useState<ImageAttachment | null>(null)
   const openPreview = setPreview
+  const [artifact, setArtifact] = useState<ArtifactTarget>()
+  const [artifactExpanded, setArtifactExpanded] = useState(false)
   const [posting, setPosting] = useState(false)
   const [pending, setPending] = useState<Message>()
   const [error, setError] = useState('')
@@ -464,6 +561,20 @@ export function Chat({
   const queue = (note: Note) =>
     setQueued((old) => (old.some((n) => n.id === note.id) ? old : [...old, note]))
   const detach = (note: Note) => setQueued((old) => old.filter((n) => n.id !== note.id))
+  function openArtifact(target: LocalArtifactHref, sender: Actor, messageId: number) {
+    setReading(undefined)
+    setArtifact({ ...target, sender, messageId })
+  }
+  function openImageArtifact(image: ImageAttachment, message: Message) {
+    setReading(undefined)
+    setArtifact({
+      path: image.path || 'media/' + image.id,
+      sender: message.from,
+      messageId: message.id,
+      mediaId: image.id,
+      nameHint: image.name,
+    })
+  }
   const [older, setOlder] = useState(false)
   const [loading, setLoading] = useState(false)
   const [jump, setJump] = useState(false)
@@ -486,6 +597,7 @@ export function Chat({
     notes: '',
   })
   const mobile = useSyncExternalStore(watchLayout, () => compact.matches)
+  const wideSplit = useSyncExternalStore(watchSplitLayout, () => splitMedia.matches)
   const endpoint = 'rooms/' + room.id
 
   function mentionAgent(a: Agent) {
@@ -831,7 +943,8 @@ export function Chat({
   )
 
   return (
-    <main className="chat">
+    <>
+      <main className="chat">
       <header className="title">
         <button aria-label={t('studio_menu')} className="icon mobile" onClick={openMenu}>
           <Menu />
@@ -874,6 +987,25 @@ export function Chat({
         )}
         {room.archived && <span className="badge">{t('archived')}</span>}
         <div className="titleTools">
+          {!room.archived && !editingTitle && (
+            <div className="agentStatusBar" role="group" aria-label={t('members')}>
+              {present.map((agent) => {
+                const member = room.members[agent]
+                const state = agentStates.includes(member?.state as AgentState)
+                  ? (member!.state as AgentState)
+                  : 'idle'
+                return (
+                  <AgentStatusOrb
+                    key={agent}
+                    agent={agent}
+                    state={state}
+                    detail={member?.state_detail}
+                    onPick={mentionAgent}
+                  />
+                )
+              })}
+            </div>
+          )}
           <div className="filterWrap" ref={filterRef}>
             <button
               type="button"
@@ -988,12 +1120,17 @@ export function Chat({
                 )}
                 <Bubble
                   backend={backend}
+                  roomId={room.id}
                   m={m}
                   open={(ids) => setReading({ id: m.id, ids })}
                   inspect={setReview}
                   choose={mentionAgent}
                   closed={room.archived}
-                  onPreview={openPreview}
+                  onPreview={(image) => {
+                    if (m.id > 0) openImageArtifact(image, m)
+                    else openPreview(image)
+                  }}
+                  onOpenArtifact={(target) => openArtifact(target, m.from, m.id)}
                 />
               </div>
             ))}
@@ -1078,6 +1215,8 @@ export function Chat({
           queue={queue}
           detach={detach}
           initial={reading?.ids}
+          artifactRoomId={room.id}
+          onOpenArtifact={(target) => openArtifact(target, reader.from, reader.id)}
           update={(comments) => {
             setMessages((old) => old.map((m) => (m.id === reader.id ? { ...m, comments } : m)))
             refresh()
@@ -1087,7 +1226,12 @@ export function Chat({
           {reader.images?.length ? (
             <div className="msgImages withText">
               {reader.images.map((img) => (
-                <Picture key={img.id} backend={backend} image={img} onPreview={openPreview} />
+                <Picture
+                  key={img.id}
+                  backend={backend}
+                  image={img}
+                  onPreview={(image) => openImageArtifact(image, reader)}
+                />
               ))}
             </div>
           ) : null}
@@ -1135,6 +1279,40 @@ export function Chat({
           {infoError && <p role="alert">{infoError}</p>}
         </Modal>
       )}
-    </main>
+      </main>
+      {artifact && (
+        <ArtifactViewer
+          key={`${artifact.path}-${artifact.messageId ?? ''}-${artifact.line ?? ''}`}
+          request={artifact}
+          backend={backend}
+          room={room}
+          readonly={room.archived || posting}
+          queued={queued}
+          queue={queue}
+          detach={detach}
+          presentation={wideSplit && !artifactExpanded ? 'pane' : 'modal'}
+          expanded={wideSplit && artifactExpanded}
+          onToggleExpand={wideSplit ? () => setArtifactExpanded((v) => !v) : undefined}
+          onClose={() => {
+            setArtifact(undefined)
+            setArtifactExpanded(false)
+          }}
+          onChanged={refresh}
+          onNavigate={(next) =>
+            setArtifact((prev) =>
+              prev
+                ? {
+                    path: next.path,
+                    line: next.line,
+                    endLine: next.endLine,
+                    sender: prev.sender,
+                    messageId: prev.messageId,
+                  }
+                : prev,
+            )
+          }
+        />
+      )}
+    </>
   )
 }

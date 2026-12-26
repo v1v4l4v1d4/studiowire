@@ -1,10 +1,12 @@
-import { memo } from 'react'
-import Markdown from 'react-markdown'
+import { memo, useMemo, useRef } from 'react'
+import Markdown, { type Components } from 'react-markdown'
 import gfm from 'remark-gfm'
 import math from 'remark-math-extended'
 import katex from 'rehype-katex'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { visit } from 'unist-util-visit'
+import { InlineArtifactImage } from './Media'
+import type { Actor, Backend } from './shared'
 import 'katex/dist/katex.min.css'
 
 // Models often put both display delimiters on the same line, or start
@@ -95,6 +97,105 @@ function segments(text: string, offset: number, marks: MarkRange[]) {
   })
 }
 
+export type LocalArtifactHref = { path: string; line?: number; endLine?: number }
+
+function safeDecodePath(value: string) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function lineAnchor(hash: string): { line?: number; endLine?: number } {
+  const match = /^#?L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(hash || '')
+  if (!match) return {}
+  const line = Number(match[1])
+  if (!Number.isFinite(line) || line < 1) return {}
+  const end = match[2] ? Number(match[2]) : undefined
+  return { line, ...(end && end !== line ? { endLine: end } : {}) }
+}
+
+const safeProtocol = /^(?:https?|mailto|ircs?|xmpp|file):/i
+
+// Keep react-markdown's XSS protection against javascript:/data:/vbscript:,
+// while preserving file:// URLs so local file links can open in ArtifactViewer.
+export function markdownUrlTransform(value: string): string {
+  const colon = value.indexOf(':')
+  const questionMark = value.indexOf('?')
+  const numberSign = value.indexOf('#')
+  const slash = value.indexOf('/')
+  if (
+    colon < 0 ||
+    (slash > -1 && colon > slash) ||
+    (questionMark > -1 && colon > questionMark) ||
+    (numberSign > -1 && colon > numberSign) ||
+    safeProtocol.test(value.slice(0, colon + 1))
+  ) {
+    return value
+  }
+  return ''
+}
+
+const domainLikeFirstSegment =
+  /^(?:localhost(?::\d+)?|[a-z0-9-]+\.(?:com|org|net|dev|io|app|ai|edu|gov|co|me|cc|cn|uk|de|jp))$/i
+
+// Recognizes file URLs, absolute local paths, home-relative paths and project
+// relative file links in agent Markdown without turning web URLs into artifacts.
+export function parseLocalArtifactHref(rawHref: string): LocalArtifactHref | null {
+  let raw = String(rawHref || '').trim()
+  if (!raw) return null
+  let path = ''
+  let hash = ''
+  if (/^file:\/\//i.test(raw)) {
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      return null
+    }
+    if (!url.protocol.match(/^file:$/i) || (url.hostname && url.hostname !== 'localhost')) return null
+    path = safeDecodePath(url.pathname)
+    hash = url.hash || ''
+    if (!path.startsWith('/')) return null
+  } else {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) || raw.startsWith('#') || raw.startsWith('//')) return null
+    const marker = raw.indexOf('#')
+    if (marker >= 0) {
+      hash = raw.slice(marker)
+      raw = raw.slice(0, marker)
+    }
+    if (raw.includes('?')) return null
+    path = safeDecodePath(raw)
+    if (!path || path.includes('\0')) return null
+    if (path.startsWith('/')) {
+      if (path.length < 2 || path.endsWith('/')) return null
+    } else if (!path.startsWith('~/')) {
+      if (path.endsWith('/')) return null
+      const firstSeg = path.split('/')[0] || ''
+      if (path.includes('/') && domainLikeFirstSegment.test(firstSeg)) return null
+      const base = path.split('/').pop() || ''
+      const known = ['Dockerfile', 'Makefile', 'LICENSE', 'README', 'Procfile']
+      if (!base.includes('.') && !known.includes(base) && !/^\.{1,2}\//.test(path) && !path.includes('/')) {
+        return null
+      }
+    }
+  }
+  let { line, endLine } = lineAnchor(hash)
+  if (line === undefined) {
+    const colon = /^(.*?):(\d+)(?::\d+)?$/.exec(path)
+    if (colon && colon[1]) {
+      const n = Number(colon[2])
+      if (Number.isFinite(n) && n > 0) {
+        path = colon[1]
+        line = n
+      }
+    }
+  }
+  if (!path) return null
+  return { path, ...(line !== undefined ? { line } : {}), ...(endLine !== undefined ? { endLine } : {}) }
+}
+
 // Match rendered runs within their Markdown source positions. Math normalization
 // may insert newlines or replace delimiters, so keep a map back to the original.
 function annotate(source: string, prepared: string, marks: MarkRange[]) {
@@ -160,51 +261,149 @@ function annotate(source: string, prepared: string, marks: MarkRange[]) {
   }
 }
 
-// Polling the room and typing drafts should not re-typeset existing messages.
-export const MessageBody = memo(function MessageBody({
-  text,
-  marks,
-  raw,
-}: {
+type MessageBodyProps = {
   text: string
   marks?: MarkRange[]
   raw?: boolean
-}) {
-  if (raw)
-    return (
-      <div className="sourceText">
-        {segments(text, 0, marks ?? []).map(({ start, ids, value }) =>
-          ids ? (
-            <mark key={start} data-source={start} data-notes={ids}>
-              {value}
-            </mark>
-          ) : (
-            <span key={start} data-source={start}>
-              {value}
-            </span>
-          ),
-        )}
-      </div>
+  artifactBackend?: Backend
+  artifactRoomId?: string
+  artifactSender?: Actor
+  onOpenArtifact?: (target: LocalArtifactHref) => void
+}
+
+function sameMarks(a?: MarkRange[], b?: MarkRange[]) {
+  const left = a ?? []
+  const right = b ?? []
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i++) {
+    if (left[i].id !== right[i].id || left[i].start !== right[i].start || left[i].end !== right[i].end) {
+      return false
+    }
+  }
+  return true
+}
+
+// Polling the room and typing drafts should not re-typeset existing messages or
+// remount inline local images.
+export const MessageBody = memo(
+  function MessageBody({
+    text,
+    marks,
+    raw,
+    artifactBackend,
+    artifactRoomId,
+    artifactSender,
+    onOpenArtifact,
+  }: MessageBodyProps) {
+    const latestRef = useRef({
+      artifactBackend,
+      artifactRoomId,
+      artifactSender,
+      onOpenArtifact,
+    })
+    latestRef.current = {
+      artifactBackend,
+      artifactRoomId,
+      artifactSender,
+      onOpenArtifact,
+    }
+
+    // Keep component function identities permanently stable across renders so
+    // React never unmounts/remounts InlineArtifactImage thumbnails.
+    const components = useMemo<Components>(
+      () => ({
+        img: ({ alt, src }) => {
+          const { artifactBackend: backend, artifactRoomId: roomId, artifactSender: sender, onOpenArtifact: open } =
+            latestRef.current
+          if (src && backend && roomId && open) {
+            const local = parseLocalArtifactHref(src)
+            if (local) {
+              return (
+                <InlineArtifactImage
+                  backend={backend}
+                  roomId={roomId}
+                  path={local.path}
+                  sender={sender}
+                  alt={alt || local.path}
+                  onOpen={(resolvedPath) => open({ ...local, path: resolvedPath })}
+                />
+              )
+            }
+          }
+          return <span>{alt}</span>
+        },
+        a: ({ href, children }) => {
+          const open = latestRef.current.onOpenArtifact
+          const local = href && open ? parseLocalArtifactHref(href) : null
+          if (local && open) {
+            return (
+              <a
+                href="#artifact"
+                className="artifactLink"
+                title={local.path}
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  open(local)
+                }}
+              >
+                {children}
+              </a>
+            )
+          }
+          if (!href || href.startsWith('#')) {
+            return <span>{children}</span>
+          }
+          return (
+            <a target="_blank" rel="noreferrer" href={href}>
+              {children}
+            </a>
+          )
+        },
+      }),
+      [],
     )
-  const prepared = prepare(text)
-  return (
-    <Markdown
-      remarkPlugins={[gfm, math, remarkMentions]}
-      rehypePlugins={[
-        [katex, { trust: false, maxSize: 20, maxExpand: 1000, strict: 'ignore' }],
-        ...(marks ? [annotate(text, prepared, marks)] : []),
-      ]}
-      skipHtml
-      components={{
-        img: ({ alt }) => <span>{alt}</span>,
-        a: ({ href, children }) => (
-          <a target="_blank" rel="noreferrer" href={href}>
-            {children}
-          </a>
-        ),
-      }}
-    >
-      {prepared}
-    </Markdown>
-  )
-})
+
+    if (raw)
+      return (
+        <div className="sourceText">
+          {segments(text, 0, marks ?? []).map(({ start, ids, value }) =>
+            ids ? (
+              <mark key={start} data-source={start} data-notes={ids}>
+                {value}
+              </mark>
+            ) : (
+              <span key={start} data-source={start}>
+                {value}
+              </span>
+            ),
+          )}
+        </div>
+      )
+    const prepared = prepare(text)
+    return (
+      <Markdown
+        urlTransform={markdownUrlTransform}
+        remarkPlugins={[gfm, math, remarkMentions]}
+        rehypePlugins={[
+          [katex, { trust: false, maxSize: 20, maxExpand: 1000, strict: 'ignore' }],
+          ...(marks?.length ? [annotate(text, prepared, marks)] : marks ? [annotate(text, prepared, marks)] : []),
+        ]}
+        skipHtml
+        components={components}
+      >
+        {prepared}
+      </Markdown>
+    )
+  },
+  (prev, next) =>
+    prev.text === next.text &&
+    prev.raw === next.raw &&
+    prev.artifactRoomId === next.artifactRoomId &&
+    prev.artifactSender === next.artifactSender &&
+    prev.artifactBackend?.id === next.artifactBackend?.id &&
+    prev.artifactBackend?.url === next.artifactBackend?.url &&
+    prev.artifactBackend?.key === next.artifactBackend?.key &&
+    Boolean(prev.onOpenArtifact) === Boolean(next.onOpenArtifact) &&
+    sameMarks(prev.marks, next.marks),
+)

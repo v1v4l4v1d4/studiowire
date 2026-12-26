@@ -162,7 +162,7 @@ func (h *Hub) Handler() http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self'; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
 		if o := r.Header.Get("Origin"); o != "" && o != h.Origin {
 			fail(w, 403, "来源无效")
 			return
@@ -178,7 +178,7 @@ func (h *Hub) static(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.Path, "/")
 	if p == "" {
 		p = "index.html"
-	} else if !strings.HasPrefix(p, "assets/") {
+	} else if !strings.HasPrefix(p, "assets/") && p != "artifact-frame.html" {
 		http.NotFound(w, r)
 		return
 	}
@@ -195,6 +195,9 @@ func (h *Hub) static(w http.ResponseWriter, r *http.Request) {
 		data = bytes.Replace(data, []byte("<head>"), []byte(`<head><meta name="studiowire-hub" content="1">`), 1)
 	} else {
 		w.Header().Set("Cache-Control", "public,max-age=3600")
+		if p == "artifact-frame.html" {
+			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'unsafe-inline' 'unsafe-eval' data: blob: https: http:; frame-ancestors 'self'")
+		}
 	}
 	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(p)))
 	w.Write(data)
@@ -393,7 +396,8 @@ func (h *Hub) proxy(w http.ResponseWriter, r *http.Request, email string) {
 			}
 			kind, _, _ := mime.ParseMediaType(res.Type)
 			switch kind {
-			case "image/jpeg", "image/png", "image/gif", "image/webp":
+			case "image/jpeg", "image/png", "image/gif", "image/webp", "image/svg+xml",
+				"video/mp4", "video/webm", "video/quicktime":
 			default:
 				kind = "application/json"
 			}

@@ -23,11 +23,12 @@ import (
 )
 
 type Request struct {
-	Provider string `json:"provider"`
-	Source   string `json:"source"`
-	Key      string `json:"key,omitempty"`
-	Message  string `json:"message,omitempty"`
-	To       string `json:"to,omitempty"`
+	Provider string   `json:"provider"`
+	Source   string   `json:"source"`
+	Key      string   `json:"key,omitempty"`
+	Message  string   `json:"message,omitempty"`
+	To       string   `json:"to,omitempty"`
+	Images   []string `json:"images,omitempty"`
 }
 
 func Serve(listener net.Listener, s *studio.Service) error {
@@ -60,7 +61,7 @@ func Serve(listener net.Listener, s *studio.Service) error {
 			if strings.TrimSpace(q.Key) == "" {
 				q.Key = uuid.NewString()
 			}
-			data, err = s.FromAgent(q.Provider, q.Source, q.To, q.Key, q.Message)
+			data, err = s.FromAgentWithImages(q.Provider, q.Source, q.To, q.Key, q.Message, q.Images)
 		default:
 			http.NotFound(w, r)
 			return
@@ -122,9 +123,10 @@ func (c Client) CLI(ctx context.Context, operation string, req Request) (string,
 }
 
 type sendInput struct {
-	To      string `json:"to,omitempty" jsonschema:"回复 [User] 时填 user；发给其他 Agent 时填对方 ID（codex、antigravity、dsh）；省略时发给工作室里其他 Agent。"`
-	Message string `json:"message" jsonschema:"消息正文"`
-	Key     string `json:"request_id,omitempty" jsonschema:"可选幂等 ID（1 到 80 个英文数字下划线或连字符），仅在重试同一条消息时传入；省略则自动生成。"`
+	To      string   `json:"to,omitempty" jsonschema:"回复 [User] 时填 user；发给其他 Agent 时填对方 ID（codex、antigravity、dsh）；省略时发给工作室里其他 Agent。"`
+	Message string   `json:"message" jsonschema:"消息正文"`
+	Images  []string `json:"images,omitempty" jsonschema:"可选本机图片路径列表（PNG/JPG/WEBP/GIF，最多 9 张），随消息一并发送。"`
+	Key     string   `json:"request_id,omitempty" jsonschema:"可选幂等 ID（1 到 80 个英文数字下划线或连字符），仅在重试同一条消息时传入；省略则自动生成。"`
 }
 
 func (c Client) MCP(ctx context.Context) error {
@@ -151,7 +153,7 @@ func (c Client) MCP(ctx context.Context) error {
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", InputSchema: schema, Description: i18n.Local("通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。")},
 		func(ctx context.Context, r *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, any, error) {
-			return run(ctx, r, "send", Request{To: in.To, Key: in.Key, Message: in.Message})
+			return run(ctx, r, "send", Request{To: in.To, Key: in.Key, Message: in.Message, Images: in.Images})
 		})
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }

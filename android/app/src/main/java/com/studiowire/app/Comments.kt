@@ -104,9 +104,20 @@ fun NoteList(title: String, notes: List<Note>, detach: ((Note) -> Unit)? = null,
             if (shown.isEmpty()) Text(stringResource(R.string.no_comments), color = Muted)
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 items(shown, key = { it.id }) { note ->
-                    val lines = if (note.line == note.lastLine) note.line.toString() else "${note.line}–${note.lastLine}"
-                    Text(stringResource(if (note.line == note.lastLine) R.string.line_info else R.string.lines_info,
-                        label(note.from), note.message, lines), fontSize = 12.sp,
+                    val metaText = if (note.targetPath.isNotBlank()) {
+                        val fileName = note.targetPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { note.targetPath }
+                        if (note.line > 0) {
+                            val lines = if (note.lastLine > note.line) "${note.line}–${note.lastLine}" else note.line.toString()
+                            stringResource(R.string.file_line_info, fileName, label(note.from), lines, note.message)
+                        } else {
+                            stringResource(R.string.file_kind_info, fileName, label(note.from), note.targetKind.ifBlank { "file" }, note.message)
+                        }
+                    } else {
+                        val lines = if (note.line == note.lastLine) note.line.toString() else "${note.line}–${note.lastLine}"
+                        stringResource(if (note.line == note.lastLine) R.string.line_info else R.string.lines_info,
+                            label(note.from), note.message, lines)
+                    }
+                    Text(metaText, fontSize = 12.sp,
                         color = Muted, modifier = Modifier.padding(vertical = 7.dp))
                     Quote(note.quote, Int.MAX_VALUE)
                     Text(note.text, Modifier.padding(vertical = 9.dp), fontSize = 16.sp, color = Ink)

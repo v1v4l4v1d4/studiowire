@@ -30,7 +30,7 @@ type Packet struct {
 	Body     []byte        `json:"-"`
 }
 
-var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/messages|media/[0-9-]+/[a-zA-Z0-9-]+\.(png|jpe?g|webp|gif))$`)
+var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/(messages|artifact)|media/[0-9-]+/[a-zA-Z0-9-]+\.(png|jpe?g|webp|gif))$`)
 var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|members|messages|comments(/delete)?|name))?$`)
 
 // No arbitrary URLs, request headers, methods, or local administration endpoints.
