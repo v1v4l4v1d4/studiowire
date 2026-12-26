@@ -74,19 +74,26 @@ type codexBridge struct {
 	prefix   string
 	projects bool
 	fresh    map[string]bool
+	waking   map[string]bool
 }
 
 type steerResponse struct {
 	ID     string `json:"id"`
 	Result struct {
-		TurnID  string          `json:"turnId"`
-		Data    json.RawMessage `json:"data"`
-		Project struct {
+		TurnID     string          `json:"turnId"`
+		Data       json.RawMessage `json:"data"`
+		NextCursor string          `json:"nextCursor"`
+		Project    struct {
 			ID    string
 			Roots []struct{ Path string }
 		}
-		Thread struct{ ID, ProjectID, Cwd string }
-		Turn   struct{ ID, Status string }
+		Thread struct {
+			ID, ProjectID, Cwd   string
+			Status               struct{ Type string }
+			Ephemeral            bool
+			CanAcceptDirectInput *bool
+		}
+		Turn struct{ ID, Status string }
 	} `json:"result"`
 	Error *struct {
 		Code int `json:"code"`
@@ -94,7 +101,11 @@ type steerResponse struct {
 }
 
 func newCodexBridge(in io.Writer) *codexBridge {
-	return &codexBridge{in: in, active: make(map[string]string), fresh: make(map[string]bool), pending: make(map[string]chan steerResponse), prefix: "sw-" + uuid.NewString() + "-"}
+	return &codexBridge{
+		in: in, prefix: "sw-" + uuid.NewString() + "-",
+		active: make(map[string]string), fresh: make(map[string]bool),
+		waking: make(map[string]bool), pending: make(map[string]chan steerResponse),
+	}
 }
 
 func (b *codexBridge) write(line []byte) error {

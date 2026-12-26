@@ -14,12 +14,12 @@ import (
 
 const createTimeout = 20 * time.Second
 
-// Never expose a general app-server RPC endpoint. The only lifecycle
-// operations are creating a thread in a registered project and delivering
-// its first message, once, on the relay that created it.
+// Keep the relay limited to specific desktop operations. Callers cannot
+// supply arbitrary RPC methods, history or permission overrides.
 type relayRequest struct {
 	steerRequest
 	Op        string `json:"op"`
+	QueueID   string `json:"queue_id,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
 	Path      string `json:"path,omitempty"`
 }
@@ -39,8 +39,13 @@ func sessionRPC(home string, req relayRequest) relayResult {
 	}
 	defer c.Close()
 	timeout := createTimeout + 2*time.Second
-	if req.Op == "capabilities" {
+	switch req.Op {
+	case "capabilities":
 		timeout = 2 * time.Second
+	case "wake":
+		// The relay may finish loading a large thread after we return the
+		// successful queue receipt to the caller.
+		timeout = 3 * time.Second
 	}
 	c.SetDeadline(time.Now().Add(timeout))
 	var result relayResult
@@ -111,6 +116,8 @@ func (b *codexBridge) sessionRequest(req relayRequest) relayResult {
 	rejected := relayResult{Status: "failed"}
 	uncertain := relayResult{Status: "unknown"}
 	switch req.Op {
+	case "wake":
+		return relayResult{Status: b.wakeQueued(req.Thread, req.QueueID)}
 	case "capabilities":
 		if b.projectSupport() {
 			return relayResult{Status: "ready"}

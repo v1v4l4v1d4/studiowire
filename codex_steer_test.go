@@ -109,10 +109,15 @@ func TestBundledCodexSteer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(home)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 	seen := make(chan bool, 4)
 	release := make(chan struct{})
 	marker := "steer-" + uuid.NewString()
+	cold := "wake-" + uuid.NewString()
+	follow := "follow-" + uuid.NewString()
+	woke := make(chan int, 3)
+	resume := make(chan struct{})
+	interrupt := make(chan struct{})
 	var count atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/responses") {
@@ -124,14 +129,29 @@ func TestBundledCodexSteer(t *testing.T) {
 		if n == 1 && (!bytes.Contains(raw, []byte("sw-project-prompt")) || !bytes.Contains(raw, []byte("studiowire send"))) {
 			t.Error("first model request missing onboarding prompt or reply instructions")
 		}
-		select {
-		case seen <- bytes.Contains(raw, []byte(marker)):
-		case <-ctx.Done():
-			return
+		switch n {
+		case 1, 2:
+			seen <- bytes.Contains(raw, []byte(marker))
+		case 3, 4:
+			if n == 4 && !bytes.Contains(raw, []byte(follow)) {
+				t.Error("follow-up did not reach the woken turn")
+			}
+			woke <- bytes.Count(raw, []byte(cold))
+		case 5:
+			close(interrupt)
+		default:
+			t.Errorf("unexpected extra request %d", n)
 		}
-		if n == 1 {
+		if n == 1 || n == 3 || n == 5 {
+			var gate <-chan struct{}
+			switch n {
+			case 1:
+				gate = release
+			case 3:
+				gate = resume
+			}
 			select {
-			case <-release:
+			case <-gate:
 			case <-ctx.Done():
 				return
 			case <-r.Context().Done():
@@ -164,23 +184,10 @@ stream_max_retries = 0
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, launcher, "-c", "features.code_mode_host=true", "app-server")
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + home, "SW_HELPER=cli", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE=Codex Desktop", "PATH=/usr/bin:/bin", "RUST_LOG=error"}
-	cmd.Stderr = os.Stderr
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { in.Close(); _ = cmd.Wait() }()
-	enc, dec := json.NewEncoder(in), json.NewDecoder(out)
+	var enc *json.Encoder
+	var dec *json.Decoder
+	stop := func() {}
+	defer func() { stop() }()
 	type frame struct {
 		ID     int
 		Method string
@@ -195,11 +202,12 @@ stream_max_retries = 0
 		Result struct {
 			Project struct{ ID string }
 			Data    []struct{ ID, ProjectID, Cwd string }
+			Thread  struct{ Status struct{ Type string } }
 		}
 		Error json.RawMessage
 	}
 	starts := 0
-	var thread, turn, pid, cwd string
+	var thread, turn, completed, pid, cwd string
 	next := func() frame {
 		t.Helper()
 		var f frame
@@ -215,6 +223,9 @@ stream_max_retries = 0
 			if f.Params.ThreadID != thread {
 				t.Fatal("unexpected turn owner", f.Params.ThreadID)
 			}
+		}
+		if f.Method == "turn/completed" {
+			completed = f.Params.Turn.ID
 		}
 		if f.Method == "thread/started" {
 			th := f.Params.Thread
@@ -236,10 +247,32 @@ stream_max_retries = 0
 			}
 		}
 	}
-	call(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "studiowire_test", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}})
-	if err := enc.Encode(map[string]string{"method": "initialized"}); err != nil {
-		t.Fatal(err)
+	launch := func() {
+		t.Helper()
+		stop()
+		cmd := exec.CommandContext(ctx, launcher, "-c", "features.code_mode_host=true", "app-server")
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + home, "SW_HELPER=cli", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE=Codex Desktop", "PATH=/usr/bin:/bin", "RUST_LOG=error"}
+		cmd.Stderr = os.Stderr
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		stop = func() { in.Close(); _ = cmd.Wait() }
+		enc, dec = json.NewEncoder(in), json.NewDecoder(out)
+		call(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "studiowire_test", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}})
+		if err := enc.Encode(map[string]string{"method": "initialized"}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	launch()
 	base, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
@@ -327,4 +360,62 @@ stream_max_retries = 0
 	if len(c.Sessions) != 1 || c.Sessions[0].ID != thread || c.Sessions[0].ProjectID != pid {
 		t.Fatalf("wrong index %+v", c)
 	}
+
+	// Reproduce a desktop restart without ever selecting the conversation.
+	id := map[string]string{"threadId": thread}
+	status := func() string { return call(10, "thread/read", id).Result.Thread.Status.Type }
+	launch()
+	l.CodexBin = bin
+	if got := status(); got != "notLoaded" {
+		t.Fatal("expected cold thread", got)
+	}
+	queued := l.Deliver("codex", thread, "user", cold)
+	if queued.Status != "queued" {
+		t.Fatal(queued)
+	}
+	select {
+	case copies := <-woke:
+		if copies != 1 {
+			t.Fatalf("cold message copies: %d", copies)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatalf("still waiting for cold queue, status %s", status())
+	}
+	if receipt := l.Deliver("codex", thread, "user", follow); receipt.Status != "accepted" {
+		t.Fatal("steer after wake", receipt)
+	}
+	close(resume)
+	for next().Method != "turn/completed" {
+	}
+	if starts != 2 || count.Load() != 4 || len(call(11, "thread/queue/list", id).Result.Data) != 0 {
+		t.Fatalf("wake: starts %d, requests %d", starts, count.Load())
+	}
+	t.Log("cold queue delivered once and next message steered into the same turn")
+
+	// Interrupt a real turn, then simulate another restart and send again.
+	if result := l.Deliver("codex", thread, "user", "idle"); result.Status != "queued" {
+		t.Fatal(result)
+	}
+	for next().Method != "turn/started" {
+	}
+	select {
+	case <-interrupt:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	call(14, "thread/queue/add", map[string]any{
+		"threadId": thread, "clientUserMessageId": uuid.NewString(),
+		"input": []map[string]string{{"type": "text", "text": "preserve this queued item"}},
+	})
+	call(12, "turn/interrupt", map[string]string{"threadId": thread, "turnId": turn})
+	for completed != turn {
+		next()
+	}
+	launch()
+	pending := l.Deliver("codex", thread, "user", "do not restart an interrupted turn")
+	remaining := call(13, "thread/queue/list", id).Result.Data
+	if pending.Status != "queued" || len(remaining) != 2 || remaining[1].ID != pending.Detail || status() != "notLoaded" || count.Load() != 5 {
+		t.Fatalf("interrupted thread resumed: %+v %+v", pending, remaining)
+	}
+	t.Log("interrupted thread remained unloaded with its message queued")
 }

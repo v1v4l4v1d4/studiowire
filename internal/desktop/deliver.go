@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,7 +182,14 @@ func (l *Local) deliverCodex(id, body string) studio.Receipt {
 	if len(match) != 3 || string(match[2]) != id || !valid(string(match[1])) {
 		return unknown()
 	}
-	return studio.Receipt{Status: "queued", Detail: string(match[1])}
+	// Queue owns the only copy. A missing or older relay, a lost reply or
+	// a failed resume must never cause a retry of the message itself.
+	queuedID := string(match[1])
+	wake := sessionRPC(l.CodexHome, relayRequest{Op: "wake", steerRequest: steerRequest{Thread: id}, QueueID: queuedID})
+	if wake.Status != "" && wake.Status != "skipped" {
+		log.Printf("Codex wake %s for queued item %s (thread %s)", wake.Status, queuedID, id)
+	}
+	return studio.Receipt{Status: "queued", Detail: queuedID}
 }
 
 var queuePattern = regexp.MustCompile(`Queued message ([a-f0-9-]+) for thread ([a-f0-9-]+)`)

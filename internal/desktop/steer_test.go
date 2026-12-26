@@ -63,9 +63,17 @@ echo "Queued message 00000000-0000-4000-8000-000000000007 for thread $3"
 	b.consume(boundary("started", thread, "first"))
 	b.consume(boundary("started", thread, "next"))
 	b.consume(boundary("completed", thread, "first"))
-	if r := local.Deliver("codex", other, "user", "idle"); r.Status != "queued" {
-		t.Fatal(r)
+	queueIdle := func(id string) {
+		t.Helper()
+		done := make(chan studio.Receipt, 1)
+		go func() { done <- local.Deliver("codex", id, "user", "idle") }()
+		reply := expectWakeRPC(t, w, b, "thread/read", id)
+		reply(fmt.Sprintf(`{"thread":{"id":%q,"status":{"type":"idle"}}}`, id))
+		if r := <-done; r.Status != "queued" || r.Detail != "00000000-0000-4000-8000-000000000007" || len(w) != 0 {
+			t.Fatal("idle delivery", r)
+		}
 	}
+	queueIdle(other)
 	cases := []struct{ from, reply, want string }{
 		{"user", `"result":{"turnId":"next"}`, "accepted"},
 		{"antigravity", `"result":{"turnId":"next"}`, "accepted"},
@@ -105,9 +113,7 @@ echo "Queued message 00000000-0000-4000-8000-000000000007 for thread $3"
 		}
 	}
 	b.consume(boundary("completed", thread, "next"))
-	if r := local.Deliver("codex", thread, "user", "done"); r.Status != "queued" {
-		t.Fatal(r)
-	}
+	queueIdle(thread)
 	calls, err := os.ReadFile(filepath.Join(h, "calls"))
 	if err != nil || string(calls) != other+"\n"+thread+"\n"+thread+"\n" {
 		t.Fatalf("unexpected queue calls %q %v", calls, err)
