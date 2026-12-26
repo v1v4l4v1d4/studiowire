@@ -13,8 +13,82 @@ import { dirname, join } from 'node:path'
 export const name = 'studiowire-bridge'
 export const inject = ['tools', 'sessionController', 'workspaceRegistry']
 
-const VERSION = '1.0.0'
+const VERSION = '1.1.0'
 const MAX_BODY = 64 * 1024
+const TURN_ERROR_DETAIL = '最近回合执行失败'
+const WORKING_FALLBACK_TTL_MS = 30 * 60 * 1000
+const FAILED_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000
+
+function createTurnTracker() {
+  return {
+    workingTurns: new Map(),
+    failedTurns: new Map(),
+    endedTurns: new Map(),
+    readEpoch: 0,
+  }
+}
+
+// DSH emits session/event with (session, event). turn/start and turn/end are
+// durable event envelopes; error is the only failed turn outcome. Epochs let a
+// catalog read distinguish events that arrived while its list() call was in
+// flight from older tracker entries that can be reconciled against the list.
+function recordSessionEvent(tracker, session, event) {
+  const sid = session?.id
+  if (!tracker || !sid || !event) return
+  const epoch = tracker.readEpoch
+  if (event.type === 'turn/start') {
+    const turn = typeof event.data?.turn === 'number' ? event.data.turn : null
+    tracker.workingTurns.set(sid, { turn, epoch, at: Date.now(), live: false })
+    tracker.failedTurns.delete(sid)
+    tracker.endedTurns.delete(sid)
+  } else if (event.type === 'turn/end') {
+    const turn = event.data?.turn
+    const current = tracker.workingTurns.get(sid)
+    if (current && typeof turn === 'number' && typeof current.turn === 'number' && turn < current.turn) return
+    tracker.workingTurns.delete(sid)
+    const error = event.data?.reason?.kind === 'error'
+    tracker.endedTurns.set(sid, { epoch, at: Date.now(), error })
+    if (error) tracker.failedTurns.set(sid, { epoch, at: Date.now(), detail: TURN_ERROR_DETAIL })
+    else tracker.failedTurns.delete(sid)
+  }
+}
+
+function resolveSessionState(id, row, tracker, readEpoch, now) {
+  const liveRunning = row?.running === true
+  let working = tracker.workingTurns.get(id)
+  if (working) {
+    if (liveRunning) {
+      working.live = true
+    } else if (working.epoch < readEpoch && (working.live || row?.agentAvailable === false)) {
+      // The list snapshot is newer than this turn and no live agent is running:
+      // the turn/end event was missed (or the session detached). Reconcile it.
+      tracker.workingTurns.delete(id)
+      working = undefined
+    } else if (now - working.at > WORKING_FALLBACK_TTL_MS) {
+      tracker.workingTurns.delete(id)
+      working = undefined
+    }
+  }
+  let ended = tracker.endedTurns.get(id)
+  if (ended && ended.epoch < readEpoch) {
+    tracker.endedTurns.delete(id)
+    ended = undefined
+  }
+  let failed = tracker.failedTurns.get(id)
+  if (failed && now - failed.at > FAILED_FALLBACK_TTL_MS) {
+    tracker.failedTurns.delete(id)
+    failed = undefined
+  }
+  if (ended) {
+    // The turn ended while this list request was in flight; the event is newer
+    // than the summary snapshot.
+    if (ended.error) return { state: 'error', state_detail: failed?.detail || TURN_ERROR_DETAIL }
+    return { state: 'idle' }
+  }
+  if (liveRunning || working) return { state: 'working' }
+  if (failed) return { state: 'error', state_detail: failed.detail || TURN_ERROR_DETAIL }
+  return { state: 'idle' }
+}
 
 function defaultSocket() {
   const home = process.env.STUDIOWIRE_HOME || join(homedir(), '.local', 'share', 'studiowire')
@@ -31,11 +105,19 @@ function normalizeTitle(value) {
   return clean || '未命名对话'
 }
 
-async function readCatalog(ctx, failedTurns = new Map()) {
+async function readCatalog(ctx, tracker = createTurnTracker()) {
+  const readEpoch = ++tracker.readEpoch
   const registry = ctx.workspaceRegistry
   const archived = new Set(registry.archivedSessionIds || [])
   const summary = await ctx.sessionController.list({}, timeout(10_000))
   const rows = new Map((summary?.items || []).map((item) => [item.sessionId, item]))
+  const now = Date.now()
+  // Fallback cleanup for sessions that disappeared without a disposal event.
+  for (const map of [tracker.workingTurns, tracker.failedTurns, tracker.endedTurns]) {
+    for (const id of map.keys()) {
+      if (!rows.has(id)) map.delete(id)
+    }
+  }
   const projects = []
   const sessions = []
   for (const workspace of registry.list()) {
@@ -55,13 +137,15 @@ async function readCatalog(ctx, failedTurns = new Map()) {
       if (row.blank === true) continue
       if (row.origin === 'subagent' || row.origin === 'side' || row.parentSessionId) continue
       const path = row.cwd || root
+      const live = resolveSessionState(id, row, tracker, readEpoch, now)
       const session = {
         id,
         project_id: workspace.id,
         project: workspace.title,
         path,
         title: normalizeTitle(row.projections?.values?.title),
-        state: row.running === true ? 'working' : failedTurns.get(id) ? 'error' : 'idle',
+        state: live.state,
+        ...(live.state === 'error' ? { state_detail: live.state_detail } : {}),
       }
       list.push(session)
       sessions.push(session)
@@ -147,7 +231,7 @@ function writeJSON(res, status, value) {
   res.end(raw)
 }
 
-function startServer(ctx, socketPath, failedTurns = new Map()) {
+function startServer(ctx, socketPath, tracker = createTurnTracker()) {
   mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 })
   if (existsSync(socketPath)) {
     try {
@@ -164,7 +248,7 @@ function startServer(ctx, socketPath, failedTurns = new Map()) {
         return
       }
       if (req.method === 'GET' && url.pathname === '/catalog') {
-        writeJSON(res, 200, await readCatalog(ctx, failedTurns))
+        writeJSON(res, 200, await readCatalog(ctx, tracker))
         return
       }
       if (req.method === 'POST' && url.pathname === '/create') {
@@ -326,22 +410,29 @@ function registerTools(ctx, agentSocket) {
 }
 
 export function apply(ctx, config = {}) {
-  const failedTurns = new Map()
+  const tracker = createTurnTracker()
   if (typeof ctx.on === 'function') {
-    ctx.on('session/event', (session, event) => {
+    const options = { global: true }
+    ctx.on('session/event', (session, event) => recordSessionEvent(tracker, session, event), options)
+    ctx.on('session/disposed', (session) => {
       const sid = session?.id
-      if (!sid || !event) return
-      if (event.type === 'turn/start') failedTurns.delete(sid)
-      else if (event.type === 'turn/end') {
-        if (event.data?.reason?.kind === 'error') failedTurns.set(sid, true)
-        else failedTurns.delete(sid)
+      if (!sid) return
+      tracker.workingTurns.delete(sid)
+      tracker.failedTurns.delete(sid)
+      tracker.endedTurns.delete(sid)
+    }, options)
+    ctx.on('agent/disposed', (payload) => {
+      const sid = payload?.agent?.id ?? payload?.id
+      if (sid) {
+        tracker.workingTurns.delete(sid)
+        tracker.endedTurns.delete(sid)
       }
-    })
+    }, options)
   }
   const socketPath = typeof config?.socketPath === 'string' && config.socketPath
     ? config.socketPath
     : defaultSocket()
   const agentSocket = join(dirname(socketPath), 'agent.sock')
-  ctx.effect(() => startServer(ctx, socketPath, failedTurns), 'studiowire-bridge: local socket')
+  ctx.effect(() => startServer(ctx, socketPath, tracker), 'studiowire-bridge: local socket')
   registerTools(ctx, agentSocket)
 }

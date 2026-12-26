@@ -168,4 +168,59 @@ func TestCodexRolloutLifecycleAndCache(t *testing.T) {
 	if state, _ := codexRolloutState(filepath.Join(dir, "missing.jsonl")); state != studio.StateIdle {
 		t.Fatalf("missing rollout: %s", state)
 	}
+
+	// Multi-MB active turns (>2 MiB of tool outputs / reasoning / world_state
+	// after task_started, and even turns exceeding rolloutMaxTail) must still
+	// report StateWorking until task_complete arrives.
+	longPath := filepath.Join(dir, "long-turn.jsonl")
+	f, err := os.Create(longPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(startedLine + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	midTurnLine := `{"type":"response_item","payload":{"type":"reasoning","encrypted_content":"` + strings.Repeat("x", 32768) + `"}}` + "\n"
+	for written := 0; written < 4<<20; written += len(midTurnLine) {
+		if _, err := f.WriteString(midTurnLine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := codexRolloutState(longPath); state != studio.StateWorking {
+		t.Fatalf("4 MiB active turn should be working, got %s", state)
+	}
+	// Exceed rolloutMaxTail (16 MiB) without any terminal event: mid-turn activity
+	// + fresh mtime keeps reporting StateWorking, then flips to StateIdle once
+	// task_complete is appended.
+	f, err = os.OpenFile(longPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for written := 0; written < 13<<20; written += len(midTurnLine) {
+		if _, err := f.WriteString(midTurnLine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := codexRolloutState(longPath); state != studio.StateWorking {
+		t.Fatalf("17 MiB active turn exceeding rolloutMaxTail should stay working, got %s", state)
+	}
+	f, err = os.OpenFile(longPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := codexRolloutState(longPath); state != studio.StateIdle {
+		t.Fatalf("17 MiB turn after task_complete should become idle, got %s", state)
+	}
 }

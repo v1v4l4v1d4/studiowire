@@ -32,7 +32,7 @@ function makeHarness(dir, overrides = {}) {
   const tools = new Map()
   const cleanups = []
   const listeners = new Map()
-  const state = { running: overrides.running === true }
+  const state = { running: overrides.running === true, agentAvailable: overrides.agentAvailable !== false, present: true }
   const calls = { created: [], prompts: [], promptedSignals: [] }
   const project = '6123728b-72b1-442b-847a-4c386503cfe9'
   const ws = { id: project, title: 'studiowire', defaultEnvironmentId: 'env-1', sessionIds: ['session-live', 'session-archived', 'session-sub', 'session-side', 'session-blank'] }
@@ -49,13 +49,14 @@ function makeHarness(dir, overrides = {}) {
     tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     sessionController: {
       async list() {
-        return { items: [
-          { sessionId: 'session-live', cwd: '/work/proj', running: state.running, projections: { values: { title: '已命名对话' } } },
+        const items = [
+          ...(state.present ? [{ sessionId: 'session-live', cwd: '/work/proj', running: state.running, agentAvailable: state.agentAvailable, projections: { values: { title: '已命名对话' } } }] : []),
           { sessionId: 'session-archived', cwd: '/work/proj', projections: { values: { title: '归档' } } },
           { sessionId: 'session-sub', cwd: '/work/proj', parentSessionId: 'session-live', projections: { values: { title: '子对话' } } },
           { sessionId: 'session-side', cwd: '/work/proj', origin: 'side', projections: { values: { title: '侧边对话' } } },
           { sessionId: 'session-blank', cwd: '/work/proj', blank: true, projections: { values: { title: 'New Session' } } },
-        ] }
+        ]
+        return { items }
       },
       async create(req) {
         calls.created.push(req)
@@ -89,6 +90,7 @@ test('catalog, create and deliver through the local bridge', async () => {
     const health = await call(socketPath, 'GET', '/health')
     assert.equal(health.status, 200)
     assert.equal(health.body.ok, true)
+    assert.equal(health.body.version, '1.1.0')
     const catalog = await call(socketPath, 'GET', '/catalog')
     assert.equal(catalog.status, 200)
     assert.equal(catalog.body.projects.length, 1)
@@ -203,33 +205,84 @@ test('runtime state follows running rows and session turn events', async () => {
   try {
     apply(h.ctx, { socketPath })
     await waitFor(() => existsSync(socketPath))
-    const catalogState = async () => {
+    const catalogLive = async () => {
       const catalog = await call(socketPath, 'GET', '/catalog')
       assert.equal(catalog.status, 200)
-      return catalog.body.sessions[0].state
+      return catalog.body.sessions[0]
     }
+    const catalogState = async () => (await catalogLive()).state
+    const event = (type, data, id = 'session-live') => h.ctx.emit('session/event', { id }, { type, data })
     assert.equal(await catalogState(), 'idle')
+    assert.equal('state_detail' in (await catalogLive()), false)
+    // sessionController.list().items[].running is the live source from DSH.
     h.state.running = true
-    assert.equal(await catalogState(), 'working')
+    const live = await catalogLive()
+    assert.equal(live.state, 'working')
+    assert.equal('state_detail' in live, false)
+    // Top-level sessions[] and projects[].sessions[] carry identical state.
+    const both = (await call(socketPath, 'GET', '/catalog')).body
+    assert.deepEqual(both.projects[0].sessions[0].state, both.sessions[0].state)
     h.state.running = false
     assert.equal(await catalogState(), 'idle')
-    // A turn that ends in error marks the session as error even when idle.
-    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/start' })
-    assert.equal(await catalogState(), 'idle')
+
+    // A turn/start event tracks the turn immediately, even before a list
+    // refresh observes the live agent status.
+    event('turn/start', { turn: 1 })
+    assert.equal(await catalogState(), 'working')
     h.state.running = true
-    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { reason: { kind: 'error' } } })
-    // running still wins while the session row reports active work.
+    assert.equal(await catalogState(), 'working')
+    // Fallback cleanup: the live list is authoritative once a previously
+    // confirmed turn disappears without a turn/end event.
+    h.state.running = false
+    assert.equal(await catalogState(), 'idle')
+    h.ctx.emit('session/disposed', { id: 'session-live' })
+
+    // A live row wins over a remembered failed turn until a new turn starts.
+    h.state.running = true
+    event('turn/start', { turn: 1 })
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { message: 'provider failed', code: 'UNKNOWN' } } } })
     assert.equal(await catalogState(), 'working')
     h.state.running = false
-    assert.equal(await catalogState(), 'error')
-    // Starting the next turn clears the previous error.
-    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/start' })
+    const failed = await catalogLive()
+    assert.equal(failed.state, 'error')
+    assert.equal(failed.state_detail, '最近回合执行失败')
+    assert.equal((await catalogLive()).state, 'error')
+    // Starting the next turn clears the previous error and tracks it afresh.
+    event('turn/start', { turn: 2 })
+    const recovered = await catalogLive()
+    assert.equal(recovered.state, 'working')
+    assert.equal('state_detail' in recovered, false)
+    h.state.running = true
+    assert.equal(await catalogState(), 'working')
+    // A stale end event from an older turn must not clear the active turn.
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } })
+    assert.equal(await catalogState(), 'working')
+    // A completed turn with no newer work returns to idle.
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+    h.state.running = false
     assert.equal(await catalogState(), 'idle')
-    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    assert.equal('state_detail' in (await catalogLive()), false)
+
+    // Non-error terminal reasons clear a previous failure, and events without
+    // a session or unrelated event names are ignored safely.
+    event('turn/start', { turn: 3 })
+    h.ctx.emit('session/event', { id: 'session-live' }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } })
     assert.equal(await catalogState(), 'idle')
-    // Events without a session or unrelated event names are ignored safely.
     h.ctx.emit('session/event', undefined, { type: 'turn/end', data: { reason: { kind: 'error' } } })
     h.ctx.emit('session/event', { id: 'session-live' }, { type: 'message/delta' })
+    assert.equal(await catalogState(), 'idle')
+
+    // Disposal clears working/error state; a row that vanishes from list()
+    // also prunes tracker entries so a reattached idle session is not stale.
+    event('turn/start', { turn: 4 })
+    assert.equal(await catalogState(), 'working')
+    h.ctx.emit('agent/disposed', { agent: { id: 'session-live' } })
+    assert.equal(await catalogState(), 'idle')
+    event('turn/start', { turn: 5 })
+    assert.equal(await catalogState(), 'working')
+    h.state.present = false
+    assert.equal((await call(socketPath, 'GET', '/catalog')).body.sessions.length, 0)
+    h.state.present = true
     assert.equal(await catalogState(), 'idle')
   } finally {
     for (const cleanup of h.cleanups) cleanup()
