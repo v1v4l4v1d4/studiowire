@@ -104,7 +104,7 @@ export function AgentPicker({
   const allProjects = projectsFor(info)
   const visibleProjects = allProjects
     .map((proj) => {
-      if (!canCreate && proj.sessions.length === 0) return null
+      if ((!canCreate || proj.existing_only) && proj.sessions.length === 0) return null
       const projMatches = !query || [proj.name, proj.path].join(' ').toLowerCase().includes(query)
       const matchedSessions = projMatches
         ? proj.sessions
@@ -174,7 +174,7 @@ export function AgentPicker({
                   </span>
                   <span className="projectCount">{proj.sessions.length}</span>
                 </button>
-                {canCreate && (
+                {canCreate && !proj.existing_only && (
                   <button
                     type="button"
                     className={'newProjectBtn ' + (isNewSelected ? 'selected' : '')}

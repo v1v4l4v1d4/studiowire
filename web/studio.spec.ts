@@ -84,7 +84,12 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
     // Create a room on backend 1 (22308, both Codex & Antigravity online) via Project -> Session tree.
     await page.getByRole('button', { name: '创建工作室' }).click()
     await page.getByLabel('工作室名称').fill('Alpha 工作室')
+    const codexPicker = page.locator('dialog[open] .picker.codex')
+    await expect(codexPicker.locator('.newProjectBtn')).toHaveCount(1)
+    await codexPicker.locator('.projectNode', { hasText: 'emptyproj' }).locator('.newProjectBtn').click()
+    await expect(page.getByLabel('初始 Prompt')).toBeVisible()
     await page.getByRole('button', { name: '会话 n1-c1 n1-c1', exact: true }).click()
+    await expect(page.getByLabel('初始 Prompt')).toHaveCount(0)
     await page.locator('dialog[open] .agentBookmark[data-agent="antigravity"]').click()
     await page.getByRole('button', { name: '会话 n1-a1 n1-a1', exact: true }).click()
     await page.getByRole('button', { name: '完成创建' }).click()

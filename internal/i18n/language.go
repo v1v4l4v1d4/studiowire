@@ -225,4 +225,12 @@ var english = map[string]string{
 	"已存在不同的 studiowire Sidecar 配置，未覆盖":        "Found an unrelated studiowire Sidecar configuration; left unchanged.",
 	"自动安装后台服务目前仅支持 macOS launchd，请直接运行 studiowire serve": "Automatic background service setup currently requires macOS launchd. Run studiowire serve directly.",
 	"原进程仍在退出，请查看服务日志": "The previous service process is still shutting down. Check the service logs.",
+
+	"启动支持 Steer 的 Codex 桌面端":                        "Launch the Codex desktop app with steering",
+	"Codex 新建对话：已就绪":                                "Codex session creation: ready",
+	"Codex 新建对话：不可用，请检查桌面端版本或重启连接":                  "Codex session creation: unavailable. Check the desktop version or restart the connection.",
+	"未确认 Codex 新建结果，请先核对桌面端":                        "Codex did not confirm creation. Check the desktop app before retrying.",
+	"无法创建 Codex 会话，请检查桌面端连接和项目目录":                   "Could not create the Codex session. Check the desktop connection and project directory.",
+	"Codex 首轮未启动，请检查桌面端中的新会话":                       "The first Codex turn did not start. Check the new session in the desktop app.",
+	"尚未连接 Steer，请完全退出 ChatGPT 后执行 studiowire codex": "Steering is unavailable. Quit ChatGPT completely and run studiowire codex.",
 }

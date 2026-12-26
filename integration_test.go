@@ -28,23 +28,24 @@ import (
 
 type delivery struct{ to, id, from, body string }
 type fake struct {
-	mu         sync.Mutex
-	sent       []delivery
-	createdSeq int
-	extraCodex []studio.Session
-	extraAgy   []studio.Session
-	extraDsh   []studio.Session
-	project    string
-	prefix     string
-	sidecarOff bool
-	onDeliver  func(to, id, from, body string)
+	mu          sync.Mutex
+	sent        []delivery
+	createdSeq  int
+	extraCodex  []studio.Session
+	extraAgy    []studio.Session
+	extraDsh    []studio.Session
+	project     string
+	prefix      string
+	sidecarOff  bool
+	codexCreate bool
+	onDeliver   func(to, id, from, body string)
 }
 
 func (d *fake) Ready() bool { return !d.sidecarOff }
 func (d *fake) CreateSession(provider, projectID, path string) (studio.Session, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if provider == studio.Codex {
+	if provider == studio.Codex && !d.codexCreate {
 		return studio.Session{}, fmt.Errorf("Codex 仅支持选择已有会话")
 	}
 	if provider == studio.Agy && d.sidecarOff {
@@ -111,8 +112,8 @@ func (d *fake) Sessions() studio.Catalog {
 	allA := append(append([]studio.Session(nil), extraA...), aList...)
 	allD := append(append([]studio.Session(nil), extraD...), dList...)
 	return studio.Catalog{Agents: []studio.AgentCatalog{
-		{ID: studio.Codex, Label: "Codex", Available: true, Sessions: allC, Projects: []studio.Project{
-			{ID: cpID, Name: proj, Path: "/work/" + proj, Sessions: filterProj(cList, extraC, cpID)},
+		{ID: studio.Codex, Label: "Codex", Available: true, CanCreate: d.codexCreate, Sessions: allC, Projects: []studio.Project{
+			{ID: cpID, Name: proj, Path: "/work/" + proj, Sessions: filterProj(cList, extraC, cpID), ExistingOnly: d.codexCreate},
 			{ID: p + "proj-c-empty", Name: "emptyproj", Path: "/work/emptyproj", Sessions: filterProj(nil, extraC, p+"proj-c-empty")},
 		}},
 		{ID: studio.Agy, Label: "Antigravity", CanCreate: true, Available: true, Sessions: allA, Projects: []studio.Project{
@@ -155,6 +156,47 @@ func fixture(t *testing.T) (*studio.Service, *fake) {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s, d
+}
+
+func TestCodexProjectMembership(t *testing.T) {
+	s, d := fixture(t)
+	d.codexCreate = true
+	h := console.HTTP("0.0.0.0:0", "secret", s)
+	post := func(path, payload string, want int) studio.Room {
+		t.Helper()
+		r := ut.PerformRequest(h.Engine, "POST", "/api/rooms"+path, &ut.Body{Body: strings.NewReader(payload), Len: len(payload)},
+			ut.Header{Key: "X-StudioWire", Value: "1"}, ut.Header{Key: "Authorization", Value: "Bearer secret"})
+		if r.Code != want {
+			t.Fatalf("response %d: %s", r.Code, r.Body.String())
+		}
+		var room studio.Room
+		if want == 200 && json.Unmarshal(r.Body.Bytes(), &room) != nil {
+			t.Fatal(r.Body.String())
+		}
+		return room
+	}
+	post("", `{"members":{"codex":{"project_id":"proj-c"}}}`, 400)
+	room := post("", `{"members":{"antigravity":{"session_id":"a1"}}}`, 200)
+	d.onDeliver = func(to, id, from, body string) {
+		peer, err := s.Peer(to, id)
+		if err != nil || peer.ID != room.ID || to != "codex" || from != "user" || !strings.HasSuffix(body, "initial-codex") || peer.Members[studio.Agy].ID != "a1" {
+			t.Errorf("onboarding before binding: %#v %s %s %v", peer, to, body, err)
+		}
+	}
+	change := `{"changes":{"codex":{"project_id":"proj-c-empty"}},"initial_prompt":"initial-codex"}`
+	saved := post("/"+room.ID+"/members", change, 200)
+	if saved.Members[studio.Codex].ProjectID != "proj-c-empty" || len(d.sent) != 1 || d.createdSeq != 1 {
+		t.Fatalf("saved %+v deliveries %+v", saved, d.sent)
+	}
+	replacement := post("/"+room.ID+"/members", change, 200)
+	if len(d.sent) != 2 || d.sent[0].id == d.sent[1].id || replacement.Members[studio.Codex].ID != d.sent[1].id {
+		t.Fatalf("onboarding delivered to old session %+v", d.sent)
+	}
+	d.codexCreate = false
+	post("/"+room.ID+"/members", change, 400)
+	if d.createdSeq != 2 || len(d.sent) != 2 {
+		t.Fatal("stale capability created or sent a message")
+	}
 }
 
 func TestWebAPI(t *testing.T) {
@@ -403,7 +445,7 @@ func TestCrossOriginAndLocalAuth(t *testing.T) {
 
 // Run the real Cobra binary inside the test executable, including stdio MCP.
 func TestMain(m *testing.M) {
-	if os.Getenv("SW_HELPER") == "cli" {
+	if os.Getenv("SW_HELPER") == "cli" || (len(os.Args) == 3 && os.Args[1] == "codex-relay") {
 		main()
 		os.Exit(0)
 	}
@@ -654,9 +696,10 @@ func TestBrowserFixture(t *testing.T) {
 	}
 	openNode := func(name, project, prefix string, sidecarOff bool) *studio.Service {
 		s, err := studio.Open(filepath.Join(t.TempDir(), name), &fake{
-			project:    project,
-			prefix:     prefix,
-			sidecarOff: sidecarOff,
+			project:     project,
+			prefix:      prefix,
+			codexCreate: name == "alpha",
+			sidecarOff:  sidecarOff,
 		})
 		if err != nil {
 			t.Fatal(err)

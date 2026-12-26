@@ -18,6 +18,12 @@ The web app follows the browser's primary language. Android follows the device l
    `studiowire up` configures detected desktop agents (Codex, Antigravity, DSH), starts the background `launchd` service, and opens your browser to connect your Mac to [console.sophist.dev](https://console.sophist.dev/) (or pass `--token <code >` from **Add node**, `--hub <url>` for a self-hosted Hub, or `--local` for local-only mode at [http://localhost:12307/](http://localhost:12307/)). See the [privacy policy](https://sophist.dev/privacy/) before connecting a node.
 2. Sign in with the same account on the web or in the [Android app](android/README.md). Open the sidebar and select the node name to switch machines. Check local status anytime with `studiowire status`.
 
+### Steer a running Codex turn on macOS
+
+After your work finishes, quit ChatGPT with ⌘Q and run `studiowire codex`. Check for `Codex: Steer` in `studiowire status`. Use this command each time you start the app after quitting. Starting from the Dock uses Queue.
+
+The launcher connects a local relay to the desktop's own app-server. StudioWire sends new messages to the active turn of the selected thread. It queues messages when the thread is idle, the relay is unavailable or Codex rejects a stale turn. If confirmation is lost, check the conversation before resending. StudioWire marks the result as unknown and skips automatic retries.
+
 ## Work in a studio
 
 ### Choose sessions
@@ -26,11 +32,13 @@ Select **Create studio** and switch between the agent tabs. Expand a project or 
 
 | Agent | Choose an existing session | Start a new session in a registered project |
 | --- | --- | --- |
-| Codex | Yes | No |
+| Codex | Yes | Yes, when `studiowire status` shows `Codex session creation: ready` |
 | Antigravity | Yes | Yes |
 | DSH | Yes | Yes |
 
 For a new session, select **New session** next to the project, even if it has no active sessions. You can add an initial prompt. StudioWire sends a short collaboration hint with that prompt and updates the session title when the desktop app generates it.
+
+For Codex, start ChatGPT with `studiowire codex` after installing or upgrading the node. The relay checks the desktop's project API. Only registered projects with an available working directory allow creation. StudioWire binds the new thread to the studio before starting its first turn on the same desktop connection. Older relays still support Steer for existing sessions.
 
 Open **…** to manage the studio. You can rename it, copy session IDs, add, replace or remove members, then save the changes together. On the web you can also double-click the studio title to rename it. The member count includes you.
 
@@ -118,7 +126,7 @@ DSH loads the plugin immediately. Check the DSH tab in the studio editor. Disabl
 | Codex CLI | `CODEX_THREAD_ID` | Local `agent.sock` |
 | Antigravity MCP | `_meta["antigravity.google/conversation_id"]` | Local `agent.sock` |
 | DSH tools | Session ID from the tool call | DSH plugin → `agent.sock` |
-| Web or Android | Studio and selected recipients | Codex queue, Antigravity Sidecar `--as-user` or DSH `/deliver` |
+| Web or Android | Studio and selected recipients | Codex Steer or Queue, Antigravity Sidecar `--as-user` or DSH `/deliver` |
 | Agent replying to `user` | Sender's studio | Timeline only, with status `posted` |
 
 - **Desktop adapters.** `internal/desktop` reads the local Codex `~/.codex/state_*.sqlite` and Antigravity `~/.gemini/antigravity/conversation_summaries.db` indexes in read-only mode and queries DSH over its socket. StudioWire keeps project and session snapshots and refreshes titles from the desktop catalogs.
@@ -140,5 +148,7 @@ go test -race -count=1 ./...
 ```
 
 Tests exercise the HTTP handlers, CLI, MCP over stdio, SQLite migrations, DSH sockets and tools, Sidecar scripts and browser workflows. They use temporary data and simulated desktop delivery. Browser tests use ports 22307–22312 and cover language selection, Hub sign-in, node switching, forwarding, studio membership, attachments and comments.
+
+Set `SW_TEST_CODEX_BIN` to an absolute Codex executable path and run `go test -run TestBundledCodexSteer -count=1 .` to test an active turn with an isolated home and a local model fixture.
 
 For a live check, send Codex a unique marker and ask it to have Antigravity send a reply through `studio_send`. Check both desktop sessions and the studio timeline. Repeat with different sessions in the same directory and compare the IDs and histories. To check DSH, create a session with an initial prompt asking it to reply to `user`. Archive the test studios when finished.

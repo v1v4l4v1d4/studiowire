@@ -1,0 +1,257 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/google/uuid"
+	"github.com/v1v4l4v1d4/studiowire/internal/console"
+	"github.com/v1v4l4v1d4/studiowire/internal/desktop"
+	"github.com/v1v4l4v1d4/studiowire/internal/setup"
+	"github.com/v1v4l4v1d4/studiowire/internal/studio"
+)
+
+// Use the actual Codex runtime with an isolated HOME and a local Responses
+// fixture. Verify model input and turn boundaries, not just the RPC receipt.
+func TestBundledCodexSteer(t *testing.T) {
+	bin := os.Getenv("SW_TEST_CODEX_BIN")
+	if bin == "" {
+		t.Skip("set SW_TEST_CODEX_BIN to a Codex executable")
+	}
+	home, err := os.MkdirTemp("/tmp", "sw-steer-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	seen := make(chan bool, 4)
+	release := make(chan struct{})
+	marker := "steer-" + uuid.NewString()
+	var count atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/responses") {
+			http.NotFound(w, r)
+			return
+		}
+		n := count.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		if n == 1 && (!bytes.Contains(raw, []byte("sw-project-prompt")) || !bytes.Contains(raw, []byte("studiowire send"))) {
+			t.Error("first model request missing onboarding prompt or reply instructions")
+		}
+		select {
+		case seen <- bytes.Contains(raw, []byte(marker)):
+		case <-ctx.Done():
+			return
+		}
+		if n == 1 {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r%d\"}}\n\n", n)
+		fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"id\":\"m%d\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}}\n\n", n)
+		fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r%d\"}}\n\n", n)
+	}))
+	defer model.Close()
+	defer cancel()
+	conf := fmt.Sprintf(`model = "gpt-5"
+model_provider = "local_fixture"
+chatgpt_base_url = "%s"
+approval_policy = "never"
+sandbox_mode = "read-only"
+[model_providers.local_fixture]
+name = "local_fixture"
+base_url = "%s/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+`, model.URL, model.URL)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(conf), 0600); err != nil {
+		t.Fatal(err)
+	}
+	launcher, err := setup.CodexLauncher(home, os.Args[0], bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, launcher, "-c", "features.code_mode_host=true", "app-server")
+	cmd.Dir = home
+	cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + home, "SW_HELPER=cli", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE=Codex Desktop", "PATH=/usr/bin:/bin", "RUST_LOG=error"}
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { in.Close(); _ = cmd.Wait() }()
+	enc, dec := json.NewEncoder(in), json.NewDecoder(out)
+	type frame struct {
+		ID     int
+		Method string
+		Params struct {
+			Thread   struct{ ID, ProjectID, Cwd string }
+			ThreadID string
+			Turn     struct {
+				ID     string
+				Status string
+			}
+		}
+		Result struct {
+			Project struct{ ID string }
+			Data    []struct{ ID, ProjectID, Cwd string }
+		}
+		Error json.RawMessage
+	}
+	starts := 0
+	var thread, turn, pid, cwd string
+	next := func() frame {
+		t.Helper()
+		var f frame
+		if err := dec.Decode(&f); err != nil {
+			t.Fatal(err)
+		}
+		if f.Error != nil || f.Method == "error" {
+			t.Fatalf("Codex error %s %s", f.Method, f.Error)
+		}
+		if f.Method == "turn/started" {
+			starts++
+			turn = f.Params.Turn.ID
+			if f.Params.ThreadID != thread {
+				t.Fatal("unexpected turn owner", f.Params.ThreadID)
+			}
+		}
+		if f.Method == "thread/started" {
+			th := f.Params.Thread
+			if th.ID != thread || th.ProjectID != pid || th.Cwd != cwd {
+				t.Fatalf("unexpected desktop notification %+v", th)
+			}
+		}
+		return f
+	}
+	call := func(id int, m string, params any) frame {
+		t.Helper()
+		if err := enc.Encode(map[string]any{"method": m, "id": id, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			f := next()
+			if f.ID == id {
+				return f
+			}
+		}
+	}
+	call(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "studiowire_test", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}})
+	if err := enc.Encode(map[string]string{"method": "initialized"}); err != nil {
+		t.Fatal(err)
+	}
+	base, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd = filepath.Join(base, "project")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pid = call(2, "project/create", map[string]any{"name": "empty project", "idempotencyKey": uuid.NewString(), "roots": []map[string]string{{"path": cwd}}}).Result.Project.ID
+	l := desktop.New(home, home, filepath.Join(home, "no-queue"))
+	s, err := studio.Open(filepath.Join(home, "test-studio.db"), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := console.HTTP("0.0.0.0:0", "test", s)
+	headers := []ut.Header{{Key: "X-StudioWire", Value: "1"}, {Key: "Authorization", Value: "Bearer test"}}
+	r := ut.PerformRequest(h.Engine, "GET", "/api/sessions", nil, headers...)
+	var catalog studio.Catalog
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &catalog) != nil {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	c, _ := catalog.Find("codex")
+	if !c.CanCreate || len(c.Projects) != 1 || c.Projects[0].ID != pid || c.Projects[0].ExistingOnly {
+		t.Fatalf("unexpected catalog %+v", c)
+	}
+	if _, err := l.CreateSession(studio.Codex, pid, base); err == nil {
+		t.Fatal("accepted a directory outside registered project")
+	}
+	payload := fmt.Sprintf(`{"members":{"codex":{"project_id":%q}},"initial_prompt":"sw-project-prompt"}`, pid)
+	r = ut.PerformRequest(h.Engine, "POST", "/api/rooms", &ut.Body{Body: strings.NewReader(payload), Len: len(payload)}, headers...)
+	var room studio.Room
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &room) != nil {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	thread = room.Members[studio.Codex].ID
+	if peer, err := s.Peer("codex", thread); err != nil || peer.ID != room.ID {
+		t.Fatal("membership missing", peer, err)
+	}
+	if messages, err := s.History(room.ID, 0); err != nil || len(messages) != 1 || messages[0].Status != "accepted" || messages[0].Body != "sw-project-prompt" {
+		t.Fatalf("first turn %+v %v", messages, err)
+	}
+	for starts == 0 {
+		next()
+	}
+	select {
+	case present := <-seen:
+		if present {
+			t.Fatal("marker already present")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if l.DeliverInitial("codex", thread, "duplicate").Status != "failed" {
+		t.Fatal("duplicate first turn")
+	}
+	result := l.Deliver("codex", thread, "user", marker)
+	close(release)
+	if result.Status != "accepted" {
+		t.Fatalf("steer receipt: %+v", result)
+	}
+	for {
+		f := next()
+		if f.Method == "turn/completed" {
+			if f.Params.Turn.ID != turn || f.Params.Turn.Status != "completed" || starts != 1 {
+				t.Fatalf("starts=%d turn=%+v", starts, f.Params.Turn)
+			}
+			break
+		}
+	}
+	select {
+	case ok := <-seen:
+		if !ok {
+			t.Fatal("steer missing from second model request")
+		}
+	default:
+		t.Fatal("no second model request")
+	}
+	t.Logf("turn %s, %d start, %d model requests; second contains marker", turn, starts, count.Load())
+	list := call(3, "thread/list", map[string]any{"projectId": pid}).Result.Data
+	if len(list) != 1 || list[0].ID != thread || list[0].Cwd != cwd || list[0].ProjectID != pid {
+		t.Fatalf("wrong project %+v", list)
+	}
+	c, _ = l.Sessions().Find("codex")
+	if len(c.Sessions) != 1 || c.Sessions[0].ID != thread || c.Sessions[0].ProjectID != pid {
+		t.Fatalf("wrong index %+v", c)
+	}
+}

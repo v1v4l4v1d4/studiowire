@@ -114,7 +114,7 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
     val query = search.trim()
     val projects = remember(agent, query) {
         agent.projects.mapNotNull { p ->
-            if (!agent.canCreate && p.sessions.isEmpty()) return@mapNotNull null
+            if ((!agent.canCreate || p.existingOnly) && p.sessions.isEmpty()) return@mapNotNull null
             if (query.isEmpty() || p.name.contains(query, true) || p.path.contains(query, true)) p
             else p.copy(sessions = p.sessions.filter { it.title.contains(query, true) || it.id.contains(query, true) })
                 .takeIf { it.sessions.isNotEmpty() }
@@ -142,7 +142,7 @@ private fun Picker(agent: Catalog, selected: Session?, occupied: Map<String, Str
                     }
                 }
                 if (open) {
-                    if (agent.canCreate) item {
+                    if (agent.canCreate && !p.existingOnly) item {
                         Row(Modifier.fillMaxWidth().clip(round).background(Mint)
                             .clickable { pick(Session("", p.name, p.path, newTitle, p.id)) }.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically) {

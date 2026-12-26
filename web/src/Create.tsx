@@ -54,7 +54,7 @@ export function Create({
     if (!info || !info.available || info.error) return false
     const list = projectsFor(info)
     if (c.kind === 'new') {
-      return !!info.can_create && list.some((p) => p.id === c.project.id)
+      return !!info.can_create && list.some((p) => p.id === c.project.id && !p.existing_only)
     }
     return (
       !occupied(a, c.session.id) && list.some((p) => p.sessions.some((s) => s.id === c.session.id))
@@ -82,7 +82,8 @@ export function Create({
           const projs = projectsFor(fresh.agents.find((x) => x.id === a))
           if (prev.kind === 'new') {
             const p = projs.find((x) => x.id === prev.project.id)
-            if (p) next[a] = { kind: 'new', project: p }
+            if (p && !p.existing_only && fresh.agents.find((x) => x.id === a)?.can_create)
+              next[a] = { kind: 'new', project: p }
           } else {
             const s = projs.flatMap((p) => p.sessions).find((x) => x.id === prev.session.id)
             if (s) next[a] = { kind: 'existing', session: s }

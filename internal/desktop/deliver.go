@@ -34,7 +34,7 @@ func (l *Local) CreateSession(provider, projectID, path string) (studio.Session,
 	case studio.Dsh:
 		return l.dshCreate(projectID, path)
 	case studio.Codex:
-		return studio.Session{}, errors.New("Codex 仅支持选择已有会话")
+		return l.createCodex(projectID, path)
 	default:
 		return studio.Session{}, errors.New("不支持的会话类型")
 	}
@@ -91,6 +91,14 @@ func replyHint(to, from string) string {
 }
 
 func (l *Local) Deliver(to, id, from, body string) studio.Receipt {
+	return l.deliver(to, id, from, body, false)
+}
+
+func (l *Local) DeliverInitial(to, id, body string) studio.Receipt {
+	return l.deliver(to, id, studio.User, body, true)
+}
+
+func (l *Local) deliver(to, id, from, body string, initial bool) studio.Receipt {
 	if _, ok := studio.AgentTypeOf(to); !ok {
 		return failed("无效的桌面消息路由")
 	}
@@ -120,11 +128,17 @@ func (l *Local) Deliver(to, id, from, body string) studio.Receipt {
 	case studio.Dsh:
 		return l.dshDeliver(id, body)
 	default:
+		if initial {
+			return l.startCodex(id, body)
+		}
 		return l.deliverCodex(id, body)
 	}
 }
 
 func (l *Local) deliverCodex(id, body string) studio.Receipt {
+	if receipt, handled := trySteer(l.CodexHome, id, body); handled {
+		return receipt
+	}
 	bin := l.CodexBin
 	if bin == "" {
 		var err error

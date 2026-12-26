@@ -78,10 +78,11 @@ type Session struct {
 }
 
 type Project struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Path     string    `json:"path"`
-	Sessions []Session `json:"sessions"`
+	ExistingOnly bool      `json:"existing_only,omitempty"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Path         string    `json:"path"`
+	Sessions     []Session `json:"sessions"`
 }
 
 // AgentCatalog is the project/session tree and capabilities of one agent type.
@@ -422,7 +423,7 @@ func lookupProject(projects []Project, id string) (Project, error) {
 		return Project{}, errors.New("请选择有效的项目")
 	}
 	for _, p := range projects {
-		if p.ID == id && p.Path != "" {
+		if p.ID == id && p.Path != "" && !p.ExistingOnly {
 			return p, nil
 		}
 	}
@@ -790,6 +791,13 @@ func (s *Service) UpdateMembers(roomID string, changes map[string]MemberSpec, in
 	}
 	newMembers := []string{}
 	for _, op := range ops {
+		// The in-memory room still holds the membership from before this
+		// transaction. Dispatch only to the sessions we just committed.
+		if op.remove {
+			delete(room.Members, op.provider)
+			continue
+		}
+		room.Members[op.provider] = op.session
 		if op.isNew {
 			newMembers = append(newMembers, op.provider)
 		}
@@ -810,7 +818,7 @@ func (s *Service) dispatchOnboarding(room Room, targets []string, initialPrompt 
 		wirePrefix = hint + "\n\n"
 	}
 	for _, target := range targets {
-		if _, err := s.sendWithPrefix(room, User, target, []string{target}, "init-"+uuid.NewString(), displayBody, wirePrefix, nil); err != nil {
+		if _, err := s.dispatch(room, User, target, []string{target}, "init-"+uuid.NewString(), displayBody, wirePrefix, true, nil); err != nil {
 			return err
 		}
 	}
@@ -1312,7 +1320,7 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 	target := strings.ToLower(strings.TrimSpace(to))
 	switch target {
 	case User:
-		return s.sendWithPrefix(room, provider, User, []string{User}, key, body, "", nil)
+		return s.send(room, provider, User, []string{User}, key, body, nil)
 	case "", "peer", "all":
 		if len(others) == 0 {
 			return Message{}, errors.New("当前工作室尚未添加其他 Agent 会话，仅支持向 user 发信")
@@ -1321,7 +1329,7 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 		if len(others) == 1 {
 			label = others[0]
 		}
-		return s.sendWithPrefix(room, provider, label, others, key, body, "", nil)
+		return s.send(room, provider, label, others, key, body, nil)
 	default:
 		if target == provider {
 			return Message{}, errors.New("不能给自己发信")
@@ -1329,7 +1337,7 @@ func (s *Service) FromAgent(provider, id, to, key, body string) (Message, error)
 		if _, ok := AgentTypeOf(target); !ok || room.Members[target].ID == "" {
 			return Message{}, errors.New("收件人只能是 user 或当前工作室的其他 Agent")
 		}
-		return s.sendWithPrefix(room, provider, target, []string{target}, key, body, "", nil)
+		return s.send(room, provider, target, []string{target}, key, body, nil)
 	}
 }
 
@@ -1382,10 +1390,10 @@ func summarizeReceipts(rs []Receipt) (string, string) {
 }
 
 func (s *Service) send(room Room, from, to string, targets []string, key, body string, uploads []ImageUpload, ids ...int64) (Message, error) {
-	return s.sendWithPrefix(room, from, to, targets, key, body, "", uploads, ids...)
+	return s.dispatch(room, from, to, targets, key, body, "", false, uploads, ids...)
 }
 
-func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, key, body, wirePrefix string, uploads []ImageUpload, ids ...int64) (Message, error) {
+func (s *Service) dispatch(room Room, from, to string, targets []string, key, body, wirePrefix string, initial bool, uploads []ImageUpload, ids ...int64) (Message, error) {
 	if len(ids) > 100 {
 		return Message{}, errors.New("单条消息最多附 100 条评论")
 	}
@@ -1487,7 +1495,16 @@ func (s *Service) sendWithPrefix(room Room, from, to string, targets []string, k
 		go func(idx int, who string) {
 			defer wg.Done()
 			sess := room.Members[who].ID
-			r := s.Desktop.Deliver(who, sess, from, deliveredText)
+			// A new thread may need a first turn on its owning desktop. Only
+			// start it after membership and the initial message are committed.
+			var r Receipt
+			if starter, ok := s.Desktop.(interface {
+				DeliverInitial(string, string, string) Receipt
+			}); initial && ok {
+				r = starter.DeliverInitial(who, sess, deliveredText)
+			} else {
+				r = s.Desktop.Deliver(who, sess, from, deliveredText)
+			}
 			receipts[idx] = r
 			_, _ = s.db.Exec("UPDATE deliveries SET status=?,detail=? WHERE message_id=? AND recipient=?", r.Status, r.Detail, msgID, who)
 		}(i, target)

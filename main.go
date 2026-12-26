@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -116,7 +117,7 @@ func run(home, dir string) error {
 	}
 	up := upCommand(home, dir)
 	status := statusCommand(home, dir)
-	root.AddCommand(up, status, serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: i18n.Local("启动 Antigravity stdio MCP"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
+	root.AddCommand(up, status, codexCommand(home, dir), serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: i18n.Local("启动 Antigravity stdio MCP"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
 	return root.Execute()
 }
 
@@ -257,6 +258,51 @@ func upCommand(home, dir string) *cobra.Command {
 	return cmd
 }
 
+func codexCommand(home, dir string) *cobra.Command {
+	return &cobra.Command{
+		Use: "codex", Args: cobra.NoArgs, Short: i18n.Local("启动支持 Steer 的 Codex 桌面端"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			codexHome := env("CODEX_HOME", filepath.Join(home, ".codex"))
+			const app = "/Applications/ChatGPT.app"
+			bin := filepath.Join(app, "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+			if _, err := os.Stat(bin); err != nil {
+				return err
+			}
+			launcher, err := setup.CodexLauncher(dir, resolveSelfBinary(home), bin)
+			if err != nil {
+				return err
+			}
+			if desktop.CodexSteerReady(codexHome) {
+				fmt.Fprintln(cmd.OutOrStdout(), "Codex: Steer")
+				return nil
+			}
+			if err := exec.CommandContext(cmd.Context(), "/usr/bin/open", "-a", app, "--env", "CODEX_CLI_PATH="+launcher).Run(); err != nil {
+				return err
+			}
+			// The app can briefly launch a bootstrap process before the
+			// desktop settles on the long-lived local server.
+			consecutive := 0
+			for range 60 {
+				select {
+				case <-cmd.Context().Done():
+					return cmd.Context().Err()
+				case <-time.After(250 * time.Millisecond):
+				}
+				if !desktop.CodexSteerReady(codexHome) {
+					consecutive = 0
+					continue
+				}
+				consecutive++
+				if consecutive >= 8 {
+					fmt.Fprintln(cmd.OutOrStdout(), "Codex: Steer")
+					return nil
+				}
+			}
+			return errors.New(i18n.Local("尚未连接 Steer，请完全退出 ChatGPT 后执行 studiowire codex"))
+		},
+	}
+}
+
 func statusCommand(home, dir string) *cobra.Command {
 	var port uint16
 	cmd := &cobra.Command{
@@ -277,8 +323,15 @@ func statusCommand(home, dir string) *cobra.Command {
 			} else {
 				fmt.Fprintln(out, i18n.Local("控制台连接：未绑定（仅本地模式，执行 studiowire up 接入）"))
 			}
-			if _, err := exec.LookPath("codex"); err == nil {
-				fmt.Fprintln(out, "Codex: "+i18n.Local("已就绪"))
+			if desktop.CodexSteerReady(env("CODEX_HOME", filepath.Join(home, ".codex"))) {
+				fmt.Fprintln(out, "Codex: Steer")
+				if desktop.CodexCreateReady(env("CODEX_HOME", filepath.Join(home, ".codex"))) {
+					fmt.Fprintln(out, i18n.Local("Codex 新建对话：已就绪"))
+				} else {
+					fmt.Fprintln(out, i18n.Local("Codex 新建对话：不可用，请检查桌面端版本或重启连接"))
+				}
+			} else if _, err := exec.LookPath("codex"); err == nil {
+				fmt.Fprintln(out, "Codex: Queue")
 			} else {
 				fmt.Fprintln(out, "Codex: "+i18n.Local("未检测到 codex CLI"))
 			}
@@ -302,9 +355,22 @@ func statusCommand(home, dir string) *cobra.Command {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "codex-relay" {
+		if err := desktop.CodexRelay(os.Args[2]); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		panic(err)
+	}
+	if len(os.Args) > 2 && os.Args[1] == "codex-stdio" {
+		if err := desktop.CodexStdio(env("CODEX_HOME", filepath.Join(home, ".codex")), os.Args[2], os.Args[3:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	if run(home, env("STUDIOWIRE_HOME", filepath.Join(home, ".local/share/studiowire"))) != nil {
 		os.Exit(1)

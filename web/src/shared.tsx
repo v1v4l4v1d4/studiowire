@@ -26,6 +26,7 @@ export type Session = {
   project: string
 }
 export type Project = {
+  existing_only?: boolean
   id: string
   name: string
   path: string

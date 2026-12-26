@@ -18,6 +18,12 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
    `studiowire up` 会自动配置本机已安装的客户端（Codex、Antigravity、DSH），启动 `launchd` 后台服务，并打开浏览器引导接入[托管控制台](https://console.sophist.dev/)（也可在控制台点击「添加节点」复制带 `--token` 的静默接入命令，用 `--hub` 指向[自建 Hub](cmd/studiowire-hub/README.md)，或加 `--local` 仅开启[本地工作室](http://localhost:12307/)）。接入前请阅读[隐私政策](https://sophist.dev/privacy/)。
 2. 在网页或 [Android 应用](android/README.md) 登录同一账号，展开侧栏并点击节点名即可切换设备。随时可通过 `studiowire status` 查看运行状态。
 
+### 向 Codex 当前回合追加消息（macOS）
+
+等任务完成后，用 ⌘Q 完全退出 ChatGPT，再运行 `studiowire codex`。执行 `studiowire status`，看到 `Codex: Steer` 即已启用。每次完全退出后都用这条启动命令。直接从 Dock 启动会使用 Queue。
+
+启动命令通过本机转发进程接入桌面端自己的 app-server。目标会话正在执行时，StudioWire 把新消息追加到当前回合。会话空闲、转发进程不可用或 Codex 明确拒绝已结束的回合时，消息进入队列。若回执丢失，StudioWire 标记为「结果未知」并跳过自动重发，请先核对原会话。
+
 ## 使用工作室
 
 ### 选择会话
@@ -26,11 +32,13 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
 
 | Agent | 选择已有会话 | 在已注册项目中新建会话 |
 | --- | --- | --- |
-| Codex | 支持 | 不支持 |
+| Codex | 支持 | `studiowire status` 显示「Codex 新建对话：已就绪」时支持 |
 | Antigravity | 支持 | 支持 |
 | DSH | 支持 | 支持 |
 
 点击项目旁的「新建对话」，可以选填初始 Prompt。没有活跃对话的项目也能新建。StudioWire 会把简短的协作说明和初始 Prompt 一起发给新会话，并在桌面端生成标题后同步更新。
+
+安装或更新节点后，用 `studiowire codex` 启动 ChatGPT。转发进程会检查桌面端的项目接口。只有已注册且工作目录可用的 Codex 项目能新建对话。StudioWire 先绑定工作室，再通过同一条桌面连接启动首轮。旧版转发进程仍能向已有会话发送 Steer。
 
 点击右上角「…」管理工作室。可以改名、复制会话 ID、添加、更换或移除成员，最后一次保存。Web 端也可以双击标题改名。工作室人数包含你自己。
 
@@ -122,11 +130,11 @@ cd dsh-plugin && node --test bridge.test.mjs
 | Codex CLI | `CODEX_THREAD_ID` | 经 `agent.sock` 进入服务；默认发给所有其他 Agent，`--to` 可指定 `user` 或某个 Agent ID |
 | Antigravity MCP | 请求 `_meta["antigravity.google/conversation_id"]` | 经 `agent.sock` 进入服务；默认发给所有其他 Agent，`to` 可选 `user` 或某个 Agent ID |
 | DSH 原生工具 | 当前工具调用所属的 DSH session ID | 桥接插件直接访问 `agent.sock`；默认发给所有其他 Agent，`to` 可选 `user` 或某个 Agent ID |
-| Web | 用户在工作室输入消息（默认全员，`@` 指定单个成员） | 并发投递所有目标：Codex 入队、Antigravity 走 Sidecar 的 `--as-user`、DSH 走桥接插件的 `/deliver`，按接收方独立记录回执 |
+| Web 或 Android | 用户在工作室输入消息（默认全员，`@` 指定单个成员） | Codex 优先 Steer，空闲或未接入时入队。Antigravity 走 Sidecar 的 `--as-user`，DSH 走桥接插件的 `/deliver`。按接收方独立记录回执 |
 | Agent 回复用户 | 当前会话所在工作室 | `to=user` 仅写入 Web 消息流，状态为 `posted` |
 
 - `internal/desktop` 统一聚合各 Agent 适配器。Codex 只读本机 `~/.codex/state_*.sqlite`，Antigravity 只读 `~/.gemini/antigravity/conversation_summaries.db`，两者列出未归档的交互主会话；DSH 通过本机 `dsh.sock` 向 DSH 插件查询，因此不需要复制或直接改写 DSH 的会话存储。项目和标题在创建时保存快照，之后会随各端列表刷新标题。客户端升级若改变索引结构，需同步适配相应适配器。
-- `internal/studio` 中，`rooms` 保存工作室，`room_members(room_id, provider, session_id, snapshot)` 为每个 Agent 类型保存一个成员对话，活动成员通过 `(provider, session_id)` 唯一索引防重复占用。打开旧版 `c/a/snapshots` 数据库时会自动迁移到新结构并保留历史消息，归档旧成员会释放占用。消息按工作室、发送方和请求 ID 去重。已入队或已提交表示客户端接收了请求，实际执行结果在目标对话查看。忙碌的 Codex 可能在下一轮处理。投递结果未知时先核对原窗口。
+- `internal/studio` 中，`rooms` 保存工作室，`room_members(room_id, provider, session_id, snapshot)` 为每个 Agent 类型保存一个成员对话，活动成员通过 `(provider, session_id)` 唯一索引防重复占用。打开旧版 `c/a/snapshots` 数据库时会自动迁移到新结构并保留历史消息，归档旧成员会释放占用。消息按工作室、发送方和请求 ID 去重。已入队或已提交表示客户端接收了请求，实际执行结果在目标对话查看。投递结果未知时先核对原窗口。
 - `internal/agent` 的 CLI 和 MCP 通过当前用户私有的 `agent.sock` 访问服务，DSH 桥接插件复用同一个 socket 协议。它们从上下文解析身份，目标由服务端决定。信任边界是本机操作系统用户，同一用户可控制进程环境。协作数据与项目目录无关。
 - `internal/console` 提供带 CORS（含局域网 `Access-Control-Allow-Private-Network` 预检）的 `/api/*` 服务，同时顺带托管纯静态 React 前端，监听 `0.0.0.0:12307`。`/api/sessions` 返回按 Agent 类型排列的通用目录，每项带有 `can_create`、`available`、`projects`、`sessions` 与可用性错误；`/api/rooms` 的工作室成员以 `members` 映射返回。前端产物（`internal/console/static/dist`）采用相对路径构建，既可直接通过任意一台机器的 `:12307` 打开，也可单独托管到任意静态站点。
 - Hub 模式由 `cmd/studiowire-hub` 托管 Dashboard。`internal/hub` 管理账号、授权和按节点路由，`internal/link` 负责节点注册与出站 WebSocket 连接。Hub 终止 TLS，可读取经它转发的内容。Hub 通过 `/hub/nodes/{id}/api/…` 转发请求，浏览器使用 HttpOnly 会话 Cookie。节点的本地访问密钥留在本机。工作室、消息和图片继续存储在原节点。
@@ -144,5 +152,7 @@ go test -race -count=1 ./...
 ```
 
 自动测试在临时目录中验证真实 HTTP 处理器、Cobra 进程、MCP stdio、SQLite（含旧版两侧数据迁移）、DSH 桥接插件的 Unix socket 编解码与工具、Sidecar 脚本及浏览器交互，桌面投递使用隔离替身。浏览器测试使用端口 22307 至 22312，覆盖语言选择、Hub 登录、节点切换、消息转发、移除节点及三种 Agent 的创建顺序、DSH 在已有项目下新建对话、管理工作室中的添加/更换/移除保存流程及动态头像。
+
+将 `SW_TEST_CODEX_BIN` 设为 Codex 可执行文件的绝对路径，运行 `go test -run TestBundledCodexSteer -count=1 .`，可在隔离的主目录中用真实 Codex 和本地模拟模型验证回合内追加消息。
 
 实机验收时，用测试工作室给 Codex 发一条带唯一编号的消息，让它通过 CLI 请 Antigravity 用 `studio_send` 回传自选暗号。核对原窗口和 Web 消息流中的暗号，再点击 Antigravity 头像发一条用户消息。第二组选择相同工作目录下的不同会话，核对 `studio_peers` 返回的 ID 和两组消息历史。DSH 验收可在「管理工作室」中添加新对话并填写初始 Prompt，让其调用 `studio_send(to="user", request_id="...", message="...")` 回传，确认网页出现来自 `DSH` 的回复；最后归档或删除临时工作室。

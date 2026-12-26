@@ -37,6 +37,7 @@ func NewWithDsh(home, codexHome, bin, dshSocket string) *Local {
 func (l *Local) Sessions() studio.Catalog {
 	out := studio.Catalog{Agents: make([]studio.AgentCatalog, 0, len(studio.AgentTypes))}
 	for _, at := range studio.AgentTypes {
+		canCreate := at.CanCreate
 		var sessions []studio.Session
 		var projects []studio.Project
 		var err error
@@ -44,6 +45,13 @@ func (l *Local) Sessions() studio.Catalog {
 		switch at.ID {
 		case studio.Codex:
 			sessions, projects, err = l.codex()
+			if err == nil && CodexCreateReady(l.CodexHome) {
+				for i := range projects {
+					p := &projects[i]
+					p.ExistingOnly = !valid(p.ID) || !projectDirectory(p.Path)
+					canCreate = canCreate || !p.ExistingOnly
+				}
+			}
 			message = "无法读取 Codex 会话索引，请确认客户端已启动和索引版本"
 		case studio.Agy:
 			sessions, projects, err = l.antigravity()
@@ -63,7 +71,7 @@ func (l *Local) Sessions() studio.Catalog {
 		entry := studio.AgentCatalog{
 			ID:        at.ID,
 			Label:     at.Name,
-			CanCreate: at.CanCreate,
+			CanCreate: canCreate,
 			Available: err == nil,
 			Sessions:  sessions,
 			Projects:  projects,

@@ -20,7 +20,7 @@ data class Node(val id: String, val name: String, val online: Boolean)
 data class Account(val email: String, val nodes: List<Node>, val google: Boolean,
                    val name: String = "", val avatar: String = "")
 data class Session(val id: String, val project: String, val path: String, val title: String, val projectId: String)
-data class Project(val id: String, val name: String, val path: String, val sessions: List<Session>)
+data class Project(val id: String, val name: String, val path: String, val sessions: List<Session>, val existingOnly: Boolean = false)
 data class Catalog(val id: String, val available: Boolean, val canCreate: Boolean, val error: String, val projects: List<Project>)
 data class Room(val id: String, val name: String, val members: Map<String, Session>, val archived: Boolean,
                 val revision: Long, val incoming: Long)
@@ -162,7 +162,7 @@ class Hub(context: Context, val origin: String) {
             json(base + "sessions").optJSONArray("agents").objects { a ->
                 Catalog(a.getString("id"), a.optBoolean("available"), a.optBoolean("can_create"), a.optString("error"),
                     a.optJSONArray("projects").objects { p ->
-                        Project(p.getString("id"), p.getString("name"), p.optString("path"), p.optJSONArray("sessions").objects(::session))
+                        Project(p.getString("id"), p.getString("name"), p.optString("path"), p.optJSONArray("sessions").objects(::session), p.optBoolean("existing_only"))
                     })
             }
         }
