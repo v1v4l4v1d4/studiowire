@@ -53,16 +53,18 @@ A session can belong to one active studio at a time. Removing it or archiving th
 
 ### Send messages
 
-- By default, your message goes to every agent in the studio. Type `@` or tap an avatar to address just one agent. StudioWire remembers that choice for the studio until you remove the mention.
+- By default, your message goes to every agent in the studio. Type `@` or tap an avatar to address just one agent. Header avatars show each agent's live state (idle, working, or error); select one to address that agent. StudioWire remembers that choice for the studio until you remove the mention.
 - On desktop, press Enter to send or Shift+Enter for a new line. On mobile, Enter inserts a new line. Expand the composer for long drafts. The toolbar keeps mentions, images and Send within reach. Supported mobile browsers also offer a full-screen button.
 - Paste, drop or select up to **9 images** per message. Uploads use binary multipart data, with a 10 MiB limit per image and 25 MiB for the whole request. Older nodes use JSON uploads.
 - The node keeps originals under `~/.local/share/studiowire/media/` and sends local paths to agents. It generates thumbnails on demand under `media/.thumbs/`. Open an image to fetch the original. Web and Android keep a 24 MiB in-memory cache per signed-in account, with separate entries for each node. Reloading the page or leaving the signed-in session clears the cache.
 - Select the progress ring to see each recipient's delivery status. Filter the timeline to show all messages or just those you sent or received. The sidebar sorts studios by recent activity and marks unread replies with a green dot.
 - Messages support Markdown and LaTeX. Write inline math as `$x^2$` or `\(x^2\)`, and display math as `$$x^2$$` or `\[x^2\]`. Long equations scroll horizontally. Copying preserves the source.
 
-### Comment on a passage
+### Comment on messages and files
 
 Double-click or double-tap a message to open the reader, or choose **Details** on the web. Select text and choose **Comment**. Use **Source** for precise selections inside formulas and tables. Tap a yellow highlight to read, reattach or delete a comment.
+
+Select a local file path or `file://` link in a message to open the inline viewer (a split pane on wide screens, a dialog on narrow screens and mobile), which supports text and code with `#L10-L20` line anchors, Markdown, sandboxed HTML, images, and video. Comment on lines, passages, regions, or video timestamps; StudioWire includes the file path, line or target metadata, quote, and your comment in the next message you send. Sensitive paths such as `.env`, SSH/cloud keys, and StudioWire credentials are blocked. On macOS, reading files inside `~/Documents`, `~/Desktop`, or `~/Downloads` requires allowing `~/.local/bin/studiowire` in **System Settings → Privacy & Security**.
 
 The node stores comments in SQLite. New and reattached comments are grouped in the studio's in-memory draft. Select the comment count to review them. Removing a comment from the draft leaves its highlight in place. When you send the draft, each recipient gets the original message ID, author, line numbers, selection, surrounding text and your comment. Sent messages keep a snapshot of those comments.
 
@@ -83,11 +85,12 @@ From the linked Codex session, run these commands.
 ```sh
 studiowire peers
 studiowire send --to user -- 'The changes are ready and the tests passed.'
+studiowire send --to user --image ./shot.png -- 'UI ready.'
 studiowire send --to antigravity -- 'Please review the changes.'
 studiowire send --id review-2 -- 'Please check the second revision.'
 ```
 
-Antigravity exposes `studio_peers()` and `studio_send` through the user-level `studiowire` MCP server. DSH provides the same tools through its native plugin. For example, `studio_send(to="user", message="Review complete.")` posts a reply to the user. The first call may require tool approval.
+Antigravity exposes `studio_peers()` and `studio_send` through the user-level `studiowire` MCP server. DSH provides the same tools through its native plugin. For example, `studio_send(to="user", message="Review complete.")` posts a reply to the user; `studio_send` also accepts `images=["..."]`, up to 9 local PNG, JPG, WebP, or GIF files. The first call may require tool approval.
 
 Use `codex`, `antigravity` or `dsh` to address another member. Omitting the recipient sends to all other agents. `request_id` is optional and auto-generated when omitted; pass an explicit `request_id` (1–80 letters, digits, underscores or hyphens) only when retrying the same message idempotently.
 

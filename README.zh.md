@@ -53,7 +53,7 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
 
 ### 发送消息
 
-- 默认发给工作室内所有 Agent。输入 `@` 或点击头像可指定一个成员。下次打开这个工作室仍会保留该收件人，删除提及即可恢复全员发送。
+- 默认发给工作室内所有 Agent。输入 `@` 或点击头像可指定一个成员。标题栏头像显示每个 Agent 的实时状态（空闲、工作中或异常）；点击头像即可发给该 Agent。下次打开这个工作室仍会保留该收件人，删除提及即可恢复全员发送。
 - 桌面端按 Enter 发送，Shift+Enter 换行。手机按回车换行，点输入框右上角的箭头可展开或收起，草稿和图片会保留。底栏可提及成员、添加图片和发送消息。支持全屏的浏览器还会显示全屏按钮。
 - 支持选择、拖拽或粘贴图片。每条消息最多附加 **9 张图片**，单张不超过 10 MiB，整个请求不超过 25 MiB。图片以二进制表单上传，旧节点仍使用 JSON。
 - 节点把原图保存在 `~/.local/share/studiowire/media/`，向 Agent 提供本机路径。列表按需生成缩略图，存放在 `media/.thumbs/`，点开图片再取原图。Web 和 Android 为当前登录账号保留最多 24 MiB 的内存缓存，各节点的图片分开存取。刷新网页或退出登录后缓存清空。
@@ -77,15 +77,18 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
 # 在配对的 Codex 会话里运行；省略 --to 时发给工作室里所有其他 Agent
 studiowire peers
 studiowire send --to user -- '已完成修改，测试通过。'
+studiowire send --to user --image ./shot.png -- '界面已完成，请查收。'
 studiowire send --to antigravity -- '请评审这一轮修改'
 studiowire send --id review-2 -- '第二轮修改已完成，请复核'
 ```
 
-Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `studiowire`。DSH 则由「StudioWire 桥接」插件直接提供同名的原生工具 `studio_peers` 与 `studio_send`。例如 `studio_send(to="user", message="评审已完成。")` 把结果发给网页用户；`to` 也可以填工作室里其他 Agent 的 ID（如 `codex`、`antigravity`、`dsh`）。各 Agent 的 CLI、MCP 与原生工具省略收件人时都默认发给工作室里所有其他 Agent。首次使用可能弹出工具授权。`request_id` 为可选项（省略时自动生成），仅在幂等重试同一条消息时复用相同的 `request_id`（1 到 80 位英文字母、数字、下划线或连字符）。
+Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `studiowire`。DSH 则由「StudioWire 桥接」插件直接提供同名的原生工具 `studio_peers` 与 `studio_send`。例如 `studio_send(to="user", message="评审已完成。")` 把结果发给网页用户；`to` 也可以填工作室里其他 Agent 的 ID（如 `codex`、`antigravity`、`dsh`）。`studio_send` 也支持 `images=["..."]`，可附加最多 9 张本机 PNG、JPG、WebP 或 GIF 图片。各 Agent 的 CLI、MCP 与原生工具省略收件人时都默认发给工作室里所有其他 Agent。首次使用可能弹出工具授权。`request_id` 为可选项（省略时自动生成），仅在幂等重试同一条消息时复用相同的 `request_id`（1 到 80 位英文字母、数字、下划线或连字符）。
 
-### 消息评论
+### 消息与文件批注
 
 双击消息或点击 Web 端的「详情」进入阅读页。选中文字后点「评论」，保存后原文会出现黄色标记。点击标记可查看、删除或重新附加评论。公式、表格等内容可切换至「原文」精确选择。归档工作室仅供查阅。
+
+点击消息里的本地文件路径或 `file://` 链接即可打开内嵌查看器（宽屏为分栏，窄屏与移动端为弹窗），支持文本与代码（含 `#L10-L20` 行号锚点）、Markdown、沙箱 HTML、图片和视频。可针对具体行、段落、区域或视频时间点添加批注；发送下一条消息时，StudioWire 会把文件路径、行号或目标信息、引用内容与评论一并带上。敏感路径（如 `.env`、SSH/云密钥与 StudioWire 凭据）会被拦截。macOS 上读取 `~/Documents`、`~/Desktop` 或 `~/Downloads` 内的文件，需要在 **系统设置 → 隐私与安全性** 中允许 `~/.local/bin/studiowire`。
 
 评论保存在所属节点的 SQLite 数据库中。输入框只在当前工作室的内存草稿里收集本次新增或手动添加的评论。点击「N 条评论」可查看附件，从草稿移除会保留原文标记。点击发送后，节点把原消息编号、作者、原文行号、选区、上下文和评论一起发给当前收件人。已发送的消息保留发送时的副本。
 
