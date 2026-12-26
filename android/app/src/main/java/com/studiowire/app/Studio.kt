@@ -221,6 +221,7 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
     }
     if (room != null) key(key, current) {
         Chat(room, api, key + room.id, notice, modifier = Modifier.backPage(back),
+            waitingElsewhere = list.any { it.id != room.id && it.prompts.any { p -> p.blocking } },
             menu = { drawer = true }, edit = { editor(room) },
             archive = { confirm = room }, refresh = { reload++ }, read = { id ->
                 if (id > (read[room.id] ?: 0L)) {
@@ -512,6 +513,7 @@ private fun RoomRow(r: Room, selected: String?, unread: Boolean, open: (String) 
             if (sub.isNotBlank() && !sub.equals(r.name, true)) Text(sub, fontSize = 11.sp, lineHeight = 15.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
         }
-        if (unread) Text("●", color = Green, fontSize = 11.sp)
+        if (r.prompts.any { it.blocking }) Text("●", color = Color(0xFFE59400), fontSize = 13.sp)
+        else if (unread || r.prompts.isNotEmpty()) Text("●", color = Green, fontSize = 11.sp)
     }
 }

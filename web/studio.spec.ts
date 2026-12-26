@@ -1752,3 +1752,75 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Codex 提问跟随工作室刷新，保留草稿并处理已关闭和只读请求', async ({ page }) => {
+  const form = {
+    id: 'form', kind: 'form', blocking: true,
+    questions: [
+      { title: '缩略图用多宽？', custom: true, options: [
+        { label: '480 px', description: '流量更省，适合手机' },
+        { label: '960 px', description: '细节更多，适合大屏' },
+      ] },
+      { title: '点开大图时怎么加载原图？', custom: true, options: [
+        { label: '自动加载', description: '直接显示清晰原图' },
+        { label: '手动加载', description: '点「查看原图」再加载' },
+      ] },
+    ],
+  }
+  const prompts: unknown[] = [form]
+  const room = { id: 'q', name: '电话线', archived: false, revision: 1, prompts,
+    members: { codex: { id: 'c', project: 'sw', path: '/work/sw', title: '图片优化', state: 'working' } },
+  }
+  const replies: unknown[] = []
+  await page.route('**/api/rooms', route => route.fulfill({ json: { rooms: [room], sidecar: true } }))
+  await page.route('**/messages*', route => route.fulfill({ json: [] }))
+  await page.route('**/api/rooms/q/answers', route => {
+    replies.push(route.request().postDataJSON())
+    prompts.shift()
+    return route.fulfill({ json: { submitted: true } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '添加并连接', exact: true }).click()
+  const bar = page.locator('.questionBar')
+  const sheet = page.locator('.questionSheet')
+  await expect(bar).toContainText('等你回答')
+  await expect(page.locator('.statusOrb')).toHaveAttribute('data-state','waiting')
+  await expect(page.locator('.needsAnswer')).toBeVisible()
+  await bar.click()
+  await expect(sheet).toBeVisible()
+  await expect(page.locator('.composer')).toBeVisible()
+  await sheet.getByText('960 px').click()
+  await sheet.getByText('自定义').last().click()
+  await sheet.locator('textarea').fill('仅 Wi-Fi 自动加载')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({width:390, height:844})
+  await bar.click()
+  await expect(sheet.locator('textarea')).toHaveValue('仅 Wi-Fi 自动加载')
+  await expect(page.locator('.composer')).toBeHidden()
+  await sheet.getByText('选项').click()
+  await expect(sheet.getByText('提交回答')).toBeInViewport()
+  await sheet.getByText('自定义').last().click()
+  await sheet.getByText('提交回答').click()
+  await expect(sheet).toBeHidden()
+  await expect(bar).toBeHidden()
+  expect(replies).toEqual([{id:'form', answers:['960 px','仅 Wi-Fi 自动加载']}])
+  prompts.push({ ...form, id:'optional', kind:'async', blocking:false }, {id:'approval', kind:'approval', blocking:true})
+  await bar.click()
+  await sheet.getByLabel('下一项').click()
+  await expect(sheet).toContainText('仅可在桌面端处理')
+  await expect(sheet.getByText('提交回答')).toHaveCount(0)
+  await sheet.getByLabel('上一项').click()
+  await sheet.getByText('忽略').click()
+  await expect(sheet).toContainText('等待审批')
+  expect(replies[1]).toEqual({id:'optional',dismiss:true})
+  await sheet.getByLabel('收起').click()
+  prompts.splice(0,1,form)
+  await expect(bar).toContainText('等你回答')
+  await bar.click()
+  prompts.length = 0
+  await expect(sheet).toContainText('已处理或已失效')
+  await expect(sheet.locator('.askOption').first()).toBeDisabled()
+  await sheet.getByText('关闭').click()
+  await expect(bar).toBeHidden()
+  expect(replies).toHaveLength(2)
+})

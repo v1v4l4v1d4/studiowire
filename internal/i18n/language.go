@@ -55,6 +55,10 @@ func (lang Language) Text(message string) string {
 }
 
 var english = map[string]string{
+	"问题已处理或已失效，请刷新工作室": "Already handled or expired. Refresh the studio.",
+	"请填写每道题的有效答案":      "Enter a valid answer to each question.",
+	"无法确认回答结果，请先核对桌面端": "Answer not confirmed. Check the desktop before trying again.",
+
 	"需要 StudioWire 请求头":          "The StudioWire header is required.",
 	"需要访问密钥":                     "An access key is required.",
 	"访问密钥不正确":                    "Incorrect access key.",

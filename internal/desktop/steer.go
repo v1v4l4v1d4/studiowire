@@ -66,15 +66,17 @@ func trySteer(home, thread, body string) (studio.Receipt, bool) {
 // stdin is shared by the desktop and turn/steer. Keep whole JSON-RPC lines
 // together. Never hold the bookkeeping mutex across IO in either direction.
 type codexBridge struct {
-	in       io.Writer
-	writeMu  sync.Mutex
-	mu       sync.Mutex
-	active   map[string]string
-	pending  map[string]chan steerResponse
-	prefix   string
-	projects bool
-	fresh    map[string]bool
-	waking   map[string]bool
+	in        io.Writer
+	writeMu   sync.Mutex
+	mu        sync.Mutex
+	active    map[string]string
+	pending   map[string]chan steerResponse
+	prefix    string
+	projects  bool
+	fresh     map[string]bool
+	waking    map[string]bool
+	questions map[string][]*livePrompt
+	waitFlags map[string]string
 }
 
 type steerResponse struct {
@@ -89,6 +91,7 @@ type steerResponse struct {
 		}
 		Thread struct {
 			ID, ProjectID, Cwd   string
+			Path                 string
 			Status               struct{ Type string }
 			Ephemeral            bool
 			CanAcceptDirectInput *bool
@@ -102,6 +105,7 @@ type steerResponse struct {
 
 func newCodexBridge(in io.Writer) *codexBridge {
 	return &codexBridge{
+		questions: make(map[string][]*livePrompt), waitFlags: make(map[string]string),
 		in: in, prefix: "sw-" + uuid.NewString() + "-",
 		active: make(map[string]string), fresh: make(map[string]bool),
 		waking: make(map[string]bool), pending: make(map[string]chan steerResponse),
@@ -116,7 +120,7 @@ func (b *codexBridge) write(line []byte) error {
 }
 
 // Forward complete frames of any size, including attachments larger than a
-// bufio.Scanner token. Observe only turn boundaries and our own replies.
+// bufio.Scanner token. Do not block the desktop while resolving prompts.
 func pump(src io.Reader, send func([]byte) error) error {
 	reader := bufio.NewReader(src)
 	for {
@@ -149,6 +153,7 @@ func (b *codexBridge) consume(line []byte) bool {
 			return true // late replies must not leak to the desktop either
 		}
 	}
+	b.observePrompt(line)
 	if !bytes.Contains(line, []byte(`"turn/started"`)) && !bytes.Contains(line, []byte(`"turn/completed"`)) {
 		return false
 	}
@@ -157,7 +162,8 @@ func (b *codexBridge) consume(line []byte) bool {
 		Params struct {
 			Thread string `json:"threadId"`
 			Turn   struct {
-				ID string `json:"id"`
+				ID     string `json:"id"`
+				Status string `json:"status"`
 			} `json:"turn"`
 		} `json:"params"`
 	}
@@ -172,9 +178,11 @@ func (b *codexBridge) consume(line []byte) bool {
 	defer b.mu.Unlock()
 	switch evt.Method {
 	case "turn/started":
+		b.endPrompts(thread, turn, true, false)
 		b.active[thread] = turn
 		delete(b.fresh, thread)
 	case "turn/completed":
+		b.endPrompts(thread, turn, false, evt.Params.Turn.Status == "completed" || evt.Params.Turn.Status == "")
 		if b.active[thread] == turn {
 			delete(b.active, thread)
 		}

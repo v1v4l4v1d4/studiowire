@@ -31,6 +31,12 @@ After your work finishes, quit ChatGPT with ⌘Q and run `studiowire codex`. Use
 
 The launcher connects a local relay to the desktop's own app-server. StudioWire sends new messages to the active turn of the selected thread. It queues messages when the thread is idle, the relay is unavailable or Codex rejects a stale turn. If confirmation is lost, check the conversation before resending. StudioWire marks the result as unknown and skips automatic retries.
 
+### Answer Codex questions
+
+With an updated node and ChatGPT launched via `studiowire codex`, open the bar above the composer to answer a structured Codex question. Amber means the task is waiting. You can dismiss asynchronous questions. An ordinary chat message leaves a pending form open. Handle approvals, secret inputs and unverified requests on the desktop.
+
+The local relay holds pending requests in memory. Reopening the studio refreshes them while the relay is running. Restarting ChatGPT clears them. Plain text questions and queue-only connections do not trigger the bar. Self-hosted installations also need an updated Hub to forward answers.
+
 ## Work in a studio
 
 ### Choose sessions

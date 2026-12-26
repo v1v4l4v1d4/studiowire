@@ -184,4 +184,27 @@
     <string name="artifact_load_failed">无法打开该文件。</string>
     <string name="file_line_info">%1$s · %2$s · 第 %3$s 行 · 消息 #%4$d</string>
     <string name="file_kind_info">%1$s · %2$s · [%3$s] · 消息 #%4$d</string>
+    <string name="question_wait">等待你回答</string>
+    <string name="question_title">Codex 等你回答</string>
+    <string name="question_soft">Codex 有个问题</string>
+    <string name="question_desktop">请到桌面端查看</string>
+    <string name="question_approval">Codex 等待审批</string>
+    <string name="question_count">%1$d 道题</string>
+    <string name="question_many">%1$d 项待处理</string>
+    <string name="question_action">查看并回答</string>
+    <string name="question_details">查看详情</string>
+    <string name="question_resume">提交后继续当前任务。</string>
+    <string name="question_optional">可以稍后回答。</string>
+    <string name="question_protected">请在节点电脑上打开 ChatGPT，进入「%1$s」对话处理此请求。</string>
+    <string name="question_custom">自定义</string>
+    <string name="question_text">填写你的回答…</string>
+    <string name="question_choices">选项</string>
+    <string name="question_submit">提交回答</string>
+    <string name="question_later">稍后回答</string>
+    <string name="question_ignore">忽略</string>
+    <string name="question_progress">已选 %1$d / %2$d</string>
+    <string name="question_closed">已处理或已失效，以下保留你的草稿。</string>
+    <string name="question_prev">上一项</string>
+    <string name="question_next">下一项</string>
+    <string name="question_private">仅可在桌面端处理</string>
 </resources>

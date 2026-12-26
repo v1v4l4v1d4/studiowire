@@ -6,7 +6,7 @@ export const agents = ['codex', 'antigravity', 'dsh'] as const
 export type Agent = (typeof agents)[number]
 export type Actor = Agent | 'user'
 export type Recipient = Actor | 'all'
-export type AgentState = 'idle' | 'working' | 'error'
+export type AgentState = 'idle' | 'working' | 'error' | 'waiting'
 export const label: Record<Recipient, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
@@ -48,7 +48,14 @@ export type Catalog = {
   agents: AgentCatalog[]
 }
 export type Members = Partial<Record<Agent, Session>>
+export type Prompt = {
+  id: string
+  kind: 'form' | 'async' | 'desktop' | 'approval'
+  blocking: boolean
+  questions?: { title: string; custom: boolean; options?: {label: string; description?: string}[] }[]
+}
 export type Room = {
+  prompts?: Prompt[]
   id: string
   name: string
   members: Members

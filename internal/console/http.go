@@ -47,7 +47,9 @@ func reply(c *app.RequestContext, v any, err error) {
 		code = 404
 	case errors.Is(err, studio.ErrForbidden):
 		code = 403
-	case errors.Is(err, studio.ErrConflict), errors.Is(err, studio.ErrReuse), errors.Is(err, studio.ErrNotArchived):
+	case errors.Is(err, studio.ErrAnswerUnknown):
+		code = 502
+	case errors.Is(err, studio.ErrConflict), errors.Is(err, studio.ErrReuse), errors.Is(err, studio.ErrNotArchived), errors.Is(err, studio.ErrExpiredPrompt):
 		code = 409
 	}
 	c.JSON(code, map[string]string{"error": language(c).Text(err.Error())})
@@ -242,6 +244,12 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 			return
 		}
 		reply(c, artifact, nil)
+	})
+	api.POST("/rooms/:id/answers", func(_ context.Context, c *app.RequestContext) {
+		var a studio.Answer
+		if body(c, &a) {
+			reply(c, map[string]bool{"submitted": true}, s.Answer(c.Param("id"), a))
+		}
 	})
 	api.POST("/rooms/:id/messages", func(_ context.Context, c *app.RequestContext) {
 		q, err := messageBody(c)

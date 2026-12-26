@@ -73,7 +73,7 @@ func CodexRelay(home string) error {
 		fmt.Fprintln(os.Stderr, "StudioWire: using ordinary Codex delivery:", err)
 	}
 	go func() {
-		_ = pump(os.Stdin, b.write)
+		_ = pump(os.Stdin, b.forwardDesktop)
 		_ = in.Close()
 	}()
 	return pump(out, func(line []byte) error {

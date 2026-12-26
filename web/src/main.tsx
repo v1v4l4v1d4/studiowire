@@ -424,7 +424,9 @@ function App({ cloud }: { cloud?: Cloud }) {
           <b>{r.name}</b>
           {showProject && <small>{subtitle}</small>}
         </span>
-        {unread && <span className="unreadDot" aria-label={t('unread')} title={t('has_unread')} />}
+        {r.prompts?.some(p => p.blocking) ? (
+          <span className="unreadDot needsAnswer" aria-label={t('question_wait')} title={t('question_wait')} />
+        ) : (unread || !!r.prompts?.length) && <span className="unreadDot" aria-label={t('unread')} title={t('has_unread')} />}
       </button>
     )
     if (!r.archived) return btn

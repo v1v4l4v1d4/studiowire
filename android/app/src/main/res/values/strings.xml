@@ -186,4 +186,27 @@
     <string name="artifact_load_failed">Could not open this file.</string>
     <string name="file_line_info">%1$s · %2$s · Line %3$s · Message #%4$d</string>
     <string name="file_kind_info">%1$s · %2$s · [%3$s] · Message #%4$d</string>
+    <string name="question_wait">Waiting for your answer</string>
+    <string name="question_title">Codex is waiting for you</string>
+    <string name="question_soft">Codex has a question</string>
+    <string name="question_desktop">Check ChatGPT on your computer</string>
+    <string name="question_approval">Codex needs approval</string>
+    <string name="question_count">%1$d questions</string>
+    <string name="question_many">%1$d pending</string>
+    <string name="question_action">Answer</string>
+    <string name="question_details">Details</string>
+    <string name="question_resume">Submit to continue the task.</string>
+    <string name="question_optional">You can answer later.</string>
+    <string name="question_protected">Open “%1$s” in ChatGPT on the node to review this request.</string>
+    <string name="question_custom">Write my own</string>
+    <string name="question_text">Your answer</string>
+    <string name="question_choices">Options</string>
+    <string name="question_submit">Submit answers</string>
+    <string name="question_later">Later</string>
+    <string name="question_ignore">Dismiss</string>
+    <string name="question_progress">%1$d / %2$d answered</string>
+    <string name="question_closed">Already handled or expired. Your draft is shown below.</string>
+    <string name="question_prev">Previous request</string>
+    <string name="question_next">Next request</string>
+    <string name="question_private">Only available on the desktop</string>
 </resources>

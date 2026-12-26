@@ -23,8 +23,11 @@ data class Session(val id: String, val project: String, val path: String, val ti
                    val state: String = "idle", val stateDetail: String = "")
 data class Project(val id: String, val name: String, val path: String, val sessions: List<Session>, val existingOnly: Boolean = false)
 data class Catalog(val id: String, val available: Boolean, val canCreate: Boolean, val error: String, val projects: List<Project>)
+data class QuestionOption(val label: String, val description: String)
+data class Question(val title: String, val custom: Boolean, val options: List<QuestionOption>)
+data class Prompt(val id: String, val kind: String, val blocking: Boolean, val questions: List<Question>)
 data class Room(val id: String, val name: String, val members: Map<String, Session>, val archived: Boolean,
-                val revision: Long, val incoming: Long)
+                val revision: Long, val incoming: Long, val prompts: List<Prompt> = emptyList())
 data class Rooms(val list: List<Room>, val sidecar: Boolean)
 data class Attachment(val id: String, val name: String, val path: String = "")
 data class Delivery(val to: String, val status: String, val detail: String)
@@ -48,11 +51,19 @@ private fun session(j: JSONObject) = Session(j.getString("id"), j.optString("pro
     j.optString("title"), j.optString("project_id"),
     j.optString("state", "idle").ifBlank { "idle" }, j.optString("state_detail"))
 
+private fun prompt(p: JSONObject) = Prompt(p.getString("id"), p.getString("kind"), p.getBoolean("blocking"),
+    p.optJSONArray("questions").objects { q ->
+        Question(q.getString("title"), q.optBoolean("custom"), q.optJSONArray("options").objects {
+            QuestionOption(it.getString("label"), it.optString("description"))
+        })
+    })
+
 private fun room(j: JSONObject): Room {
     val members = j.getJSONObject("members")
     return Room(j.getString("id"), j.getString("name"),
         members.keys().asSequence().sortedBy { agents.indexOf(it) }.associateWith { session(members.getJSONObject(it)) },
-        j.optBoolean("archived"), j.optLong("revision"), j.optLong("last_incoming_id"))
+        j.optBoolean("archived"), j.optLong("revision"), j.optLong("last_incoming_id"),
+        j.optJSONArray("prompts").objects(::prompt))
 }
 
 private fun delivery(j: JSONObject) = Delivery(j.getString("to"), j.getString("status"), j.optString("detail"))
@@ -163,6 +174,12 @@ class Hub(context: Context, val origin: String) {
     inner class Api(node: String, private val images: ImageCache) {
         private var binaryUpload = false
         private val base = "nodes/${Uri.encode(node)}/api/"
+        suspend fun answer(room: String, prompt: String, answers: List<String>, dismiss: Boolean) {
+            val body = JSONObject().put("id", prompt)
+            if (dismiss) body.put("dismiss", true) else body.put("answers", JSONArray(answers))
+            json(roomPath(room) + "/answers", body)
+        }
+
         private fun roomPath(id: String) = base + "rooms/" + Uri.encode(id)
 
         suspend fun rooms(): Rooms {

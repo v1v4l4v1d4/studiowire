@@ -129,13 +129,14 @@ func (m MemberSpec) Empty() bool {
 type Members map[string]Session
 
 type Room struct {
-	ID             string  `json:"id"`
-	Name           string  `json:"name"`
-	Members        Members `json:"members"`
-	Archived       bool    `json:"archived"`
-	Revision       int64   `json:"revision"`
-	LastTime       int64   `json:"last_time"`
-	LastIncomingID int64   `json:"last_incoming_id"`
+	Prompts        []Prompt `json:"prompts,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Members        Members  `json:"members"`
+	Archived       bool     `json:"archived"`
+	Revision       int64    `json:"revision"`
+	LastTime       int64    `json:"last_time"`
+	LastIncomingID int64    `json:"last_incoming_id"`
 }
 
 type Delivery struct {
@@ -1007,6 +1008,7 @@ func (s *Service) Rooms() ([]Room, error) {
 			}
 		}
 	}
+	s.attachPrompts(rooms)
 	return rooms, nil
 }
 

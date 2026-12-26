@@ -5,6 +5,7 @@ import { ManageMembers } from './ManageMembers'
 import { MessageBody, type LocalArtifactHref } from './MessageBody'
 import { NoteChip, NoteList, notesAt, Reader } from './Comments'
 import { Composer, type ComposerHandle, type MentionTarget } from './Composer'
+import { Questions } from './Questions'
 import { ArtifactViewer } from './Artifacts'
 import {
   Archive,
@@ -116,6 +117,7 @@ function messageDeliveries(m: Message): Delivery[] {
 
 const agentStates: AgentState[] = ['idle', 'working', 'error']
 const stateLabel = {
+  waiting: 'question_wait',
   idle: 'status_idle',
   working: 'status_working',
   error: 'status_error',
@@ -152,6 +154,7 @@ function AgentStatusOrb({
         <Avatar who={agent} />
       </span>
       <svg className="statusOrbRing" viewBox="0 0 36 36" aria-hidden="true">
+        {state === 'waiting' && <circle cx="18" cy="18" r="15" fill="none" stroke="#e59400" strokeWidth="2.6" />}
         {state === 'working' && (
           <>
             <circle cx="18" cy="18" r="15" fill="none" stroke="#f3dfb6" strokeWidth="2.8" />
@@ -946,7 +949,10 @@ export function Chat({
     <>
       <main className="chat">
       <header className="title">
-        <button aria-label={t('studio_menu')} className="icon mobile" onClick={openMenu}>
+        <button aria-label={t('studio_menu')} className="icon mobile studioMenu" onClick={openMenu}>
+          {rooms.some(r => r.id !== room.id && r.prompts?.some(p => p.blocking)) && (
+            <span className="waitingDot" title={t('question_wait')} />
+          )}
           <Menu />
         </button>
         {editingTitle ? (
@@ -998,7 +1004,7 @@ export function Chat({
                   <AgentStatusOrb
                     key={agent}
                     agent={agent}
-                    state={state}
+                    state={agent === 'codex' && room.prompts?.some(p => p.blocking) ? 'waiting' : state}
                     detail={member?.state_detail}
                     onPick={mentionAgent}
                   />
@@ -1185,6 +1191,7 @@ export function Chat({
           </div>
         ) : (
           <div className="bottom">
+            <Questions backend={backend} room={room} refresh={refresh} />
             <Composer
               ref={composerRef}
               backendId={backend.id}

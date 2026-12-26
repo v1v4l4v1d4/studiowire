@@ -18,14 +18,17 @@ const createTimeout = 20 * time.Second
 // supply arbitrary RPC methods, history or permission overrides.
 type relayRequest struct {
 	steerRequest
-	Op        string `json:"op"`
-	QueueID   string `json:"queue_id,omitempty"`
-	ProjectID string `json:"project_id,omitempty"`
-	Path      string `json:"path,omitempty"`
+	Op        string         `json:"op"`
+	QueueID   string         `json:"queue_id,omitempty"`
+	Threads   []string       `json:"threads,omitempty"`
+	Answer    *studio.Answer `json:"answer,omitempty"`
+	ProjectID string         `json:"project_id,omitempty"`
+	Path      string         `json:"path,omitempty"`
 }
 type relayResult struct {
-	Status string `json:"status"`
-	Thread string `json:"thread,omitempty"`
+	Prompts map[string][]studio.Prompt `json:"prompts,omitempty"`
+	Status  string                     `json:"status"`
+	Thread  string                     `json:"thread,omitempty"`
 }
 
 func sessionRPC(home string, req relayRequest) relayResult {
@@ -40,6 +43,10 @@ func sessionRPC(home string, req relayRequest) relayResult {
 	defer c.Close()
 	timeout := createTimeout + 2*time.Second
 	switch req.Op {
+	case "prompts":
+		timeout = time.Second
+	case "answer":
+		timeout = steerTimeout + time.Second
 	case "capabilities":
 		timeout = 2 * time.Second
 	case "wake":
@@ -49,7 +56,11 @@ func sessionRPC(home string, req relayRequest) relayResult {
 	}
 	c.SetDeadline(time.Now().Add(timeout))
 	var result relayResult
-	if json.NewEncoder(c).Encode(req) != nil || json.NewDecoder(io.LimitReader(c, 1024)).Decode(&result) != nil {
+	limit := int64(1024)
+	if req.Op == "prompts" {
+		limit = 2 << 20
+	}
+	if json.NewEncoder(c).Encode(req) != nil || json.NewDecoder(io.LimitReader(c, limit)).Decode(&result) != nil {
 		return relayResult{Status: "unknown"}
 	}
 	return result
@@ -116,6 +127,13 @@ func (b *codexBridge) sessionRequest(req relayRequest) relayResult {
 	rejected := relayResult{Status: "failed"}
 	uncertain := relayResult{Status: "unknown"}
 	switch req.Op {
+	case "prompts":
+		return relayResult{Status: "ready", Prompts: b.listPrompts(req.Threads)}
+	case "answer":
+		if req.Answer == nil || !valid(req.Thread) {
+			return rejected
+		}
+		return relayResult{Status: b.answerPrompt(req.Thread, *req.Answer)}
 	case "wake":
 		return relayResult{Status: b.wakeQueued(req.Thread, req.QueueID)}
 	case "capabilities":

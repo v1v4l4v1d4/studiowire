@@ -79,7 +79,7 @@ private class Timeline {
 
 @Composable
 fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit, edit: () -> Unit,
-         archive: () -> Unit, refresh: () -> Unit, read: (Long) -> Unit, modifier: Modifier = Modifier) {
+         waitingElsewhere: Boolean, archive: () -> Unit, refresh: () -> Unit, read: (Long) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var mine by rememberSaveable { mutableStateOf(false) }
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
@@ -178,7 +178,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                         }
                     }
                 }
-                Header(room, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive) { agent ->
+                Header(room, waitingElsewhere, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive) { agent ->
                     draft.insert(agent)
                     keyboard?.show()
                 }
@@ -189,6 +189,9 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                     Text(stringResource(R.string.latest), Modifier.padding(start = 6.dp), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
+        }
+        if (!room.archived) key(id, room.id) {
+            Questions(room, api, draft.expanded, refresh)
         }
         if (room.archived) Text(stringResource(R.string.read_only), Modifier.fillMaxWidth().background(Paper).padding(16.dp), color = Muted)
         else Composer(room, draft, if (draft.expanded) Modifier.weight(1f) else Modifier) { key, to, body, images ->
@@ -229,6 +232,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
 private fun AgentStatusOrb(agent: String, state: String, detail: String, onPick: () -> Unit) {
     val context = LocalContext.current
     val stateText = when (state) {
+        "waiting" -> stringResource(R.string.question_wait)
         "working" -> stringResource(R.string.status_working)
         "error" -> stringResource(R.string.status_error)
         else -> stringResource(R.string.status_idle)
@@ -261,6 +265,7 @@ private fun AgentStatusOrb(agent: String, state: String, detail: String, onPick:
         Avatar(agent, 18, Modifier.clip(CircleShape))
         Canvas(Modifier.fillMaxSize().padding(1.8.dp)) {
             when (state) {
+                "waiting" -> drawCircle(Color(0xFFE59400), style = Stroke(width = 2.3.dp.toPx()))
                 "working" -> {
                     drawCircle(Color(0xFFF3DFB6), style = Stroke(width = 2.2.dp.toPx()))
                     drawArc(
@@ -289,12 +294,18 @@ private fun AgentStatusOrb(agent: String, state: String, detail: String, onPick:
 }
 
 @Composable
-private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: () -> Unit, edit: () -> Unit,
+private fun Header(room: Room, waitingElsewhere: Boolean, mine: Boolean, filter: (Boolean) -> Unit, menu: () -> Unit, edit: () -> Unit,
                    archive: () -> Unit, onMention: (String) -> Unit) {
     var dropdown by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
         1f to Color.Transparent)).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(menu) { WireIcon(R.drawable.ic_menu, stringResource(R.string.studio_list), tint = Ink) }
+        IconButton(menu) {
+            Box {
+                WireIcon(R.drawable.ic_menu, stringResource(R.string.studio_list), tint = Ink)
+                if (waitingElsewhere) Box(Modifier.align(Alignment.TopEnd).offset(3.dp, (-3).dp)
+                    .size(9.dp).background(Color(0xFFFFBD30), CircleShape).border(1.dp, Ink, CircleShape))
+            }
+        }
         // Messages scroll behind the translucent title. Keep taps from reaching them.
         Row(Modifier.weight(1f).heightIn(min = 48.dp).pointerInput(Unit) { detectTapGestures() }
             .padding(vertical = 10.dp),
@@ -310,7 +321,14 @@ private fun Header(room: Room, mine: Boolean, filter: (Boolean) -> Unit, menu: (
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 for ((agent, sess) in room.members) {
-                    AgentStatusOrb(agent, sess.state, sess.stateDetail) { onMention(agent) }
+                    val waiting = agent == "codex" && room.prompts.any { it.blocking }
+                    Box {
+                        AgentStatusOrb(agent, if (waiting) "waiting" else sess.state, sess.stateDetail) { onMention(agent) }
+                        if (waiting) Box(Modifier.align(Alignment.BottomEnd).size(12.dp)
+                            .background(Sun, CircleShape).border(1.dp, Ink, CircleShape), contentAlignment = Alignment.Center) {
+                            Text("?", fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 10.sp)
+                        }
+                    }
                 }
             }
         }
