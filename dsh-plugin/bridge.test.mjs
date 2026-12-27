@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from './index.js'
+import manifest from './package.json' with { type: 'json' }
 
 function call(socketPath, method, path, payload) {
   return new Promise((resolve, reject) => {
@@ -90,7 +91,8 @@ test('catalog, create and deliver through the local bridge', async () => {
     const health = await call(socketPath, 'GET', '/health')
     assert.equal(health.status, 200)
     assert.equal(health.body.ok, true)
-    assert.equal(health.body.version, '1.1.1')
+    assert.match(health.body.version, /^\d+\.\d+\.\d+$/)
+    assert.equal(health.body.version, manifest.version)
     const catalog = await call(socketPath, 'GET', '/catalog')
     assert.equal(catalog.status, 200)
     assert.equal(catalog.body.projects.length, 1)

@@ -9,11 +9,11 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import manifest from './package.json' with { type: 'json' }
 
 export const name = 'studiowire-bridge'
 export const inject = ['tools', 'sessionController', 'workspaceRegistry']
 
-const VERSION = '1.1.1'
 const MAX_BODY = 64 * 1024
 const TURN_ERROR_DETAIL = '最近回合执行失败'
 const WORKING_FALLBACK_TTL_MS = 30 * 60 * 1000
@@ -246,7 +246,7 @@ function startServer(ctx, socketPath, tracker = createTurnTracker()) {
     try {
       const url = new URL(req.url || '/', 'http://studiowire')
       if (req.method === 'GET' && url.pathname === '/health') {
-        writeJSON(res, 200, { ok: true, service: 'studiowire-dsh-bridge', version: VERSION })
+        writeJSON(res, 200, { ok: true, service: 'studiowire-dsh-bridge', version: manifest.version })
         return
       }
       if (req.method === 'GET' && url.pathname === '/catalog') {
