@@ -90,7 +90,7 @@ test('catalog, create and deliver through the local bridge', async () => {
     const health = await call(socketPath, 'GET', '/health')
     assert.equal(health.status, 200)
     assert.equal(health.body.ok, true)
-    assert.equal(health.body.version, '1.1.0')
+    assert.equal(health.body.version, '1.1.1')
     const catalog = await call(socketPath, 'GET', '/catalog')
     assert.equal(catalog.status, 200)
     assert.equal(catalog.body.projects.length, 1)
@@ -113,7 +113,7 @@ test('catalog, create and deliver through the local bridge', async () => {
     assert.equal(h.calls.prompts.length, 1)
     const prompt = h.calls.prompts[0]
     assert.equal(prompt.sessionId, 'session-live')
-    assert.equal(prompt.mode, 'queue')
+    assert.equal(prompt.mode, 'steer')
     assert.deepEqual(prompt.content, [{ type: 'text', text: 'hello from StudioWire' }])
     assert.equal(typeof prompt.requestId, 'string')
     assert.ok(prompt.requestId.length > 10)
@@ -124,6 +124,33 @@ test('catalog, create and deliver through the local bridge', async () => {
     const empty = await call(socketPath, 'POST', '/deliver', { session_id: 'session-live', body: '  ' })
     assert.equal(empty.status, 400)
     assert.equal(h.calls.prompts.length, 1)
+  } finally {
+    for (const cleanup of h.cleanups) cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('deliver steers both running and idle DSH sessions without queueing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sw-dsh-steer-'))
+  const socketPath = join(dir, 'dsh.sock')
+  const h = makeHarness(dir, { running: true })
+  try {
+    apply(h.ctx, { socketPath })
+    await waitFor(() => existsSync(socketPath))
+    const running = await call(socketPath, 'POST', '/deliver', { session_id: 'session-live', body: 'insert into current turn' })
+    assert.equal(running.status, 200)
+    assert.deepEqual(running.body, { accepted: true })
+    h.state.running = false
+    const idle = await call(socketPath, 'POST', '/deliver', { session_id: 'session-live', body: 'start an idle session' })
+    assert.equal(idle.status, 200)
+    assert.deepEqual(idle.body, { accepted: true })
+    assert.equal(h.calls.prompts.length, 2)
+    assert.deepEqual(h.calls.prompts.map((prompt) => prompt.mode), ['steer', 'steer'])
+    assert.deepEqual(h.calls.prompts.map((prompt) => prompt.content), [
+      [{ type: 'text', text: 'insert into current turn' }],
+      [{ type: 'text', text: 'start an idle session' }],
+    ])
+    assert.notEqual(h.calls.prompts[0].requestId, h.calls.prompts[1].requestId)
   } finally {
     for (const cleanup of h.cleanups) cleanup()
     rmSync(dir, { recursive: true, force: true })

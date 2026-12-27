@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 export const name = 'studiowire-bridge'
 export const inject = ['tools', 'sessionController', 'workspaceRegistry']
 
-const VERSION = '1.1.0'
+const VERSION = '1.1.1'
 const MAX_BODY = 64 * 1024
 const TURN_ERROR_DETAIL = '最近回合执行失败'
 const WORKING_FALLBACK_TTL_MS = 30 * 60 * 1000
@@ -186,7 +186,9 @@ async function deliverPrompt(ctx, sessionId, body) {
   const result = await ctx.sessionController.prompt({
     requestId: randomUUID(),
     sessionId,
-    mode: 'queue',
+    // StudioWire messages should enter the active DSH turn at its next step
+    // (idle sessions start immediately), matching Web's busyEnter=steer.
+    mode: 'steer',
     content: [{ type: 'text', text: body }],
   }, timeout(25_000))
   if (!result?.accepted) throw new Error('DSH 未接受该消息')
