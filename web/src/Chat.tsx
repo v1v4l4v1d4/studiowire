@@ -14,17 +14,14 @@ import {
   ArrowUp,
   ArrowLeftRight,
   Check,
-  CheckCheck,
   ChevronDown,
   ChevronUp,
-  Clock3,
   Ellipsis,
   ListFilter,
   Maximize,
   Menu,
   Minimize,
   Trash2,
-  TriangleAlert,
 } from 'lucide-react'
 import {
   api,
@@ -59,6 +56,10 @@ function watchSplitLayout(change: () => void) {
 }
 
 export type MessageFilter = 'all' | 'mine'
+
+type InspectorItem =
+  | { kind: 'message'; id: number; ids?: number[] }
+  | { kind: 'artifact'; target: ArtifactTarget }
 
 function FullscreenButton({
   mobile,
@@ -107,10 +108,15 @@ function isDelivered(s: DeliveryStatus) {
   return s === 'queued' || s === 'accepted' || s === 'posted'
 }
 
-function messageDeliveries(m: Message): Delivery[] {
+function messageDeliveries(m: Message, present?: Agent[]): Delivery[] {
   if (m.deliveries && m.deliveries.length > 0) return m.deliveries
   if (m.to === 'codex' || m.to === 'antigravity' || m.to === 'dsh') {
     return [{ to: m.to, status: m.status, detail: m.detail }]
+  }
+  if (m.to === 'all' && m.status !== 'posted' && present?.length) {
+    return present
+      .filter((a) => a !== m.from)
+      .map((to) => ({ to, status: m.status, detail: m.detail }))
   }
   return []
 }
@@ -201,14 +207,14 @@ function sectorPath(ratio: number) {
   return `M 10 10 L 10 ${(10 - r).toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x.toFixed(2)} ${y.toFixed(2)} Z`
 }
 
-function DeliveryStatusBadge({ m }: { m: Message }) {
+function DeliveryStatusBadge({ m, present }: { m: Message; present: Agent[] }) {
   const [pinned, setPinned] = useState(false)
   const [hovered, setHovered] = useState(false)
   const [upward, setUpward] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
-  const deliveries = messageDeliveries(m)
+  const deliveries = messageDeliveries(m, present)
   const sentList = deliveries.filter((d) => isDelivered(d.status))
   const unsentList = deliveries.filter((d) => !isDelivered(d.status))
   const sendingCount = deliveries.filter((d) => d.status === 'sending').length
@@ -218,9 +224,10 @@ function DeliveryStatusBadge({ m }: { m: Message }) {
   const open = pinned || hovered
 
   useLayoutEffect(() => {
+    const wrap = boxRef.current
     const button = btnRef.current
     const card = cardRef.current
-    if (!open || !button || !card) return
+    if (!open || !wrap || !button || !card) return
     const feed = button.closest('.feed')!
     const chat = feed.closest('.chat')!
     const title = chat.querySelector('.title')!
@@ -228,6 +235,7 @@ function DeliveryStatusBadge({ m }: { m: Message }) {
     const viewport = window.visualViewport
     const position = () => {
       const anchor = button.getBoundingClientRect()
+      const wrapRect = wrap.getBoundingClientRect()
       const bounds = feed.getBoundingClientRect()
       const viewTop = viewport?.offsetTop ?? 0
       const viewBottom = viewTop + (viewport?.height ?? window.innerHeight)
@@ -245,6 +253,11 @@ function DeliveryStatusBadge({ m }: { m: Message }) {
       const up = below < height && above > below
       setUpward(up)
       card.style.maxHeight = Math.max(0, up ? above : below) + 'px'
+      const cardWidth = card.offsetWidth
+      const minLeft = Math.max(8, bounds.left + 8)
+      const maxLeft = Math.max(minLeft, Math.min(window.innerWidth - 8, bounds.right - 8) - cardWidth)
+      const clampedLeft = Math.max(minLeft, Math.min(anchor.left, maxLeft))
+      card.style.left = `${clampedLeft - wrapRect.left}px`
     }
     position()
     const observer = new ResizeObserver(position)
@@ -393,6 +406,9 @@ function Bubble({
   backend,
   roomId,
   m,
+  present,
+  toolsOpen,
+  onToggleTools,
   open,
   inspect,
   choose,
@@ -403,6 +419,9 @@ function Bubble({
   backend: Backend
   roomId: string
   m: Message
+  present: Agent[]
+  toolsOpen: boolean
+  onToggleTools: () => void
   open: (ids?: number[]) => void
   inspect: (notes: Note[]) => void
   choose: (a: Agent) => void
@@ -412,12 +431,13 @@ function Bubble({
 }) {
   const [expand, setExpand] = useState(false)
   const long = m.body.length > 700 || m.body.split('\n').length > 12
-  const bad = m.status === 'unknown' || m.status === 'failed'
   const who = m.from
   const user = who === 'user'
   const hasImages = !!m.images?.length
   const hasText = m.body.trim().length > 0
   const messageComments = (m.comments ?? []).filter((note) => !note.target_path)
+  const deliveries = messageDeliveries(m, present)
+  const showDelivery = (user || m.status !== 'posted') && deliveries.length > 0
   return (
     <article className={'line ' + who}>
       {!user && (
@@ -439,7 +459,7 @@ function Bubble({
           <time title={new Date(m.time).toLocaleString(locale)}>{time(m.time)}</time>
         </div>
         <div className="bubbleRow">
-          {user && <DeliveryStatusBadge m={m} />}
+          {user && showDelivery && <DeliveryStatusBadge m={m} present={present} />}
           <div
             className="bubble"
             onDoubleClick={(e) => {
@@ -450,9 +470,22 @@ function Bubble({
               if (ids && window.getSelection()?.isCollapsed) {
                 e.preventDefault()
                 open(ids)
+                return
+              }
+              if (
+                window.matchMedia('(hover: none)').matches &&
+                window.getSelection()?.isCollapsed &&
+                !(e.target as Element).closest('button,a,img,mark')
+              ) {
+                onToggleTools()
               }
             }}
           >
+            {!!m.comment_batch?.length && (
+              <div className={'msgBatch ' + (hasImages || hasText ? 'withBelow' : '')}>
+                <NoteChip notes={m.comment_batch} open={() => inspect(m.comment_batch!)} />
+              </div>
+            )}
             {hasImages && (
               <div className={'msgImages ' + (hasText ? 'withText' : '')}>
                 {m.images!.map((img) => (
@@ -472,9 +505,6 @@ function Bubble({
                 />
               </div>
             )}
-            {!!m.comment_batch?.length && (
-              <NoteChip notes={m.comment_batch} open={() => inspect(m.comment_batch!)} />
-            )}
             {long && (
               <button className="bare more" onClick={() => setExpand(!expand)}>
                 {expand ? t('collapse') : t('expand_full')}
@@ -482,27 +512,13 @@ function Bubble({
               </button>
             )}
           </div>
+          {!user && showDelivery && <DeliveryStatusBadge m={m} present={present} />}
         </div>
-        {user || m.status === 'posted' ? (
-          hasText && (
-            <div className="receipt userTools">
-              <CopyText text={m.body} />
-              {m.id > 0 && (
-                <button className="openReader" onClick={() => open()}>
-                  {t('details')}
-                  {messageComments.length ? ' · ' + commentsLabel(messageComments.length) : ''}
-                </button>
-              )}
-            </div>
-          )
-        ) : (
-          <div className={'receipt ' + (bad ? 'bad' : '')} title={m.detail}>
-            {bad ? <TriangleAlert /> : m.status === 'sending' ? <Clock3 /> : <CheckCheck />}
-            {status[m.status]}
-            {bad && ' · ' + m.detail}
+        {(hasText || m.id > 0) && (
+          <div className={'receipt msgTools' + (toolsOpen ? ' tapOpen' : '')}>
             {hasText && <CopyText text={m.body} />}
-            {hasText && m.id > 0 && (
-              <button className="openReader" onClick={() => open()}>
+            {m.id > 0 && (
+              <button type="button" className="openReader" onClick={() => open()}>
                 {t('details')}
                 {messageComments.length ? ' · ' + commentsLabel(messageComments.length) : ''}
               </button>
@@ -540,8 +556,8 @@ export function Chat({
   const [filterOpen, setFilterOpen] = useState(false)
   const [preview, setPreview] = useState<ImageAttachment | null>(null)
   const openPreview = setPreview
-  const [artifact, setArtifact] = useState<ArtifactTarget>()
-  const [artifactExpanded, setArtifactExpanded] = useState(false)
+  const [inspectorStack, setInspectorStack] = useState<InspectorItem[]>([])
+  const [inspectorExpanded, setInspectorExpanded] = useState(false)
   const [posting, setPosting] = useState(false)
   const [pending, setPending] = useState<Message>()
   const [error, setError] = useState('')
@@ -557,26 +573,79 @@ export function Chat({
   const [manageDirty, setManageDirty] = useState(false)
   const [savingTitle, setSavingTitle] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
-  const [reading, setReading] = useState<{ id: number; ids?: number[] }>()
+  const [activeToolsId, setActiveToolsId] = useState<number | null>(null)
   const [queued, setQueued] = useState<Note[]>([])
   const [review, setReview] = useState<Note[] | 'draft'>()
-  const reader = messages.find((m) => m.id === reading?.id)
+  const activeInspector = inspectorStack.at(-1)
+  const previousInspector =
+    inspectorStack.length > 1 ? inspectorStack[inspectorStack.length - 2] : undefined
+  const reader =
+    activeInspector?.kind === 'message'
+      ? messages.find((m) => m.id === activeInspector.id)
+      : undefined
+  const artifact = activeInspector?.kind === 'artifact' ? activeInspector.target : undefined
   const queue = (note: Note) =>
-    setQueued((old) => (old.some((n) => n.id === note.id) ? old : [...old, note]))
+    setQueued((old) =>
+      old.some((n) => n.id === note.id)
+        ? old.map((n) => (n.id === note.id ? note : n))
+        : [...old, note],
+    )
   const detach = (note: Note) => setQueued((old) => old.filter((n) => n.id !== note.id))
-  function openArtifact(target: LocalArtifactHref, sender: Actor, messageId: number) {
-    setReading(undefined)
-    setArtifact({ ...target, sender, messageId })
+  function inspectorTitle(item?: InspectorItem): string | undefined {
+    if (!item) return undefined
+    if (item.kind === 'message') {
+      const found = messages.find((x) => x.id === item.id)
+      return found ? label[found.from] + ' · ' + t('message_number', found.id) : t('details')
+    }
+    return item.target.nameHint || item.target.path.split(/[\\/]/).pop() || item.target.path
   }
-  function openImageArtifact(image: ImageAttachment, message: Message) {
-    setReading(undefined)
-    setArtifact({
-      path: image.path || 'media/' + image.id,
-      sender: message.from,
-      messageId: message.id,
-      mediaId: image.id,
-      nameHint: image.name,
-    })
+  function openMessageRoot(id: number, ids?: number[]) {
+    setInspectorStack([{ kind: 'message', id, ids }])
+  }
+  function openArtifactRoot(target: LocalArtifactHref, sender: Actor, messageId: number) {
+    setInspectorStack([{ kind: 'artifact', target: { ...target, sender, messageId } }])
+  }
+  function openImageArtifactRoot(image: ImageAttachment, message: Message) {
+    setInspectorStack([
+      {
+        kind: 'artifact',
+        target: {
+          path: image.path || 'media/' + image.id,
+          sender: message.from,
+          messageId: message.id,
+          mediaId: image.id,
+          nameHint: image.name,
+        },
+      },
+    ])
+  }
+  function pushArtifact(target: LocalArtifactHref, sender: Actor, messageId: number) {
+    setInspectorStack((prev) => [
+      ...prev,
+      { kind: 'artifact', target: { ...target, sender, messageId } },
+    ])
+  }
+  function pushImageArtifact(image: ImageAttachment, message: Message) {
+    setInspectorStack((prev) => [
+      ...prev,
+      {
+        kind: 'artifact',
+        target: {
+          path: image.path || 'media/' + image.id,
+          sender: message.from,
+          messageId: message.id,
+          mediaId: image.id,
+          nameHint: image.name,
+        },
+      },
+    ])
+  }
+  function popInspector() {
+    setInspectorStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev))
+  }
+  function closeInspector() {
+    setInspectorStack([])
+    setInspectorExpanded(false)
   }
   const [older, setOlder] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -1128,15 +1197,20 @@ export function Chat({
                   backend={backend}
                   roomId={room.id}
                   m={m}
-                  open={(ids) => setReading({ id: m.id, ids })}
+                  present={present}
+                  toolsOpen={activeToolsId === m.id}
+                  onToggleTools={() =>
+                    setActiveToolsId((old) => (old === m.id ? null : m.id))
+                  }
+                  open={(ids) => openMessageRoot(m.id, ids)}
                   inspect={setReview}
                   choose={mentionAgent}
                   closed={room.archived}
                   onPreview={(image) => {
-                    if (m.id > 0) openImageArtifact(image, m)
+                    if (m.id > 0) openImageArtifactRoot(image, m)
                     else openPreview(image)
                   }}
-                  onOpenArtifact={(target) => openArtifact(target, m.from, m.id)}
+                  onOpenArtifact={(target) => openArtifactRoot(target, m.from, m.id)}
                 />
               </div>
             ))}
@@ -1211,42 +1285,6 @@ export function Chat({
           </div>
         )}
       </div>
-      {reader && (
-        <Reader
-          key={reader.id}
-          backend={backend}
-          message={reader}
-          endpoint={endpoint}
-          readonly={room.archived || posting}
-          queued={queued}
-          queue={queue}
-          detach={detach}
-          initial={reading?.ids}
-          artifactRoomId={room.id}
-          onOpenArtifact={(target) => openArtifact(target, reader.from, reader.id)}
-          update={(comments) => {
-            setMessages((old) => old.map((m) => (m.id === reader.id ? { ...m, comments } : m)))
-            refresh()
-          }}
-          close={() => setReading(undefined)}
-        >
-          {reader.images?.length ? (
-            <div className="msgImages withText">
-              {reader.images.map((img) => (
-                <Picture
-                  key={img.id}
-                  backend={backend}
-                  image={img}
-                  onPreview={(image) => openImageArtifact(image, reader)}
-                />
-              ))}
-            </div>
-          ) : null}
-          {!!reader.comment_batch?.length && (
-            <NoteChip notes={reader.comment_batch} open={() => setReview(reader.comment_batch!)} />
-          )}
-        </Reader>
-      )}
       {review && (
         <NoteList
           title={review === 'draft' ? t('draft_comments') : t('sent_comments')}
@@ -1287,9 +1325,52 @@ export function Chat({
         </Modal>
       )}
       </main>
+      {reader && activeInspector?.kind === 'message' && (
+        <Reader
+          key={`reader-${inspectorStack.length}-${reader.id}-${wideSplit && !inspectorExpanded ? 'pane' : 'modal'}`}
+          backend={backend}
+          message={reader}
+          endpoint={endpoint}
+          readonly={room.archived || posting}
+          queued={queued}
+          queue={queue}
+          detach={detach}
+          initial={activeInspector.ids}
+          artifactRoomId={room.id}
+          presentation={wideSplit && !inspectorExpanded ? 'pane' : 'modal'}
+          expanded={wideSplit && inspectorExpanded}
+          onToggleExpand={wideSplit ? () => setInspectorExpanded((v) => !v) : undefined}
+          onBack={inspectorStack.length > 1 ? popInspector : undefined}
+          backTitle={inspectorTitle(previousInspector)}
+          onOpenArtifact={(target) => pushArtifact(target, reader.from, reader.id)}
+          update={(comments) => {
+            setMessages((old) => old.map((m) => (m.id === reader.id ? { ...m, comments } : m)))
+            refresh()
+          }}
+          close={closeInspector}
+        >
+          {!!reader.comment_batch?.length && (
+            <div className="msgBatch withBelow">
+              <NoteChip notes={reader.comment_batch} open={() => setReview(reader.comment_batch!)} />
+            </div>
+          )}
+          {reader.images?.length ? (
+            <div className="msgImages withText">
+              {reader.images.map((img) => (
+                <Picture
+                  key={img.id}
+                  backend={backend}
+                  image={img}
+                  onPreview={(image) => pushImageArtifact(image, reader)}
+                />
+              ))}
+            </div>
+          ) : null}
+        </Reader>
+      )}
       {artifact && (
         <ArtifactViewer
-          key={`${artifact.path}-${artifact.messageId ?? ''}-${artifact.line ?? ''}`}
+          key={`artifact-${inspectorStack.length}-${artifact.path}-${artifact.messageId ?? ''}-${artifact.line ?? ''}`}
           request={artifact}
           backend={backend}
           room={room}
@@ -1297,26 +1378,27 @@ export function Chat({
           queued={queued}
           queue={queue}
           detach={detach}
-          presentation={wideSplit && !artifactExpanded ? 'pane' : 'modal'}
-          expanded={wideSplit && artifactExpanded}
-          onToggleExpand={wideSplit ? () => setArtifactExpanded((v) => !v) : undefined}
-          onClose={() => {
-            setArtifact(undefined)
-            setArtifactExpanded(false)
-          }}
+          presentation={wideSplit && !inspectorExpanded ? 'pane' : 'modal'}
+          expanded={wideSplit && inspectorExpanded}
+          onToggleExpand={wideSplit ? () => setInspectorExpanded((v) => !v) : undefined}
+          onBack={inspectorStack.length > 1 ? popInspector : undefined}
+          backTitle={inspectorTitle(previousInspector)}
+          onClose={closeInspector}
           onChanged={refresh}
           onNavigate={(next) =>
-            setArtifact((prev) =>
-              prev
-                ? {
-                    path: next.path,
-                    line: next.line,
-                    endLine: next.endLine,
-                    sender: prev.sender,
-                    messageId: prev.messageId,
-                  }
-                : prev,
-            )
+            setInspectorStack((prev) => [
+              ...prev,
+              {
+                kind: 'artifact',
+                target: {
+                  path: next.path,
+                  line: next.line,
+                  endLine: next.endLine,
+                  sender: artifact.sender,
+                  messageId: artifact.messageId,
+                },
+              },
+            ])
           }
         />
       )}

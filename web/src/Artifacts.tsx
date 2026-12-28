@@ -2,9 +2,12 @@ import { t, commentsLabel } from './i18n'
 import {
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
@@ -16,13 +19,13 @@ import 'katex/dist/katex.min.css'
 import './artifacts.css'
 import {
   Code2,
+  Copy,
+  ExternalLink,
   Eye,
   FileText,
   Maximize2,
-  MessageSquareText,
   Minimize2,
-  MousePointer2,
-  X,
+  RefreshCw,
 } from 'lucide-react'
 import {
   api,
@@ -36,12 +39,32 @@ import {
   type Note,
   type Room,
 } from './shared'
-import { NoteChip, NoteList } from './Comments'
-import { MediaContext } from './Media'
 import {
+  CommentQuickActions,
+  copyTextToClipboard,
+  FloatingSelectionPopover,
+  InspectorFloatDock,
+  InspectorHeader,
+  measureElementAnchor,
+  measureNoteMarksAnchor,
+  measureSelectionAnchor,
+  NoteList,
+  useCommentQuickTarget,
+  useSettledSelection,
+  type InspectorMenuItem,
+  type SelectionAnchor,
+} from './Comments'
+import { InlineArtifactImage, MediaContext } from './Media'
+import {
+  isLocalhostPreviewUrl,
   markdownUrlTransform,
   parseLocalArtifactHref,
+  prepareMarkdown,
+  rehypeMarkdownMarks,
+  remarkAutoLinks,
   type LocalArtifactHref,
+  type MarkRange,
+  type QuoteMark,
 } from './MessageBody'
 
 type DraftPick = {
@@ -51,6 +74,8 @@ type DraftPick = {
   quote: string
   visible: string
   meta?: string
+  anchor: SelectionAnchor
+  isRegion?: boolean
 }
 
 type ImageRegion = { x: number; y: number; w: number; h: number }
@@ -74,15 +99,65 @@ function parseMeta(raw?: string): any {
   }
 }
 
+function extractHtmlTitle(raw?: string): string {
+  if (!raw) return ''
+  const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw)
+  if (!m) return ''
+  return m[1]
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200)
+}
+
 function fileName(path: string) {
+  if (/^https?:\/\//i.test(path)) {
+    return path.replace(/^https?:\/\//i, '').replace(/\/$/, '') || path
+  }
   return path.split(/[\\/]/).pop() || path
 }
 
 function resolveSiblingPath(baseFile: string, targetPath: string) {
-  if (targetPath.startsWith('/') || targetPath.startsWith('~/')) return targetPath
+  if (
+    targetPath.startsWith('/') ||
+    targetPath.startsWith('~/') ||
+    /^https?:\/\//i.test(targetPath) ||
+    /^https?:\/\//i.test(baseFile)
+  ) {
+    return targetPath
+  }
   const slash = baseFile.lastIndexOf('/')
   if (slash < 0) return targetPath
   return baseFile.slice(0, slash + 1) + targetPath
+}
+
+function resolvePreviewIframeUrl(backend: Backend, previewPath?: string): string {
+  if (!previewPath) return ''
+  const hubMatch = /^(.*)\/hub\/nodes\/([^/]+)$/.exec(backend.url)
+  if (hubMatch) {
+    const prefix = hubMatch[1]
+    const nodeId = hubMatch[2]
+    const rest = previewPath.replace(/^preview\//, '')
+    return `${prefix}/hub/preview/${nodeId}/${rest}`
+  }
+  return `${backend.url}/api/${previewPath}`
+}
+
+function resolveOpenTabUrl(backend: Backend, artifact: Artifact, previewSrc: string): string {
+  if (typeof window !== 'undefined' && !backend.url.includes('/hub/nodes/')) {
+    try {
+      const b = new URL(backend.url || window.location.origin, window.location.origin)
+      const isLoop = (h: string) => h === 'localhost' || h === '127.0.0.1' || h === '[::1]'
+      if (isLoop(window.location.hostname.toLowerCase()) && isLoop(b.hostname.toLowerCase())) {
+        return artifact.path
+      }
+    } catch {}
+  }
+  return previewSrc || artifact.path
 }
 
 function formatBytes(bytes: number) {
@@ -137,7 +212,12 @@ function ArtifactSource({
   targetLine,
   targetEndLine,
   rootRef,
+  readonly = false,
   onOpenNotes,
+  onHoverMark,
+  onLeaveMark,
+  onClickMark,
+  onScrollClear,
 }: {
   content: string
   kind: string
@@ -145,7 +225,12 @@ function ArtifactSource({
   targetLine?: number
   targetEndLine?: number
   rootRef: RefObject<HTMLDivElement | null>
+  readonly?: boolean
   onOpenNotes: (ids: number[]) => void
+  onHoverMark?: (noteId: number, anchor: SelectionAnchor) => void
+  onLeaveMark?: () => void
+  onClickMark?: (noteId: number, anchor: SelectionAnchor) => void
+  onScrollClear?: () => void
 }) {
   const lines = useMemo(() => {
     const out: { text: string; offset: number; no: number }[] = []
@@ -169,8 +254,12 @@ function ArtifactSource({
         .map((c) => ({ id: c.id, start: c.start, end: c.end })),
     [comments, kind],
   )
+  const jumpedTargetRef = useRef('')
   useEffect(() => {
     if (!targetLine || !rootRef.current) return
+    const jumpKey = `${kind}:${targetLine}:${content.length}`
+    if (jumpedTargetRef.current === jumpKey) return
+    jumpedTargetRef.current = jumpKey
     const frame = requestAnimationFrame(() => {
       const root = rootRef.current
       if (!root) return
@@ -190,12 +279,41 @@ function ArtifactSource({
       tabIndex={0}
       role="region"
       aria-label={t('artifact_source')}
+      onScroll={onScrollClear}
+      onPointerMove={(event) => {
+        if (readonly || event.buttons !== 0) return
+        const mark = (event.target as Element).closest<HTMLElement>('mark[data-artifact-notes]')
+        const ids = mark?.dataset.artifactNotes
+          ?.split(' ')
+          .map(Number)
+          .filter((id) => id > 0)
+        if (mark && ids?.length) {
+          const targetId = ids[ids.length - 1]
+          onHoverMark?.(
+            targetId,
+            measureNoteMarksAnchor(rootRef.current, 'data-artifact-notes', targetId, mark),
+          )
+        } else {
+          onLeaveMark?.()
+        }
+      }}
+      onPointerLeave={() => onLeaveMark?.()}
       onClick={(event) => {
         const mark = (event.target as Element).closest<HTMLElement>('mark[data-artifact-notes]')
-        const ids = mark?.dataset.artifactNotes?.split(' ').map(Number)
-        if (ids?.length && window.getSelection()?.isCollapsed) {
+        const ids = mark?.dataset.artifactNotes
+          ?.split(' ')
+          .map(Number)
+          .filter((id) => id > 0)
+        if (mark && ids?.length && window.getSelection()?.isCollapsed) {
           event.preventDefault()
-          onOpenNotes(ids)
+          if (readonly || ids.length > 1 || !onClickMark) {
+            onOpenNotes(ids)
+          } else {
+            onClickMark(
+              ids[0],
+              measureNoteMarksAnchor(rootRef.current, 'data-artifact-notes', ids[0], mark),
+            )
+          }
         }
       }}
     >
@@ -222,7 +340,7 @@ function ArtifactSource({
   )
 }
 
-function sourceSelection(root: HTMLElement, content: string): DraftPick | undefined {
+function sourceSelection(root: HTMLElement, content: string): Omit<DraftPick, 'kind'> | undefined {
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) return
   const visible = selection.toString()
@@ -230,8 +348,22 @@ function sourceSelection(root: HTMLElement, content: string): DraftPick | undefi
   const range = selection.getRangeAt(0)
   if (!root.contains(range.commonAncestorContainer)) return
   const nodes = Array.from(root.querySelectorAll<HTMLElement>('[data-artifact-source]')).filter(
-    (el) => el.firstChild && range.intersectsNode(el),
+    (el) => el.firstChild && range.intersectsNode(el.firstChild),
   )
+  while (
+    nodes.length > 1 &&
+    range.startContainer === nodes[0].firstChild &&
+    range.startOffset >= (nodes[0].firstChild.textContent?.length ?? 0)
+  ) {
+    nodes.shift()
+  }
+  while (
+    nodes.length > 1 &&
+    range.endContainer === nodes[nodes.length - 1].firstChild &&
+    range.endOffset === 0
+  ) {
+    nodes.pop()
+  }
   if (!nodes.length) return
   const first = nodes[0]
   const last = nodes[nodes.length - 1]
@@ -244,7 +376,22 @@ function sourceSelection(root: HTMLElement, content: string): DraftPick | undefi
   if (start < 0 || end <= start || end > content.length) return
   const quote = content.slice(start, end)
   if (!quote.trim()) return
-  return { kind: '', start, end, quote, visible }
+  return { start, end, quote, visible, anchor: measureSelectionAnchor(selection, range) }
+}
+
+function defaultStageAnchor(el: HTMLElement | null): SelectionAnchor {
+  const box = el?.getBoundingClientRect()
+  if (!box) {
+    const cx = Math.round(window.innerWidth * 0.72)
+    const cy = Math.round(window.innerHeight * 0.36)
+    return { startX: cx - 120, endX: cx, top: cy, bottom: cy + 8 }
+  }
+  return {
+    startX: box.left + 16,
+    endX: box.right - 16,
+    top: box.top + 16,
+    bottom: box.top + 48,
+  }
 }
 
 export function ArtifactViewer({
@@ -261,6 +408,8 @@ export function ArtifactViewer({
   presentation = 'modal',
   expanded = false,
   onToggleExpand,
+  onBack,
+  backTitle,
 }: {
   request: ArtifactTarget
   backend: Backend
@@ -275,6 +424,8 @@ export function ArtifactViewer({
   presentation?: 'pane' | 'modal'
   expanded?: boolean
   onToggleExpand?: () => void
+  onBack?: () => void
+  backTitle?: string
 }) {
   const cache = useContext(MediaContext)
   const [artifact, setArtifact] = useState<Artifact>()
@@ -285,23 +436,97 @@ export function ArtifactViewer({
   const [regionMode, setRegionMode] = useState(false)
   const [pick, setPick] = useState<DraftPick>()
   const [draft, setDraft] = useState<DraftPick>()
+  const [editingNote, setEditingNote] = useState<{ note: Note; anchor: SelectionAnchor }>()
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [view, setView] = useState<number[]>()
-  const [frameReady, setFrameReady] = useState(false)
+  const [frameEpoch, setFrameEpoch] = useState(0)
+  const [frameReload, setFrameReload] = useState(0)
+  const [frameBootSrc, setFrameBootSrc] = useState('')
+  const [subNavigated, setSubNavigated] = useState(false)
+  const [pageTitle, setPageTitle] = useState('')
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [imageDragging, setImageDragging] = useState(false)
+  const thumbApiPath = useMemo(
+    () =>
+      request.mediaId
+        ? 'media/' + request.mediaId + '?thumb=1'
+        : isLocalhostPreviewUrl(request.path)
+          ? ''
+          : `rooms/${room.id}/artifact?path=${encodeURIComponent(request.path)}&sender=${encodeURIComponent(request.sender || '')}&raw=1&thumb=1`,
+    [request.mediaId, request.path, request.sender, room.id],
+  )
+  const [thumbSrc, setThumbSrc] = useState(() =>
+    cache && thumbApiPath ? cache.peekUrl(backend, thumbApiPath) || '' : '',
+  )
   const [imageSrc, setImageSrc] = useState('')
   const [imageFailed, setImageFailed] = useState(false)
   const [imageRegion, setImageRegion] = useState<ImageRegion>()
+  const [imageZoom, setImageZoom] = useState(1)
+  const [imagePan, setImagePan] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
+  const [imagePanning, setImagePanning] = useState(false)
   const [videoSrc, setVideoSrc] = useState('')
   const [videoFailed, setVideoFailed] = useState(false)
+  const shellRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const sourceRef = useRef<HTMLDivElement>(null)
+  const markdownScrollRef = useRef<HTMLDivElement>(null)
   const markdownRef = useRef<HTMLDivElement>(null)
+  const imageStageRef = useRef<HTMLDivElement>(null)
   const imageRef = useRef<HTMLImageElement>(null)
-  const imageDrag = useRef<{ x: number; y: number } | null>(null)
+  const keepStageScrollRef = useRef<{ source?: number; markdown?: number } | null>(null)
+  const suppressImageContextUntil = useRef(0)
+  const imageZoomRef = useRef(1)
+  imageZoomRef.current = imageZoom
+  const imagePanRef = useRef({ x: 0, y: 0 })
+  imagePanRef.current = imagePan
+  const draftRef = useRef<DraftPick | undefined>(undefined)
+  draftRef.current = draft || (editingNote ? ({ kind: editingNote.note.target_kind || 'image' } as DraftPick) : undefined)
+  const pickRef = useRef<DraftPick | undefined>(undefined)
+  pickRef.current = pick
+  const imagePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
+  const imagePanGestureRef = useRef<{
+    mode: 'pan' | 'pinch'
+    startX: number
+    startY: number
+    originPanX: number
+    originPanY: number
+    startDist: number
+    startZoom: number
+    midX: number
+    midY: number
+  } | null>(null)
+  const imageDrag = useRef<{
+    x: number
+    y: number
+    clientX: number
+    clientY: number
+    moved: boolean
+    pointerId: number
+  } | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const title = request.nameHint || artifact?.name || fileName(request.path)
+  const artifactRef = useRef<Artifact | undefined>(undefined)
+  artifactRef.current = artifact
+  const navFetchSeq = useRef(0)
+  const fallbackTitle =
+    (subNavigated && artifact?.kind === 'url' ? undefined : request.nameHint) ||
+    artifact?.name ||
+    fileName(request.path)
+  const useHtmlPageTitle =
+    Boolean(pageTitle.trim()) &&
+    (artifact?.kind === 'url' || (artifact?.kind === 'html' && mode === 'preview'))
+  const title = useHtmlPageTitle ? pageTitle.trim() : fallbackTitle
+  const quickTarget = useCommentQuickTarget(
+    !readonly && !draft && !editingNote && !pick && !view && !imageDragging && !imagePanning,
+  )
+  const hoveredNote = useMemo(
+    () =>
+      quickTarget.target && artifact
+        ? artifact.comments.find((n) => n.id === quickTarget.target!.noteId)
+        : undefined,
+    [artifact, quickTarget.target],
+  )
 
   useEffect(() => {
     let active = true
@@ -310,13 +535,29 @@ export function ArtifactViewer({
     setArtifact(undefined)
     setPick(undefined)
     setDraft(undefined)
+    setEditingNote(undefined)
+    setImageDragging(false)
+    setImagePanning(false)
+    setImageZoom(1)
+    setImagePan({ x: 0, y: 0 })
+    imagePointersRef.current.clear()
+    imagePanGestureRef.current = null
+    imageDrag.current = null
+    suppressImageContextUntil.current = 0
     setValue('')
     setError('')
     setView(undefined)
     setRegionMode(false)
-    setFrameReady(false)
+    setFrameEpoch(0)
+    setFrameReload(0)
+    setFrameBootSrc('')
+    setSubNavigated(false)
+    setPageTitle('')
+    setInfoOpen(false)
+    navFetchSeq.current++
     setImageRegion(undefined)
     setImageSrc('')
+    setThumbSrc(cache && thumbApiPath ? cache.peekUrl(backend, thumbApiPath) || '' : '')
     setImageFailed(false)
     setVideoSrc('')
     setVideoFailed(false)
@@ -325,7 +566,13 @@ export function ArtifactViewer({
     api<Artifact>(backend, `rooms/${room.id}/artifact?${params.toString()}`)
       .then((data) => {
         if (!active) return
-        setArtifact({ ...data, comments: data.comments || [] })
+        const nextArtifact = { ...data, comments: data.comments || [] }
+        setArtifact(nextArtifact)
+        if (nextArtifact.kind === 'url') {
+          setFrameBootSrc(resolvePreviewIframeUrl(backend, nextArtifact.preview_path))
+        } else if (nextArtifact.kind === 'html') {
+          setPageTitle(extractHtmlTitle(nextArtifact.content))
+        }
         setMode(
           request.line && (data.kind === 'text' || data.kind === 'markdown' || data.kind === 'html')
             ? 'source'
@@ -345,8 +592,8 @@ export function ArtifactViewer({
     }
   }, [request.path, request.sender, room.id, backend.id, backend.url, backend.key, retry])
 
-  // Image artifacts use the existing media cache so cached originals open
-  // instantaneously without revoking shared blob URLs.
+  // Image artifacts use the existing media cache so cached thumbnails display
+  // immediately while full-resolution originals download in the background.
   useEffect(() => {
     if (!cache || !artifact || artifact.kind !== 'image') return
     let active = true
@@ -354,10 +601,24 @@ export function ArtifactViewer({
     const apiPath = request.mediaId
       ? 'media/' + request.mediaId
       : `rooms/${room.id}/artifact?path=${encodeURIComponent(artifact.path)}&sender=${encodeURIComponent(request.sender || '')}&raw=1`
+    const currentThumbPath = request.mediaId
+      ? 'media/' + request.mediaId + '?thumb=1'
+      : `rooms/${room.id}/artifact?path=${encodeURIComponent(artifact.path)}&sender=${encodeURIComponent(request.sender || '')}&raw=1&thumb=1`
     const hit = cache.peekUrl(backend, apiPath)
     if (hit) {
       setImageSrc(hit)
       return
+    }
+    const hitThumb = cache.peekUrl(backend, currentThumbPath)
+    if (hitThumb) {
+      setThumbSrc(hitThumb)
+    } else {
+      cache
+        .loadUrl(backend, currentThumbPath)
+        .then((url) => {
+          if (active) setThumbSrc(url)
+        })
+        .catch(() => {})
     }
     cache
       .loadUrl(backend, apiPath)
@@ -413,19 +674,31 @@ export function ArtifactViewer({
 
   useEffect(() => {
     if (!artifact || (artifact.kind !== 'markdown' && artifact.kind !== 'html')) return
-    if (mode !== 'preview') setFrameReady(false)
+    if (mode !== 'preview') setFrameEpoch(0)
   }, [artifact?.kind, mode])
+
+  useLayoutEffect(() => {
+    setFrameEpoch(0)
+    setInfoOpen(false)
+    quickTarget.dismissNow()
+    setPick(undefined)
+    const cur = artifactRef.current
+    if (cur?.kind === 'url') {
+      const curSrc = resolvePreviewIframeUrl(backend, cur.preview_path)
+      if (curSrc) setFrameBootSrc(curSrc)
+    }
+  }, [presentation])
 
   const htmlMarks = useMemo(
     () =>
-      artifact?.kind === 'html'
+      artifact?.kind === 'html' || artifact?.kind === 'url'
         ? artifact.comments.map((c) => ({ id: c.id, quote: c.quote, meta: parseMeta(c.target_meta) }))
         : [],
     [artifact?.kind, artifact?.comments],
   )
 
   useEffect(() => {
-    if (!artifact || artifact.kind !== 'html' || mode !== 'preview' || !frameReady) return
+    if (!artifact || artifact.kind !== 'html' || mode !== 'preview' || frameEpoch === 0) return
     iframeRef.current?.contentWindow?.postMessage(
       {
         type: 'sw-render',
@@ -436,37 +709,167 @@ export function ArtifactViewer({
       },
       '*',
     )
-  }, [artifact?.kind, artifact?.content, htmlMarks, regionMode, mode, frameReady, Boolean(pick || draft)])
+  }, [artifact?.kind, artifact?.content, htmlMarks, regionMode, mode, frameEpoch, Boolean(pick || draft)])
 
   useEffect(() => {
-    if (!artifact || artifact.kind !== 'html') return
+    if (!artifact || artifact.kind !== 'url' || frameEpoch === 0) return
+    iframeRef.current?.contentWindow?.postMessage(
+      {
+        type: 'sw-sync',
+        marks: htmlMarks,
+        regionMode,
+        clearDraft: !pick && !draft,
+      },
+      '*',
+    )
+  }, [artifact?.kind, htmlMarks, regionMode, frameEpoch, frameReload, Boolean(pick || draft)])
+
+  useEffect(() => {
+    if (!artifact || (artifact.kind !== 'html' && artifact.kind !== 'url')) return
+    const frameKind = artifact.kind
+    function frameAnchor(raw: any, placement?: 'beside'): SelectionAnchor {
+      const frameBox = iframeRef.current?.getBoundingClientRect()
+      const ox = frameBox?.left ?? 0
+      const oy = frameBox?.top ?? 0
+      if (raw && typeof raw.endX === 'number') {
+        return {
+          startX: ox + Number(raw.startX ?? raw.left ?? raw.endX - 80),
+          endX: ox + Number(raw.endX),
+          top: oy + Number(raw.top ?? 0),
+          bottom: oy + Number(raw.bottom ?? raw.top ?? 0),
+          backward: Boolean(raw.backward),
+          ...(placement ? { placement } : {}),
+        }
+      }
+      if (raw && typeof raw.left === 'number') {
+        const left = ox + Number(raw.left)
+        const width = Number(raw.width ?? 0)
+        const top = oy + Number(raw.top ?? 0)
+        const bottom = oy + Number(raw.bottom ?? Number(raw.top ?? 0) + Number(raw.height ?? 0))
+        return {
+          startX: left,
+          endX: left + width,
+          top,
+          bottom,
+          ...(placement ? { placement } : {}),
+        }
+      }
+      return defaultStageAnchor(iframeRef.current)
+    }
+    function syncFrameUrl(rawUrl: unknown, rawSuffix: unknown) {
+      if (frameKind !== 'url' || typeof rawUrl !== 'string' || !rawUrl) return
+      const cur = artifactRef.current
+      if (!cur || cur.kind !== 'url' || rawUrl === cur.path) return
+      let curParsed: URL
+      let nextParsed: URL
+      try {
+        curParsed = new URL(cur.path)
+        nextParsed = new URL(rawUrl)
+      } catch {
+        return
+      }
+      if (curParsed.origin !== nextParsed.origin) return
+      const tokMatch = /^preview\/([a-f0-9]{48})(?:\/|$)/.exec(cur.preview_path || '')
+      if (!tokMatch) return
+      const suffix =
+        typeof rawSuffix === 'string' && rawSuffix.startsWith('/')
+          ? rawSuffix
+          : (nextParsed.pathname || '/') + nextParsed.search + nextParsed.hash
+      const nextCanonical = nextParsed.toString()
+      const nextPreviewPath = `preview/${tokMatch[1]}${suffix}`
+      quickTarget.dismissNow()
+      setPick(undefined)
+      setDraft(undefined)
+      setEditingNote(undefined)
+      setView(undefined)
+      setValue('')
+      setError('')
+      setSubNavigated(true)
+      const nextArtifact: Artifact = {
+        ...cur,
+        path: nextCanonical,
+        name: fileName(nextCanonical),
+        preview_path: nextPreviewPath,
+        comments: [],
+      }
+      artifactRef.current = nextArtifact
+      setArtifact(nextArtifact)
+      const seq = ++navFetchSeq.current
+      const params = new URLSearchParams({ path: nextCanonical })
+      if (request.sender) params.set('sender', request.sender)
+      api<Artifact>(backend, `rooms/${room.id}/artifact?${params.toString()}`)
+        .then((fresh) => {
+          if (navFetchSeq.current !== seq || artifactRef.current?.path !== nextCanonical) return
+          setArtifact((old) =>
+            old && old.path === nextCanonical
+              ? {
+                  ...old,
+                  name: fresh.name || old.name,
+                  preview_path: fresh.preview_path || old.preview_path,
+                  comments: fresh.comments || [],
+                }
+              : old,
+          )
+        })
+        .catch(() => {})
+    }
     function onMessage(event: MessageEvent) {
       if (event.source !== iframeRef.current?.contentWindow) return
       const data = event.data
       if (!data || data.source !== 'sw-artifact') return
       if (data.type === 'ready') {
-        setFrameReady(true)
+        if (typeof data.title === 'string') setPageTitle(data.title.trim())
+        syncFrameUrl(data.url, data.suffix)
+        setFrameEpoch((n) => n + 1)
+      } else if (data.type === 'navigate') {
+        if (typeof data.title === 'string') setPageTitle(data.title.trim())
+        syncFrameUrl(data.url, data.suffix)
+      } else if (data.type === 'page-title') {
+        if (typeof data.title === 'string') setPageTitle(data.title.trim())
+      } else if (data.type === 'clear-pick') {
+        setPick((old) => (old?.kind === 'html' || old?.kind === 'url' ? undefined : old))
       } else if (data.type === 'select-text') {
         const quote = String(data.quote || '').trim()
         if (!quote) return
         setPick({
-          kind: 'html',
+          kind: frameKind,
           start: 0,
           end: 0,
           quote,
           visible: quote,
-          meta: JSON.stringify({ mode: 'text', selector: String(data.selector || '').slice(0, 240) }),
+          meta: JSON.stringify({
+            mode: 'text',
+            selector: String(data.selector || '').slice(0, 240),
+            ...(data.tag ? { tag: String(data.tag).slice(0, 180) } : {}),
+          }),
+          anchor: frameAnchor(data.anchor || data.rect),
         })
       } else if (data.type === 'select-region') {
         const quote = String(data.quote || '').trim() || t('artifact_select_region')
         setPick({
-          kind: 'html',
+          kind: frameKind,
           start: 0,
           end: 0,
           quote,
           visible: quote,
           meta: JSON.stringify({ mode: 'region', ...(data.meta || {}) }).slice(0, 1000),
+          anchor: frameAnchor(data.anchor || data.rect),
+          isRegion: true,
         })
+      } else if (data.type === 'hover-note' && typeof data.id === 'number') {
+        quickTarget.enterSource(
+          Number(data.id),
+          frameAnchor(data.anchor || data.rect, data.pin ? 'beside' : undefined),
+        )
+      } else if (data.type === 'leave-note') {
+        quickTarget.leaveSource()
+      } else if (data.type === 'click-note' && typeof data.id === 'number') {
+        if (readonly) setView([Number(data.id)])
+        else
+          quickTarget.clickSource(
+            Number(data.id),
+            frameAnchor(data.anchor || data.rect, data.pin ? 'beside' : undefined),
+          )
       } else if (data.type === 'open-notes' && Array.isArray(data.ids)) {
         const ids = data.ids.map(Number).filter(Number.isFinite)
         if (ids.length) setView(ids)
@@ -474,67 +877,222 @@ export function ArtifactViewer({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [artifact?.kind])
+  }, [artifact?.kind, readonly, room.id, request.sender, backend.id, backend.url, backend.key])
 
   const sourceKind = artifact?.kind === 'text' || artifact?.kind === 'markdown' || artifact?.kind === 'html'
   const sourceVisible = !!artifact && sourceKind && (artifact.kind === 'text' || mode === 'source')
 
-  useEffect(() => {
-    if (!sourceVisible || draft || view) return
-    function changed() {
+  useSettledSelection(
+    Boolean(sourceVisible && !draft && !editingNote && !view),
+    () => {
       const root = sourceRef.current
-      if (!root || !artifact) return
+      if (!root || !artifact) return undefined
       const found = sourceSelection(root, artifact.content || '')
-      setPick(found ? { ...found, kind: artifact.kind, meta: JSON.stringify({ mode: 'source' }) } : undefined)
-    }
-    document.addEventListener('selectionchange', changed)
-    return () => document.removeEventListener('selectionchange', changed)
-  }, [sourceVisible, artifact, draft, view])
+      return found
+        ? { ...found, kind: artifact.kind, meta: JSON.stringify({ mode: 'source' }) }
+        : undefined
+    },
+    (next) => {
+      if (next) quickTarget.dismissNow()
+      setPick(next)
+    },
+  )
 
-  useEffect(() => {
-    if (!artifact || artifact.kind !== 'markdown' || mode !== 'preview' || draft) return
-    function changed() {
+  useSettledSelection(
+    Boolean(artifact && artifact.kind === 'markdown' && mode === 'preview' && !draft && !editingNote && !view),
+    () => {
       const root = markdownRef.current
-      const selection = window.getSelection()
-      if (!root || !selection?.rangeCount || selection.isCollapsed) {
-        setPick((old) => (old?.kind === 'markdown' ? undefined : old))
-        return
+      const sel = window.getSelection()
+      if (!root || !sel?.rangeCount || sel.isCollapsed) return undefined
+      const range = sel.getRangeAt(0)
+      if (!root.contains(range.commonAncestorContainer)) return undefined
+      const quote = sel.toString().trim()
+      if (!quote) return undefined
+      const mapped = artifact ? sourceSelection(root, artifact.content || '') : undefined
+      if (mapped) {
+        return {
+          ...mapped,
+          kind: 'markdown',
+          meta: JSON.stringify({ mode: 'preview' }),
+        }
       }
-      const range = selection.getRangeAt(0)
-      if (!root.contains(range.commonAncestorContainer)) return
-      const quote = selection.toString().trim()
-      if (!quote) return
-      setPick({
+      return {
         kind: 'markdown',
         start: 0,
         end: 0,
         quote,
         visible: quote,
         meta: JSON.stringify({ mode: 'preview' }),
-      })
-    }
-    document.addEventListener('selectionchange', changed)
-    return () => document.removeEventListener('selectionchange', changed)
-  }, [artifact, mode, draft])
+        anchor: measureSelectionAnchor(sel, range),
+      }
+    },
+    (next) => {
+      if (next) {
+        quickTarget.dismissNow()
+        setPick(next)
+      } else {
+        setPick((old) => (old?.kind === 'markdown' ? undefined : old))
+      }
+    },
+  )
 
   function changeMode(next: 'preview' | 'source') {
     setMode(next)
     setRegionMode(false)
     setPick(undefined)
     setDraft(undefined)
+    setEditingNote(undefined)
     setValue('')
     setError('')
+    quickTarget.dismissNow()
     window.getSelection()?.removeAllRanges()
   }
 
   function startDraft() {
     if (!pick || !pick.quote.trim()) return
+    rememberStageScroll()
+    setEditingNote(undefined)
     setDraft(pick)
     setPick(undefined)
     setValue('')
     setError('')
+    quickTarget.dismissNow()
     window.getSelection()?.removeAllRanges()
   }
+
+  useLayoutEffect(() => {
+    const saved = keepStageScrollRef.current
+    if (!saved) return
+    keepStageScrollRef.current = null
+    if (saved.source !== undefined && sourceRef.current) {
+      sourceRef.current.scrollTop = saved.source
+    }
+    if (saved.markdown !== undefined && markdownScrollRef.current) {
+      markdownScrollRef.current.scrollTop = saved.markdown
+    }
+  })
+
+  function rememberStageScroll() {
+    keepStageScrollRef.current = {
+      source: sourceRef.current?.scrollTop,
+      markdown: markdownScrollRef.current?.scrollTop,
+    }
+  }
+
+  function clampImagePan(nextZoom: number, rawX: number, rawY: number) {
+    if (nextZoom <= 1.001) return { x: 0, y: 0 }
+    const img = imageRef.current
+    const stage = imageStageRef.current
+    if (!img || !stage) return { x: rawX, y: rawY }
+    const baseW = img.offsetWidth || 0
+    const baseH = img.offsetHeight || 0
+    const stageW = stage.clientWidth || baseW
+    const stageH = stage.clientHeight || baseH
+    const maxX = Math.max(0, (baseW * nextZoom - Math.min(baseW, stageW)) / 2)
+    const maxY = Math.max(0, (baseH * nextZoom - Math.min(baseH, stageH)) / 2)
+    return {
+      x: Math.max(-maxX, Math.min(maxX, rawX)),
+      y: Math.max(-maxY, Math.min(maxY, rawY)),
+    }
+  }
+
+  function resetImageZoom() {
+    quickTarget.dismissNow()
+    setImageZoom(1)
+    setImagePan({ x: 0, y: 0 })
+    setImagePanning(false)
+    imagePointersRef.current.clear()
+    imagePanGestureRef.current = null
+  }
+
+  function zoomImageAround(nextZoomRaw: number, clientX: number, clientY: number) {
+    const stage = imageStageRef.current
+    const prevZoom = imageZoomRef.current
+    const nextZoom = Math.max(1, Math.min(6, nextZoomRaw))
+    if (Math.abs(nextZoom - prevZoom) < 0.001) return
+    quickTarget.dismissNow()
+    if (nextZoom <= 1.001 || !stage) {
+      setImageZoom(1)
+      setImagePan({ x: 0, y: 0 })
+      return
+    }
+    const box = stage.getBoundingClientRect()
+    const cx = box.left + box.width / 2
+    const cy = box.top + box.height / 2
+    const dx = clientX - cx
+    const dy = clientY - cy
+    const ratio = nextZoom / prevZoom
+    const prevPan = imagePanRef.current
+    const clamped = clampImagePan(
+      nextZoom,
+      dx - (dx - prevPan.x) * ratio,
+      dy - (dy - prevPan.y) * ratio,
+    )
+    setImageZoom(nextZoom)
+    setImagePan(clamped)
+  }
+
+  useEffect(() => {
+    if (artifact?.kind !== 'image') return
+    const stage = imageStageRef.current
+    if (!stage) return
+    const onWheel = (event: WheelEvent) => {
+      if (imageDrag.current || draftRef.current) return
+      event.preventDefault()
+      if (pickRef.current?.kind === 'image') {
+        cancelImageSelection()
+      }
+      const factor = Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0022))
+      zoomImageAround(imageZoomRef.current * factor, event.clientX, event.clientY)
+    }
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    return () => stage.removeEventListener('wheel', onWheel)
+  }, [artifact?.kind, Boolean(imageSrc || thumbSrc)])
+
+  function cancelImageSelection() {
+    imageDrag.current = null
+    setImageDragging(false)
+    setImageRegion(undefined)
+    setPick((old) => (old?.kind === 'image' ? undefined : old))
+    setDraft((old) => (old?.kind === 'image' ? undefined : old))
+    setError('')
+  }
+
+  useEffect(() => {
+    const hasImageSelection =
+      artifact?.kind === 'image' &&
+      Boolean(imageDragging || imageRegion || pick?.kind === 'image' || draft?.kind === 'image')
+    if (!hasImageSelection) return
+    const onOutsidePointerDown = (event: PointerEvent) => {
+      if (busy) return
+      const target = event.target as Element | null
+      if (target?.closest('.notePopover')) return
+      if (event.button === 2) {
+        suppressImageContextUntil.current = performance.now() + 450
+        cancelImageSelection()
+        return
+      }
+      if (target?.closest('.artifactImageWrap')) return
+      cancelImageSelection()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) {
+        event.preventDefault()
+        event.stopPropagation()
+        cancelImageSelection()
+      }
+    }
+    document.addEventListener('pointerdown', onOutsidePointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onOutsidePointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [
+    artifact?.kind,
+    busy,
+    Boolean(imageDragging || imageRegion || pick?.kind === 'image' || draft?.kind === 'image'),
+  ])
 
   function imagePoint(event: ReactPointerEvent<HTMLDivElement>) {
     const rect = imageRef.current?.getBoundingClientRect()
@@ -546,20 +1104,139 @@ export function ArtifactViewer({
   }
 
   function onImageDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (readonly || !imageRef.current) return
+    if (!imageRef.current) return
+    if (!regionMode || readonly) {
+      if (event.button !== 0) return
+      if ((event.target as Element).closest('.artifactImageMark')) return
+      event.preventDefault()
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+      const map = imagePointersRef.current
+      map.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      quickTarget.dismissNow()
+      if (map.size >= 2) {
+        const [a, b] = Array.from(map.values())
+        imagePanGestureRef.current = {
+          mode: 'pinch',
+          startX: 0,
+          startY: 0,
+          originPanX: imagePanRef.current.x,
+          originPanY: imagePanRef.current.y,
+          startDist: Math.max(12, Math.hypot(b.x - a.x, b.y - a.y)),
+          startZoom: imageZoomRef.current,
+          midX: (a.x + b.x) / 2,
+          midY: (a.y + b.y) / 2,
+        }
+        setImagePanning(true)
+      } else {
+        imagePanGestureRef.current = {
+          mode: 'pan',
+          startX: event.clientX,
+          startY: event.clientY,
+          originPanX: imagePanRef.current.x,
+          originPanY: imagePanRef.current.y,
+          startDist: 0,
+          startZoom: imageZoomRef.current,
+          midX: event.clientX,
+          midY: event.clientY,
+        }
+        setImagePanning(true)
+      }
+      return
+    }
+    if (event.button === 2) {
+      if (imageDrag.current || imageRegion || pick?.kind === 'image' || draft?.kind === 'image') {
+        suppressImageContextUntil.current = performance.now() + 450
+        event.preventDefault()
+        event.stopPropagation()
+        cancelImageSelection()
+      }
+      return
+    }
+    if (event.button !== 0) return
     if ((event.target as Element).closest('.artifactImageMark')) return
     event.preventDefault()
     event.currentTarget.setPointerCapture?.(event.pointerId)
     const point = imagePoint(event)
-    imageDrag.current = point
-    setImageRegion({ x: point.x, y: point.y, w: 0, h: 0 })
-    setDraft(undefined)
-    setError('')
+    imageDrag.current = {
+      x: point.x,
+      y: point.y,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      moved: false,
+      pointerId: event.pointerId,
+    }
   }
 
   function onImageMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!regionMode || readonly) {
+      const map = imagePointersRef.current
+      if (!map.has(event.pointerId)) return
+      map.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      const gesture = imagePanGestureRef.current
+      if (!gesture) return
+      if (map.size >= 2) {
+        const [a, b] = Array.from(map.values())
+        const dist = Math.max(12, Math.hypot(b.x - a.x, b.y - a.y))
+        const midX = (a.x + b.x) / 2
+        const midY = (a.y + b.y) / 2
+        if (gesture.mode !== 'pinch') {
+          imagePanGestureRef.current = {
+            mode: 'pinch',
+            startX: 0,
+            startY: 0,
+            originPanX: imagePanRef.current.x,
+            originPanY: imagePanRef.current.y,
+            startDist: dist,
+            startZoom: imageZoomRef.current,
+            midX,
+            midY,
+          }
+          return
+        }
+        const nextZoom = Math.max(1, Math.min(6, gesture.startZoom * (dist / gesture.startDist)))
+        const stage = imageStageRef.current
+        if (nextZoom <= 1.001 || !stage) {
+          setImageZoom(1)
+          setImagePan({ x: 0, y: 0 })
+        } else {
+          const box = stage.getBoundingClientRect()
+          const cx = box.left + box.width / 2
+          const cy = box.top + box.height / 2
+          const dx = gesture.midX - cx
+          const dy = gesture.midY - cy
+          const ratio = nextZoom / gesture.startZoom
+          const panX = dx - (dx - gesture.originPanX) * ratio + (midX - gesture.midX)
+          const panY = dy - (dy - gesture.originPanY) * ratio + (midY - gesture.midY)
+          setImageZoom(nextZoom)
+          setImagePan(clampImagePan(nextZoom, panX, panY))
+        }
+        return
+      }
+      if (gesture.mode === 'pan' && imageZoomRef.current > 1.001) {
+        const dx = event.clientX - gesture.startX
+        const dy = event.clientY - gesture.startY
+        setImagePan(clampImagePan(imageZoomRef.current, gesture.originPanX + dx, gesture.originPanY + dy))
+      }
+      return
+    }
     const start = imageDrag.current
-    if (!start) return
+    if (!start || event.pointerId !== start.pointerId) return
+    if ((event.buttons & 2) !== 0) {
+      suppressImageContextUntil.current = performance.now() + 450
+      cancelImageSelection()
+      return
+    }
+    const dist = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY)
+    if (!start.moved && dist <= 5) return
+    if (!start.moved) {
+      start.moved = true
+      setImageDragging(true)
+      quickTarget.dismissNow()
+      setEditingNote(undefined)
+      setPick(undefined)
+      setDraft(undefined)
+      setError('')
+    }
     const point = imagePoint(event)
     setImageRegion({
       x: Math.min(start.x, point.x),
@@ -569,34 +1246,18 @@ export function ArtifactViewer({
     })
   }
 
-  function onImageUp(event: ReactPointerEvent<HTMLDivElement>) {
-    const start = imageDrag.current
-    if (!start) return
-    imageDrag.current = null
-    const point = imagePoint(event)
-    const dx = Math.abs(point.x - start.x)
-    const dy = Math.abs(point.y - start.y)
-    if (dx < 0.012 && dy < 0.012) {
-      const size = 0.055
-      const x = clamp01(start.x - size / 2)
-      const y = clamp01(start.y - size / 2)
-      setImageRegion({ x, y, w: size, h: size })
-    } else {
-      setImageRegion({
-        x: Math.min(start.x, point.x),
-        y: Math.min(start.y, point.y),
-        w: dx,
-        h: dy,
-      })
+  function makeImageAnchor(region: ImageRegion): SelectionAnchor {
+    const rect = imageRef.current?.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return defaultStageAnchor(shellRef.current)
+    return {
+      startX: rect.left + region.x * rect.width,
+      endX: rect.left + (region.x + region.w) * rect.width,
+      top: rect.top + region.y * rect.height,
+      bottom: rect.top + (region.y + region.h) * rect.height,
     }
   }
 
-  function beginImageDraft() {
-    if (!artifact || readonly) return
-    const region =
-      imageRegion && imageRegion.w > 0.005 && imageRegion.h > 0.005
-        ? imageRegion
-        : { x: 0, y: 0, w: 1, h: 1 }
+  function makeImagePick(region: ImageRegion): DraftPick {
     const whole = region.x === 0 && region.y === 0 && region.w >= 0.999 && region.h >= 0.999
     const quote = whole
       ? t('artifact_whole_image')
@@ -607,7 +1268,7 @@ export function ArtifactViewer({
           Math.round(region.w * 100),
           Math.round(region.h * 100),
         )
-    setDraft({
+    return {
       kind: 'image',
       start: 0,
       end: 0,
@@ -619,7 +1280,85 @@ export function ArtifactViewer({
         w: round5(region.w),
         h: round5(region.h),
       }),
-    })
+      anchor: makeImageAnchor(region),
+      isRegion: true,
+    }
+  }
+
+  function finishImagePanPointer(pointerId: number) {
+    const map = imagePointersRef.current
+    map.delete(pointerId)
+    if (map.size === 1) {
+      const [rem] = Array.from(map.values())
+      imagePanGestureRef.current = {
+        mode: 'pan',
+        startX: rem.x,
+        startY: rem.y,
+        originPanX: imagePanRef.current.x,
+        originPanY: imagePanRef.current.y,
+        startDist: 0,
+        startZoom: imageZoomRef.current,
+        midX: rem.x,
+        midY: rem.y,
+      }
+    } else if (map.size === 0) {
+      imagePanGestureRef.current = null
+      setImagePanning(false)
+    }
+  }
+
+  function onImageDoubleClick(event: ReactMouseEvent<HTMLDivElement>) {
+    if (regionMode) return
+    if ((event.target as Element).closest('.artifactImageMark')) return
+    event.preventDefault()
+    if (imageZoomRef.current > 1.05) {
+      resetImageZoom()
+    } else {
+      zoomImageAround(2.2, event.clientX, event.clientY)
+    }
+  }
+
+  function onImageUp(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!regionMode || readonly) {
+      finishImagePanPointer(event.pointerId)
+      return
+    }
+    const start = imageDrag.current
+    if (!start || event.pointerId !== start.pointerId) return
+    imageDrag.current = null
+    setImageDragging(false)
+    if (!start.moved) {
+      if (imageRegion || pick?.kind === 'image' || draft?.kind === 'image') {
+        cancelImageSelection()
+      }
+      return
+    }
+    const point = imagePoint(event)
+    const dx = Math.abs(point.x - start.x)
+    const dy = Math.abs(point.y - start.y)
+    if (dx < 0.008 || dy < 0.008) {
+      cancelImageSelection()
+      return
+    }
+    const nextRegion: ImageRegion = {
+      x: Math.min(start.x, point.x),
+      y: Math.min(start.y, point.y),
+      w: dx,
+      h: dy,
+    }
+    setImageRegion(nextRegion)
+    if (!readonly) setPick(makeImagePick(nextRegion))
+  }
+
+  function beginImageDraft() {
+    if (!artifact || readonly) return
+    quickTarget.dismissNow()
+    setEditingNote(undefined)
+    const region =
+      imageRegion && imageRegion.w > 0.005 && imageRegion.h > 0.005
+        ? imageRegion
+        : { x: 0, y: 0, w: 1, h: 1 }
+    setDraft(makeImagePick(region))
     setPick(undefined)
     setValue('')
     setError('')
@@ -636,6 +1375,7 @@ export function ArtifactViewer({
       quote,
       visible: quote,
       meta: JSON.stringify({ time: seconds }),
+      anchor: defaultStageAnchor(videoRef.current || shellRef.current),
     })
     setPick(undefined)
     setValue('')
@@ -643,27 +1383,57 @@ export function ArtifactViewer({
   }
 
   function cancelDraft() {
+    rememberStageScroll()
+    imageDrag.current = null
+    setImageDragging(false)
+    setImageRegion(undefined)
     setDraft(undefined)
+    setEditingNote(undefined)
     setValue('')
     setError('')
   }
 
+  async function editComment(target: Note, nextText: string) {
+    rememberStageScroll()
+    const updated = await api<Note>(backend, `rooms/${room.id}/comments/update`, {
+      id: target.id,
+      text: nextText,
+    })
+    rememberStageScroll()
+    setArtifact((old) =>
+      old
+        ? { ...old, comments: old.comments.map((item) => (item.id === updated.id ? updated : item)) }
+        : old,
+    )
+    queue(updated)
+    onChanged()
+  }
+
   async function save() {
-    if (!draft || !artifact || busy || !value.trim() || !request.messageId || readonly) return
+    if ((!draft && !editingNote) || !artifact || busy || !value.trim() || readonly) return
+    if (!editingNote && !request.messageId) return
+    rememberStageScroll()
     setBusy(true)
     setError('')
     try {
+      if (editingNote) {
+        await editComment(editingNote.note, value.trim())
+        setEditingNote(undefined)
+        setValue('')
+        return
+      }
       const note = await api<Note>(backend, `rooms/${room.id}/comments`, {
         message_id: request.messageId,
-        start: draft.start,
-        end: draft.end,
-        quote: draft.quote,
+        start: draft!.start,
+        end: draft!.end,
+        quote: draft!.quote,
         text: value.trim(),
         key: nonce(),
         target_path: artifact.path,
-        target_kind: draft.kind,
-        ...(draft.meta ? { target_meta: draft.meta } : {}),
+        target_kind: draft!.kind,
+        ...(draft!.meta ? { target_meta: draft!.meta } : {}),
       })
+      rememberStageScroll()
       setArtifact((old) =>
         old
           ? { ...old, comments: [...old.comments.filter((item) => item.id !== note.id), note] }
@@ -682,13 +1452,171 @@ export function ArtifactViewer({
   }
 
   async function remove(note: Note) {
+    rememberStageScroll()
     await api(backend, `rooms/${room.id}/comments/delete`, { id: note.id })
+    rememberStageScroll()
     setArtifact((old) =>
       old ? { ...old, comments: old.comments.filter((item) => item.id !== note.id) } : old,
     )
     detach(note)
     onChanged()
   }
+
+  async function quickRemove(note: Note) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await remove(note)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submitDirectArtifactComment(rawText: string) {
+    if (!artifact || readonly || !request.messageId) return
+    const text = rawText.trim()
+    if (!text) return
+    rememberStageScroll()
+    let quote = fileName(artifact.path)
+    let meta = JSON.stringify({ mode: 'whole' })
+    if (artifact.kind === 'image') {
+      quote = t('artifact_whole_image')
+      meta = JSON.stringify({ x: 0, y: 0, w: 1, h: 1 })
+    } else if (artifact.kind === 'video') {
+      const seconds = Math.round((videoRef.current?.currentTime || 0) * 1000) / 1000
+      videoRef.current?.pause()
+      quote = formatTimestamp(seconds)
+      meta = JSON.stringify({ time: seconds })
+    } else if (artifact.kind === 'url') {
+      quote = title || fileName(artifact.path)
+      meta = JSON.stringify({ mode: 'whole' })
+    }
+    const note = await api<Note>(backend, `rooms/${room.id}/comments`, {
+      message_id: request.messageId,
+      start: 0,
+      end: 0,
+      quote,
+      text,
+      key: nonce(),
+      target_path: artifact.path,
+      target_kind: artifact.kind,
+      target_meta: meta,
+    })
+    rememberStageScroll()
+    setArtifact((old) =>
+      old ? { ...old, comments: [...old.comments.filter((item) => item.id !== note.id), note] } : old,
+    )
+    queue(note)
+    onChanged()
+  }
+
+  function toggleRegionMode() {
+    setInfoOpen(false)
+    setRegionMode((prev) => {
+      const next = !prev
+      if (!next) cancelImageSelection()
+      return next
+    })
+    imagePointersRef.current.clear()
+    imagePanGestureRef.current = null
+    setImagePanning(false)
+    setPick(undefined)
+    setDraft(undefined)
+    setValue('')
+  }
+
+  function reloadUrlFrame() {
+    quickTarget.dismissNow()
+    setPick(undefined)
+    setDraft(undefined)
+    setEditingNote(undefined)
+    setFrameEpoch(0)
+    if (previewSrc) setFrameBootSrc(previewSrc)
+    setFrameReload((n) => n + 1)
+  }
+
+  function reloadHtmlArtifact() {
+    const cur = artifactRef.current
+    if (!cur || cur.kind !== 'html') return
+    quickTarget.dismissNow()
+    setPick(undefined)
+    setDraft(undefined)
+    setEditingNote(undefined)
+    setError('')
+    const seq = ++navFetchSeq.current
+    const params = new URLSearchParams({ path: cur.path })
+    if (request.sender) params.set('sender', request.sender)
+    api<Artifact>(backend, `rooms/${room.id}/artifact?${params.toString()}`)
+      .then((fresh) => {
+        if (navFetchSeq.current !== seq || artifactRef.current?.path !== cur.path) return
+        const nextArtifact = { ...fresh, comments: fresh.comments || [] }
+        artifactRef.current = nextArtifact
+        setArtifact(nextArtifact)
+        setPageTitle(extractHtmlTitle(nextArtifact.content))
+        setFrameEpoch(0)
+        setFrameReload((n) => n + 1)
+      })
+      .catch((e) => {
+        setError((e as Error).message || t('artifact_load_failed'))
+      })
+  }
+
+  const preparedMarkdown = useMemo(
+    () => (artifact?.kind === 'markdown' ? prepareMarkdown(artifact.content || '') : ''),
+    [artifact?.kind, artifact?.content],
+  )
+  const markdownSourceMarks = useMemo<MarkRange[]>(() => {
+    if (artifact?.kind !== 'markdown') return []
+    const out: MarkRange[] = artifact.comments
+      .filter((c) => c.target_kind === 'markdown' && c.start >= 0 && c.end > c.start)
+      .map((c) => ({ id: c.id, start: c.start, end: c.end }))
+    if (draft?.kind === 'markdown' && draft.start >= 0 && draft.end > draft.start) {
+      out.push({ id: 0, start: draft.start, end: draft.end })
+    }
+    return out
+  }, [artifact?.kind, artifact?.comments, draft])
+  const markdownQuoteMarks = useMemo<QuoteMark[]>(() => {
+    if (artifact?.kind !== 'markdown') return []
+    const out: QuoteMark[] = artifact.comments
+      .filter(
+        (c) =>
+          c.target_kind === 'markdown' &&
+          c.end <= c.start &&
+          Boolean(c.quote.trim()) &&
+          parseMeta(c.target_meta)?.mode !== 'whole',
+      )
+      .map((c) => ({ id: c.id, quote: c.quote }))
+    if (draft?.kind === 'markdown' && draft.end <= draft.start && draft.quote.trim()) {
+      out.push({ id: 0, quote: draft.quote })
+    }
+    return out
+  }, [artifact?.kind, artifact?.comments, draft])
+  const sourceComments = useMemo<Note[]>(() => {
+    if (!artifact) return []
+    if (draft && draft.kind === artifact.kind && draft.start >= 0 && draft.end > draft.start) {
+      return [
+        ...artifact.comments,
+        {
+          id: 0,
+          message_id: request.messageId || 0,
+          from: 'user',
+          start: draft.start,
+          end: draft.end,
+          quote: draft.quote,
+          text: '',
+          line: 0,
+          last_line: 0,
+          time: 0,
+          target_path: artifact.path,
+          target_kind: artifact.kind,
+        },
+      ]
+    }
+    return artifact.comments
+  }, [artifact, draft, request.messageId])
 
   const shownNotes = artifact
     ? artifact.comments.filter((note) => !view?.length || view.includes(note.id))
@@ -706,77 +1634,92 @@ export function ArtifactViewer({
           )
       : []
 
+  const previewSrc =
+    artifact?.kind === 'url' ? resolvePreviewIframeUrl(backend, artifact.preview_path) : ''
+  const openTabHref =
+    artifact?.kind === 'url' ? resolveOpenTabUrl(backend, artifact, previewSrc) : ''
+  const displayAddress = artifact?.path || request.path
+  const infoMeta = artifact
+    ? artifact.kind === 'url'
+      ? t('live_localhost_preview')
+      : `${formatBytes(artifact.size)} · ${artifact.kind}`
+    : undefined
+  const menuItems: InspectorMenuItem[] =
+    artifact?.kind === 'url'
+      ? [
+          {
+            label: t('artifact_refresh'),
+            icon: <RefreshCw size={15} aria-hidden="true" />,
+            onClick: reloadUrlFrame,
+          },
+          ...(openTabHref
+            ? [
+                {
+                  label: t('artifact_open_tab'),
+                  icon: <ExternalLink size={15} aria-hidden="true" />,
+                  href: openTabHref,
+                },
+              ]
+            : []),
+          {
+            label: t('artifact_copy_url'),
+            icon: <Copy size={15} aria-hidden="true" />,
+            onClick: () => void copyTextToClipboard(displayAddress),
+          },
+        ]
+      : artifact && (artifact.kind === 'markdown' || artifact.kind === 'html')
+        ? [
+            ...(artifact.kind === 'html'
+              ? [
+                  {
+                    label: t('artifact_refresh'),
+                    icon: <RefreshCw size={15} aria-hidden="true" />,
+                    onClick: reloadHtmlArtifact,
+                  },
+                ]
+              : []),
+            {
+              label: mode === 'source' ? t('artifact_view_preview') : t('artifact_view_source'),
+              icon:
+                mode === 'source' ? (
+                  <Eye size={15} aria-hidden="true" />
+                ) : (
+                  <Code2 size={15} aria-hidden="true" />
+                ),
+              onClick: () => changeMode(mode === 'source' ? 'preview' : 'source'),
+            },
+            {
+              label: t('artifact_copy_path'),
+              icon: <Copy size={15} aria-hidden="true" />,
+              onClick: () => void copyTextToClipboard(displayAddress),
+            },
+          ]
+        : []
+
+  const canSelectRegion =
+    !readonly &&
+    ((artifact?.kind === 'html' && mode === 'preview') ||
+      artifact?.kind === 'url' ||
+      artifact?.kind === 'image')
+  const showCommentOrb =
+    Boolean(artifact && artifact.kind !== 'unsupported') &&
+    ((!readonly && Boolean(request.messageId)) || (artifact?.comments.length ?? 0) > 0)
+  const imageZoomMoved =
+    artifact?.kind === 'image' && (imageZoom > 1.01 || Math.hypot(imagePan.x, imagePan.y) > 2)
+
+  const directPlaceholder =
+    artifact?.kind === 'image'
+      ? t('comment_whole_image_placeholder')
+      : artifact?.kind === 'url' || artifact?.kind === 'html'
+        ? t('comment_whole_page_placeholder')
+        : artifact?.kind === 'video'
+          ? t('comment_video_time_placeholder', formatTimestamp(videoRef.current?.currentTime || 0))
+          : t('comment_whole_file_placeholder')
+
   const body = (
     <>
-      <div className="artifactShell">
-        <div className="artifactToolbar">
-          <div className="artifactPath" title={artifact?.path || request.path}>
-            <FileText size={15} aria-hidden="true" />
-            <code>{artifact?.path || request.path}</code>
-            {artifact && <small>{formatBytes(artifact.size)}</small>}
-            <CopyText text={artifact?.path || request.path} />
-          </div>
-          <div className="artifactTools">
-            {artifact && (artifact.kind === 'markdown' || artifact.kind === 'html') && (
-              <div className="artifactToggle" role="group" aria-label={t('artifact_preview')}>
-                <button
-                  type="button"
-                  aria-pressed={mode === 'preview'}
-                  onClick={() => changeMode('preview')}
-                >
-                  <Eye size={14} aria-hidden="true" />
-                  {t('artifact_preview')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={mode === 'source'}
-                  onClick={() => changeMode('source')}
-                >
-                  <Code2 size={14} aria-hidden="true" />
-                  {t('artifact_source')}
-                </button>
-              </div>
-            )}
-            {artifact?.kind === 'html' && mode === 'preview' && (
-              <button
-                type="button"
-                className={'artifactActionBtn' + (regionMode ? ' active' : '')}
-                aria-pressed={regionMode}
-                onClick={() => {
-                  setRegionMode((value) => !value)
-                  setPick(undefined)
-                  setDraft(undefined)
-                  setValue('')
-                }}
-              >
-                <MousePointer2 size={15} aria-hidden="true" />
-                {t('artifact_select_region')}
-              </button>
-            )}
-            {artifact?.kind === 'image' && !readonly && (
-              <button type="button" className="artifactActionBtn primary" onClick={beginImageDraft}>
-                <MessageSquareText size={15} aria-hidden="true" />
-                {t('artifact_comment_image')}
-              </button>
-            )}
-            {artifact?.kind === 'video' && !readonly && (
-              <button
-                type="button"
-                className="artifactActionBtn primary"
-                onClick={beginVideoDraft}
-                disabled={!videoSrc}
-              >
-                <MessageSquareText size={15} aria-hidden="true" />
-                {t('artifact_comment_time')}
-              </button>
-            )}
-            {artifact && artifact.comments.length > 0 && (
-              <NoteChip notes={artifact.comments} open={() => setView([])} />
-            )}
-          </div>
-        </div>
-
-        {loading ? (
+      <div className="artifactShell" ref={shellRef}>
+        {loading && !thumbSrc ? (
           <div className="artifactState">{t('artifact_loading')}</div>
         ) : loadError ? (
           <div className="artifactState artifactErrorState" role="alert">
@@ -788,9 +1731,15 @@ export function ArtifactViewer({
               <CopyText text={request.path} />
             </div>
           </div>
-        ) : artifact ? (
-          <div className={'artifactStage kind-' + artifact.kind + (mode === 'source' ? ' mode-source' : '')}>
-            {artifact.kind === 'unsupported' ? (
+        ) : artifact || thumbSrc ? (
+          <div
+            className={
+              'artifactStage kind-' +
+              (artifact?.kind || 'image') +
+              (mode === 'source' ? ' mode-source' : '')
+            }
+          >
+            {artifact?.kind === 'unsupported' ? (
               <div className="artifactUnsupported">
                 <FileText size={30} aria-hidden="true" />
                 <h3>{t('artifact_unsupported_title')}</h3>
@@ -801,27 +1750,137 @@ export function ArtifactViewer({
                   <CopyText text={artifact.path} />
                 </div>
               </div>
-            ) : artifact.kind === 'text' || (artifact.kind === 'markdown' && mode === 'source') || (artifact.kind === 'html' && mode === 'source') ? (
+            ) : artifact?.kind === 'text' ||
+              (artifact?.kind === 'markdown' && mode === 'source') ||
+              (artifact?.kind === 'html' && mode === 'source') ? (
               <ArtifactSource
                 content={artifact.content || ''}
                 kind={artifact.kind}
-                comments={artifact.comments}
+                comments={sourceComments}
                 targetLine={request.line}
                 targetEndLine={request.endLine}
                 rootRef={sourceRef}
+                readonly={readonly}
                 onOpenNotes={setView}
+                onHoverMark={quickTarget.enterSource}
+                onLeaveMark={quickTarget.leaveSource}
+                onClickMark={quickTarget.clickSource}
+                onScrollClear={() => {
+                  quickTarget.dismissNow()
+                  setPick((old) => (old?.kind === artifact.kind ? undefined : old))
+                }}
               />
-            ) : artifact.kind === 'markdown' ? (
-              <div className="artifactMarkdownScroll">
-                <div className="markdown artifactMarkdown" ref={markdownRef}>
+            ) : artifact?.kind === 'markdown' ? (
+              <div
+                className="artifactMarkdownScroll"
+                ref={markdownScrollRef}
+                onScroll={() => {
+                  quickTarget.dismissNow()
+                  setPick((old) => (old?.kind === 'markdown' ? undefined : old))
+                }}
+              >
+                <div
+                  className="markdown artifactMarkdown"
+                  ref={markdownRef}
+                  onPointerMove={(event) => {
+                    if (readonly || draft || editingNote || pick || view || event.buttons !== 0)
+                      return
+                    const mark = (event.target as Element).closest<HTMLElement>(
+                      'mark[data-artifact-notes]',
+                    )
+                    const ids = mark?.dataset.artifactNotes
+                      ?.split(' ')
+                      .map(Number)
+                      .filter((id) => id > 0)
+                    if (mark && ids?.length) {
+                      const targetId = ids[ids.length - 1]
+                      quickTarget.enterSource(
+                        targetId,
+                        measureNoteMarksAnchor(
+                          markdownRef.current,
+                          'data-artifact-notes',
+                          targetId,
+                          mark,
+                        ),
+                      )
+                    } else {
+                      quickTarget.leaveSource()
+                    }
+                  }}
+                  onPointerLeave={() => quickTarget.leaveSource()}
+                  onClick={(event) => {
+                    if ((event.target as Element).closest('a[href]')) return
+                    const mark = (event.target as Element).closest<HTMLElement>(
+                      'mark[data-artifact-notes]',
+                    )
+                    const ids = mark?.dataset.artifactNotes
+                      ?.split(' ')
+                      .map(Number)
+                      .filter((id) => id > 0)
+                    if (
+                      mark &&
+                      ids?.length &&
+                      !draft &&
+                      !editingNote &&
+                      window.getSelection()?.isCollapsed
+                    ) {
+                      event.preventDefault()
+                      if (readonly || ids.length > 1) {
+                        setView(ids)
+                      } else {
+                        quickTarget.clickSource(
+                          ids[0],
+                          measureNoteMarksAnchor(
+                            markdownRef.current,
+                            'data-artifact-notes',
+                            ids[0],
+                            mark,
+                          ),
+                        )
+                      }
+                    }
+                  }}
+                >
                   <Markdown
                     urlTransform={markdownUrlTransform}
-                    remarkPlugins={[gfm, math]}
+                    remarkPlugins={[gfm, remarkAutoLinks, math]}
                     rehypePlugins={[
                       [katex, { trust: false, maxSize: 20, maxExpand: 1000, strict: 'ignore' }],
+                      rehypeMarkdownMarks(
+                        artifact.content || '',
+                        preparedMarkdown,
+                        markdownSourceMarks,
+                        {
+                          sourceAttr: 'data-artifact-source',
+                          notesAttr: 'data-artifact-notes',
+                          markClass: 'artifactMark',
+                          quoteMarks: markdownQuoteMarks,
+                        },
+                      ),
                     ]}
                     skipHtml
                     components={{
+                      img: ({ alt, src }) => {
+                        if (src) {
+                          const local = parseLocalArtifactHref(src)
+                          if (local && !isLocalhostPreviewUrl(local.path)) {
+                            const resolved = resolveSiblingPath(artifact.path, local.path)
+                            return (
+                              <InlineArtifactImage
+                                backend={backend}
+                                roomId={room.id}
+                                path={resolved}
+                                sender={request.sender}
+                                alt={alt || resolved}
+                                onOpen={(resolvedPath) =>
+                                  onNavigate?.({ ...local, path: resolvedPath })
+                                }
+                              />
+                            )
+                          }
+                        }
+                        return <span>{alt}</span>
+                      },
                       a: ({ href, children }) => {
                         const local = href && onNavigate ? parseLocalArtifactHref(href) : null
                         if (local && onNavigate) {
@@ -852,37 +1911,136 @@ export function ArtifactViewer({
                       },
                     }}
                   >
-                    {artifact.content || ''}
+                    {preparedMarkdown}
                   </Markdown>
                 </div>
               </div>
-            ) : artifact.kind === 'html' ? (
+            ) : artifact?.kind === 'html' ? (
               <iframe
+                key={frameReload}
                 ref={iframeRef}
                 className="artifactFrame"
                 title={artifact.name}
                 sandbox="allow-scripts"
                 src="./artifact-frame.html"
-                onLoad={() => setFrameReady(true)}
+                onLoad={() => setFrameEpoch((n) => n + 1)}
               />
-            ) : artifact.kind === 'image' ? (
-              <div className="artifactStageImage">
+            ) : artifact?.kind === 'url' ? (
+              <iframe
+                key={frameReload}
+                ref={iframeRef}
+                className="artifactFrame"
+                title={artifact.name}
+                sandbox="allow-scripts allow-forms"
+                src={frameBootSrc || previewSrc}
+                onLoad={() => {
+                  setFrameEpoch((n) => n + 1)
+                  iframeRef.current?.contentWindow?.postMessage({ type: 'sw-ping' }, '*')
+                }}
+              />
+            ) : !artifact || artifact.kind === 'image' ? (
+              <div
+                ref={imageStageRef}
+                className="artifactStageImage"
+                onScroll={() => quickTarget.dismissNow()}
+                onContextMenu={(event) => {
+                  const target = event.target as Element | null
+                  if (target?.closest('.notePopover')) return
+                  if (
+                    performance.now() < suppressImageContextUntil.current ||
+                    imageDrag.current ||
+                    imageRegion ||
+                    pick?.kind === 'image' ||
+                    draft?.kind === 'image'
+                  ) {
+                    suppressImageContextUntil.current = 0
+                    event.preventDefault()
+                    event.stopPropagation()
+                    cancelImageSelection()
+                  }
+                }}
+              >
+                {imageZoomMoved && !infoOpen && (
+                  <button
+                    type="button"
+                    className="imageZoomOval"
+                    title={t('double_tap_reset_zoom')}
+                    aria-label={t('artifact_reset_zoom', Math.round(imageZoom * 100))}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      resetImageZoom()
+                    }}
+                  >
+                    {Math.round(imageZoom * 100)}%
+                  </button>
+                )}
                 <div className="artifactImageArea lightbox">
-                  {imageFailed ? (
+                  {imageFailed && !thumbSrc ? (
                     <p role="alert">{t('artifact_load_failed')}</p>
-                  ) : !imageSrc ? (
-                    <p>{t('artifact_loading')}</p>
+                  ) : !imageSrc && !thumbSrc ? (
+                    <div
+                      className="attachThumb loading"
+                      style={{ width: 96, height: 96 }}
+                      role="img"
+                      aria-label={artifact?.name || title}
+                    >
+                      <span className="thumbSpinner" aria-hidden="true" />
+                    </div>
                   ) : (
                     <div
-                      className="artifactImageWrap"
+                      className={
+                        'artifactImageWrap' +
+                        (regionMode ? ' regionMode' : ' browseMode') +
+                        (imagePanning ? ' panning' : '') +
+                        (imageDragging ? ' dragging' : '')
+                      }
+                      style={
+                        {
+                          transform: `translate3d(${imagePan.x}px, ${imagePan.y}px, 0) scale(${imageZoom})`,
+                          '--img-zoom': imageZoom,
+                        } as CSSProperties
+                      }
                       onPointerDown={onImageDown}
                       onPointerMove={onImageMove}
                       onPointerUp={onImageUp}
-                      onPointerCancel={() => {
-                        imageDrag.current = null
+                      onDoubleClick={onImageDoubleClick}
+                      onMouseDown={(event) => {
+                        if (
+                          regionMode &&
+                          event.button === 2 &&
+                          (imageDrag.current ||
+                            imageRegion ||
+                            pick?.kind === 'image' ||
+                            draft?.kind === 'image')
+                        ) {
+                          suppressImageContextUntil.current = performance.now() + 450
+                          event.preventDefault()
+                          event.stopPropagation()
+                          cancelImageSelection()
+                        }
+                      }}
+                      onPointerCancel={(event) => {
+                        if (!regionMode || readonly) {
+                          finishImagePanPointer(event.pointerId)
+                        } else {
+                          cancelImageSelection()
+                        }
                       }}
                     >
-                      <img ref={imageRef} src={imageSrc} alt={artifact.name} draggable={false} />
+                      <img
+                        ref={imageRef}
+                        src={imageSrc || thumbSrc}
+                        alt={artifact?.name || title}
+                        draggable={false}
+                      />
+                      {(!artifact || !imageSrc) && (
+                        <span
+                          className="artifactImgLoadingBadge"
+                          aria-label={t('artifact_loading')}
+                        />
+                      )}
                       {imageMarks.map(({ note, index, meta }) => {
                         const x = clamp01(meta.x)
                         const y = clamp01(meta.y)
@@ -902,9 +2060,29 @@ export function ArtifactViewer({
                             title={note.quote}
                             aria-label={note.quote}
                             onPointerDown={(event) => event.stopPropagation()}
+                            onPointerEnter={(event) => {
+                              if (!readonly) {
+                                const badge =
+                                  event.currentTarget.querySelector('span') || event.currentTarget
+                                quickTarget.enterSource(note.id, {
+                                  ...measureElementAnchor(badge),
+                                  placement: 'beside',
+                                })
+                              }
+                            }}
+                            onPointerLeave={() => quickTarget.leaveSource()}
                             onClick={(event) => {
                               event.stopPropagation()
-                              setView([note.id])
+                              if (readonly) {
+                                setView([note.id])
+                              } else {
+                                const badge =
+                                  event.currentTarget.querySelector('span') || event.currentTarget
+                                quickTarget.clickSource(note.id, {
+                                  ...measureElementAnchor(badge),
+                                  placement: 'beside',
+                                })
+                              }
                             }}
                           >
                             <span>{index + 1}</span>
@@ -925,9 +2103,8 @@ export function ArtifactViewer({
                     </div>
                   )}
                 </div>
-                {!readonly && <p className="artifactHint">{t('artifact_image_hint')}</p>}
               </div>
-            ) : artifact.kind === 'video' ? (
+            ) : artifact?.kind === 'video' ? (
               <div className="artifactStageVideo">
                 {videoFailed ? (
                   <p role="alert">{t('artifact_load_failed')}</p>
@@ -936,68 +2113,81 @@ export function ArtifactViewer({
                 ) : (
                   <p>{t('artifact_loading')}</p>
                 )}
-                {!readonly && <p className="artifactHint">{t('artifact_video_hint')}</p>}
               </div>
             ) : null}
-            {artifact.kind === 'html' && mode === 'preview' && !readonly && (
-              <p className="artifactHint artifactHtmlHint">{t('artifact_html_hint')}</p>
-            )}
-            {sourceVisible && !readonly && (
-              <p className="artifactHint artifactTextHint">{t('artifact_text_hint')}</p>
-            )}
+            <InspectorFloatDock
+              canSelectRegion={canSelectRegion}
+              regionActive={regionMode}
+              onToggleRegion={toggleRegionMode}
+              showComment={showCommentOrb}
+              commentCount={artifact?.comments.length || 0}
+              onOpenComments={() => {
+                if (artifact?.kind === 'video') videoRef.current?.pause()
+                setView([])
+              }}
+            />
           </div>
         ) : null}
 
-        {artifact && !readonly && pick && !draft && (
-          <div className="artifactPickBar">
-            <div className="artifactPickQuote">
-              <span>{t('comment')}</span>
-              <blockquote>{pick.visible || pick.quote}</blockquote>
-            </div>
-            <button type="button" className="primary" onMouseDown={(e) => e.preventDefault()} onClick={startDraft}>
-              <MessageSquareText size={15} aria-hidden="true" />
-              {t('comment')}
-            </button>
-          </div>
-        )}
-        {artifact && !readonly && draft && (
-          <form
-            className="artifactComposer"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void save()
+        {hoveredNote && quickTarget.target && !draft && !editingNote && !pick && (
+          <CommentQuickActions
+            anchor={quickTarget.target.anchor}
+            busy={busy}
+            onPointerEnter={quickTarget.enterPill}
+            onPointerLeave={quickTarget.leavePill}
+            onFocusCapture={quickTarget.focusPill}
+            onBlurCapture={quickTarget.blurPill}
+            onEdit={() => {
+              rememberStageScroll()
+              const anchor = quickTarget.target!.anchor
+              quickTarget.dismissNow()
+              setPick(undefined)
+              setDraft(undefined)
+              setEditingNote({ note: hoveredNote, anchor })
+              setValue(hoveredNote.text)
+              setError('')
             }}
-          >
-            <blockquote>{draft.visible || draft.quote}</blockquote>
-            <textarea
-              autoFocus
-              value={value}
-              disabled={busy}
-              onChange={(event) => setValue(event.target.value)}
-              maxLength={4000}
-              placeholder={t('write_comment')}
-              aria-label={t('write_comment')}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) void save()
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  cancelDraft()
-                }
-              }}
-            />
-            {error && <p role="alert">{error}</p>}
-            <div className="noteActions">
-              <button type="button" disabled={busy} onClick={cancelDraft}>
-                {t('cancel')}
-              </button>
-              <button className="primary" disabled={busy || !value.trim()}>
-                {busy ? t('saving') : t('save_comment')}
-              </button>
-            </div>
-          </form>
+            onDelete={() => {
+              const toDelete = hoveredNote
+              quickTarget.dismissNow()
+              void quickRemove(toDelete)
+            }}
+          />
         )}
-        {error && !draft && (
+
+        {artifact && (editingNote || draft || (!readonly && pick)) && (
+          <FloatingSelectionPopover
+            anchor={editingNote ? editingNote.anchor : (draft ?? pick)!.anchor}
+            writingQuote={
+              editingNote
+                ? editingNote.note.quote
+                : draft
+                  ? draft.visible || draft.quote
+                  : undefined
+            }
+            focusKey={editingNote ? `edit-${editingNote.note.id}` : draft ? 'new' : undefined}
+            copyText={
+              !editingNote && !draft && !pick?.isRegion ? pick?.visible || pick?.quote : undefined
+            }
+            readonly={readonly}
+            busy={busy}
+            error={error}
+            value={value}
+            onChange={setValue}
+            onCancelPick={
+              !editingNote && !draft && pick?.isRegion
+                ? () => {
+                    if (pick.kind === 'image') cancelImageSelection()
+                    else setPick(undefined)
+                  }
+                : undefined
+            }
+            onStartComment={startDraft}
+            onCancelWrite={cancelDraft}
+            onSaveWrite={() => void save()}
+          />
+        )}
+        {error && !draft && !editingNote && (
           <p className="artifactError" role="alert">
             {error}
           </p>
@@ -1009,11 +2199,57 @@ export function ArtifactViewer({
           notes={shownNotes}
           close={() => setView(undefined)}
           remove={readonly ? undefined : remove}
+          edit={readonly ? undefined : editComment}
           attach={readonly ? undefined : queue}
           pending={queued}
+          directComment={
+            !readonly && request.messageId
+              ? {
+                  placeholder: directPlaceholder,
+                  onSubmit: submitDirectArtifactComment,
+                }
+              : undefined
+          }
         />
       )}
     </>
+  )
+
+  const expandButton = onToggleExpand ? (
+    <button
+      type="button"
+      className="icon"
+      aria-label={expanded ? t('artifact_dock') : t('artifact_expand')}
+      title={expanded ? t('artifact_dock') : t('artifact_expand')}
+      onClick={onToggleExpand}
+    >
+      {expanded ? <Minimize2 /> : <Maximize2 />}
+    </button>
+  ) : undefined
+
+  const headerNode = (
+    <InspectorHeader
+      title={title}
+      preferMiddle={!useHtmlPageTitle}
+      infoAddress={displayAddress}
+      infoMeta={infoMeta}
+      infoOpen={infoOpen}
+      onToggleInfo={() => setInfoOpen((v) => !v)}
+      onCloseInfo={() => setInfoOpen(false)}
+      menuItems={menuItems}
+      onBack={
+        onBack
+          ? () => {
+              if (busy) return
+              if (draft || editingNote) cancelDraft()
+              onBack()
+            }
+          : undefined
+      }
+      backTitle={backTitle}
+      expandButton={expandButton}
+      onClose={onClose}
+    />
   )
 
   if (presentation === 'pane') {
@@ -1022,32 +2258,21 @@ export function ArtifactViewer({
         className="artifactPane artifactViewer"
         aria-label={title}
         onKeyDown={(event) => {
-          if (event.key === 'Escape' && !draft && !view && !document.querySelector('dialog[open]')) {
+          if (
+            event.key === 'Escape' &&
+            !draft &&
+            !editingNote &&
+            !view &&
+            !infoOpen &&
+            !document.querySelector('dialog[open]')
+          ) {
             event.stopPropagation()
             onClose()
           }
         }}
       >
         <div className="modal">
-          <header>
-            <h2 title={title}>{title}</h2>
-            <div className="artifactHeaderBtns">
-              {onToggleExpand && (
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label={t('artifact_expand')}
-                  title={t('artifact_expand')}
-                  onClick={onToggleExpand}
-                >
-                  <Maximize2 />
-                </button>
-              )}
-              <button type="button" aria-label={t('dismiss')} title={t('dismiss')} className="icon" onClick={onClose}>
-                <X />
-              </button>
-            </div>
-          </header>
+          {headerNode}
           {body}
         </div>
       </section>
@@ -1060,19 +2285,7 @@ export function ArtifactViewer({
       close={onClose}
       wide
       className="artifactViewer"
-      headerExtra={
-        onToggleExpand ? (
-          <button
-            type="button"
-            className="icon"
-            aria-label={expanded ? t('artifact_dock') : t('artifact_expand')}
-            title={expanded ? t('artifact_dock') : t('artifact_expand')}
-            onClick={onToggleExpand}
-          >
-            {expanded ? <Minimize2 /> : <Maximize2 />}
-          </button>
-        ) : undefined
-      }
+      customHeader={headerNode}
     >
       {body}
     </Modal>

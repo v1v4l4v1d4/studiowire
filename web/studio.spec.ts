@@ -1,5 +1,7 @@
 import { test, expect, chromium } from '@playwright/test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -26,9 +28,18 @@ for (const language of ['en-US', 'zh-TW', 'de-DE']) {
       await input.fill('English UI · 保留原文')
       await page.getByRole('button', { name: 'Send message' }).click()
       await expect(page.getByText('English UI · 保留原文', { exact: true })).toBeVisible()
+      await page.locator('article.line.user').last().hover()
       await page.getByRole('button', { name: 'Details', exact: true }).last().click()
-      await expect(page.getByRole('button', { name: 'Source', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'More actions', exact: true }).click()
+      await expect(page.getByRole('menuitem', { name: 'View raw text', exact: true })).toBeVisible()
       await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: 'Studio menu', exact: true }).click()
+      await expect(page.locator('aside .sideDocsLink')).toHaveAttribute(
+        'href',
+        'https://sophist.dev/docs/?lang=en',
+      )
+      await page.getByRole('button', { name: 'Hide studios', exact: true }).click()
       await page.getByRole('button', { name: 'Manage studio', exact: true }).click()
       await expect(page.getByRole('dialog').getByLabel('Studio name')).toBeVisible()
       const dialog = page.getByRole('dialog')
@@ -1311,30 +1322,89 @@ test('消息评论定位原文、持久保存、合并发送和独立删除', as
   await input.fill('🍎 重复词\n\n第二行 **重复词** 和 `branch_id`')
   await input.press('Enter')
   const bubble = page.locator('.bubble').filter({ hasText: '第二行' }).last()
+  await page.mouse.move(2, 2)
+  await expect
+    .poll(() =>
+      page
+        .locator('.msgTools')
+        .last()
+        .evaluate((el) => getComputedStyle(el).opacity),
+    )
+    .toBe('0')
+  await bubble.hover()
   await expect(page.locator('.openReader').last()).toBeVisible()
+  await expect
+    .poll(() =>
+      page
+        .locator('.msgTools')
+        .last()
+        .evaluate((el) => getComputedStyle(el).opacity),
+    )
+    .toBe('1')
   await bubble.dblclick()
   const reader = page.locator('.messageReader')
   async function annotate(selector: string, value: string) {
     const span = reader.locator(selector).first()
-    await span.evaluate((el) => {
+    const selectionRight = await span.evaluate((el) => {
       const r = document.createRange()
       r.selectNodeContents(el.firstChild!)
       const s = getSelection()!
       s.removeAllRanges()
       s.addRange(r)
+      return r.getBoundingClientRect().right
     })
-    await reader.getByRole('button', { name: '评论', exact: true }).click()
-    await reader.getByLabel('输入评论').fill(value)
-    await reader.getByRole('button', { name: '保存评论' }).click()
-    await expect(reader.getByLabel('输入评论')).toHaveCount(0)
+    const pop = reader.locator('.notePopover')
+    const copyBtn = pop.getByRole('button', { name: '复制', exact: true })
+    const commentBtn = pop.getByRole('button', { name: '评论', exact: true })
+    await expect(copyBtn).toBeVisible()
+    await expect(commentBtn).toBeVisible()
+    await expect(copyBtn.locator('svg')).toHaveCount(1)
+    await expect(commentBtn.locator('svg')).toHaveCount(1)
+    const popBox = await pop.boundingBox()
+    const hostBox = (await reader.locator('.modal').boundingBox())!
+    expect(popBox!.x).toBeGreaterThanOrEqual(hostBox.x + 8)
+    if (selectionRight >= hostBox.x + 10 + popBox!.width) {
+      expect(Math.abs(popBox!.x + popBox!.width - selectionRight)).toBeLessThanOrEqual(6)
+    }
+    await commentBtn.click()
+    const commentBox = reader.getByLabel('输入评论')
+    await expect(commentBox).toHaveCSS('resize', 'vertical')
+    await commentBox.fill(value)
+    await commentBox.press('Enter')
+    await expect(commentBox).toHaveCount(0)
   }
   await annotate('strong [data-source]', '这里为什么重复')
   await annotate('code [data-source]', '改成短 ID')
   await expect(reader.locator('mark')).toHaveCount(2)
+
+  // Hovering a comment highlight pops up the bottom-right frosted-glass [编辑 | 删除] capsule,
+  // stays open during the 500ms grace bridge when moving onto the capsule, pre-fills with cursor at end, and updates in place.
+  const secondMark = reader.locator('code mark')
+  await secondMark.hover()
+  const quickPill = reader.locator('.commentQuickPill')
+  await expect(quickPill).toBeVisible()
+  await page.mouse.move(10, 10)
+  await page.waitForTimeout(220)
+  await expect(quickPill).toBeVisible()
+  await quickPill.hover()
+  await page.waitForTimeout(420)
+  await expect(quickPill).toBeVisible()
+  await quickPill.getByRole('button', { name: '编辑评论', exact: true }).click()
+  const editArea = reader.getByLabel('输入评论')
+  await expect(editArea).toHaveValue('改成短 ID')
+  expect(
+    await editArea.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]),
+  ).toEqual([6, 6])
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.type('（统一风格）')
+  await expect(editArea).toHaveValue('改成短 ID\n（统一风格）')
+  await page.keyboard.press('Enter')
+  await expect(editArea).toHaveCount(0)
+
   await reader.getByLabel('关闭', { exact: true }).click()
   await page.locator('.draftNote').click()
   await expect(page.locator('.noteList')).toContainText('第 3 行')
-  await expect(page.locator('.noteList')).toContainText('改成短 ID')
+  await expect(page.locator('.noteList')).toContainText('改成短 ID\n（统一风格）')
   await page.locator('.noteList').getByLabel('关闭', { exact: true }).click()
   const sent = page.waitForResponse(
     (r) => r.request().method() === 'POST' && r.url().endsWith('/messages'),
@@ -1362,7 +1432,8 @@ test('消息评论定位原文、持久保存、合并发送和独立删除', as
   await bubble.locator('mark').click()
   await list.getByRole('button', { name: '添加到输入框' }).click()
   await list.getByLabel('关闭', { exact: true }).click()
-  await reader.getByRole('button', { name: '原文', exact: true }).click()
+  await reader.getByRole('button', { name: '更多操作', exact: true }).click()
+  await reader.getByRole('menuitem', { name: '查看原文', exact: true }).click()
   await expect(reader.locator('.sourceText mark')).toHaveText('branch_id')
   await reader.getByLabel('关闭', { exact: true }).click()
   await page.locator('.draftNote').click()
@@ -1523,7 +1594,7 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
       '<html><head><style>body{font-family:sans-serif;padding:24px;background:#fffdf8}.card{padding:16px;border:2px solid #24222c;border-radius:12px;max-width:280px}</style></head>',
       '<body>',
       '<h1 id="title">Artifact demo</h1>',
-      '<div class="card"><p>Hello <strong>sandbox</strong></p><button id="action">Clicked</button></div>',
+      '<div class="card"><span id="status-dot" class="dot" style="display:inline-block;width:12px;height:12px;background:#00a67e"></span><p>Hello <strong>sandbox</strong></p><button id="action">Clicked</button></div>',
       "<script>document.body.dataset.ran='yes';document.getElementById('action').addEventListener('click',()=>{document.getElementById('action').dataset.clicked='yes'})</script>",
       '</body></html>',
       '',
@@ -1589,9 +1660,10 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
         }
         throw new Error('quote not found')
       }, quote)
-      const pick = viewer.locator('.artifactPickBar')
-      await expect(pick).toContainText(quote)
-      await pick.getByRole('button', { name: '评论', exact: true }).click()
+      const pop = viewer.locator('.notePopover')
+      await expect(pop.getByRole('button', { name: '复制', exact: true })).toBeVisible()
+      await pop.getByRole('button', { name: '评论', exact: true }).click()
+      await expect(viewer.locator('.notePopover.writing blockquote')).toContainText(quote)
       await viewer.getByLabel('输入评论').fill(text)
       await viewer.getByRole('button', { name: '保存评论' }).click()
       await expect(viewer.getByLabel('输入评论')).toHaveCount(0)
@@ -1619,11 +1691,49 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     await expect(page.locator('dialog.artifactViewer[open]')).toBeVisible()
     await page.setViewportSize({ width: 1280, height: 820 })
     await expect(page.locator('section.artifactPane.artifactViewer')).toBeVisible()
-    await viewer.getByRole('button', { name: '源码', exact: true }).click()
+
+    // (i) Info popover sits directly below the (i) button and copies full path when clicked.
+    const infoBtn = viewer.getByRole('button', { name: '文件与页面信息', exact: true })
+    await infoBtn.click()
+    const infoPop = viewer.locator('.inspectorInfoPopover')
+    await expect(infoPop).toBeVisible()
+    await expect(infoPop.locator('code')).toHaveText(realpathSync(plan))
+    await expect(infoPop).toContainText('markdown')
+    const infoBtnBox = (await infoBtn.boundingBox())!
+    const infoPopBox = (await infoPop.boundingBox())!
+    expect(infoPopBox.y - (infoBtnBox.y + infoBtnBox.height)).toBeGreaterThanOrEqual(2)
+    expect(infoPopBox.y - (infoBtnBox.y + infoBtnBox.height)).toBeLessThanOrEqual(12)
+    expect(infoPopBox.x).toBeLessThanOrEqual(infoBtnBox.x + 4)
+    expect(infoPopBox.x + infoPopBox.width).toBeGreaterThanOrEqual(infoBtnBox.x + infoBtnBox.width)
+    await infoPop.locator('.inspectorInfoPath').click()
+    await expect(infoPop).toContainText('已复制 ✓')
+    await page.keyboard.press('Escape')
+    await expect(infoPop).toHaveCount(0)
+
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await viewer.getByRole('menuitem', { name: '查看源码', exact: true }).click()
     await expect(viewer.locator('.artifactSource .artifactLine')).toHaveCount(9)
     await expect(viewer.locator('.artifactSource .artifactLineNo').nth(2)).toHaveText('3')
     await annotate(viewer.locator('.artifactSource .artifactLineText'), 'release checklist', '文档这里补充回滚步骤')
-    await expect(viewer.locator('.noteChip')).toContainText('1 条评论')
+    await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
+    // Switching back to rendered Markdown preview shows the yellow highlight in-place and supports adding/deleting preview highlights.
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await viewer.getByRole('menuitem', { name: '查看预览', exact: true }).click()
+    const mdChecklistMark = viewer
+      .locator('.artifactMarkdown mark.artifactMark')
+      .filter({ hasText: 'release checklist' })
+    await expect(mdChecklistMark).toBeVisible()
+    await annotate(viewer.locator('.artifactMarkdown'), 'Review rollback steps', '回滚步骤需演练')
+    const mdRollbackMark = viewer
+      .locator('.artifactMarkdown mark.artifactMark')
+      .filter({ hasText: 'Review rollback steps' })
+    await expect(mdRollbackMark).toBeVisible()
+    await expect(viewer.locator('.dockCountBadge')).toHaveText('2')
+    await mdRollbackMark.hover()
+    await expect(viewer.locator('.commentQuickPill')).toBeVisible()
+    await viewer.locator('.commentQuickPill').getByRole('button', { name: '删除评论', exact: true }).click()
+    await expect(mdRollbackMark).toHaveCount(0)
+    await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
     await closeViewer()
     await expect(page.locator('.draftNote')).toContainText('1 条评论')
 
@@ -1636,12 +1746,39 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     await closeViewer()
     await expect(page.locator('.draftNote')).toContainText('2 条评论')
 
-    // HTML artifact runs inline scripts inside the isolated frame with no CSP errors.
+    // HTML artifact runs inline scripts inside the isolated frame with no CSP errors,
+    // preserves rendered HTML when expanding from split-pane to modal dialog and docking back,
+    // and supports refreshing latest HTML content from disk via "..." -> "刷新页面".
     await bubble.getByRole('link', { name: '交互页面' }).click()
     await expect(viewer.getByRole('heading', { name: 'page.html' })).toBeVisible()
     const frame = page.frameLocator('iframe.artifactFrame')
     await expect(frame.locator('h1')).toHaveText('Artifact demo')
     await expect(frame.locator('body')).toHaveAttribute('data-ran', 'yes')
+    await viewer.getByRole('button', { name: '弹窗展开', exact: true }).click()
+    await expect(page.locator('dialog.artifactViewer[open]')).toBeVisible()
+    await expect(frame.locator('h1')).toHaveText('Artifact demo')
+    await expect(frame.locator('body')).toHaveAttribute('data-ran', 'yes')
+    await viewer.getByRole('button', { name: '侧栏分屏', exact: true }).click()
+    await expect(page.locator('section.artifactPane.artifactViewer')).toBeVisible()
+    await expect(frame.locator('h1')).toHaveText('Artifact demo')
+    const originalHtml = [
+      '<!doctype html>',
+      '<html><head><style>body{font-family:sans-serif;padding:24px;background:#fffdf8}.card{padding:16px;border:2px solid #24222c;border-radius:12px;max-width:280px}</style></head>',
+      '<body>',
+      '<h1 id="title">Artifact demo</h1>',
+      '<div class="card"><span id="status-dot" class="dot" style="display:inline-block;width:12px;height:12px;background:#00a67e"></span><p>Hello <strong>sandbox</strong></p><button id="action">Clicked</button></div>',
+      "<script>document.body.dataset.ran='yes';document.getElementById('action').addEventListener('click',()=>{document.getElementById('action').dataset.clicked='yes'})</script>",
+      '</body></html>',
+      '',
+    ].join('\n')
+    writeFileSync(html, originalHtml.replace('Artifact demo', 'Artifact demo refreshed'))
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await viewer.getByRole('menuitem', { name: '刷新页面', exact: true }).click()
+    await expect(frame.locator('h1')).toHaveText('Artifact demo refreshed')
+    writeFileSync(html, originalHtml)
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await viewer.getByRole('menuitem', { name: '刷新页面', exact: true }).click()
+    await expect(frame.locator('h1')).toHaveText('Artifact demo')
     const titleElement = await frame.locator('h1').elementHandle()
     await titleElement!.evaluate((el) => {
       const range = document.createRange()
@@ -1651,45 +1788,170 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
       selection.addRange(range)
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
     })
-    await expect(viewer.locator('.artifactPickBar')).toContainText('Artifact demo')
-    await viewer.locator('.artifactPickBar').getByRole('button', { name: '评论', exact: true }).click()
+    await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await expect(viewer.locator('.notePopover.writing blockquote')).toContainText('Artifact demo')
     await viewer.getByLabel('输入评论').fill('标题文案确认')
     await viewer.getByRole('button', { name: '保存评论' }).click()
     await expect(viewer.getByLabel('输入评论')).toHaveCount(0)
-    // Select-region mode on a rendered element records normalized box metadata.
+    // Floating vertical dock icons provide concise hover tooltips '框选' and '评论'.
+    const dockBtns = viewer.locator('.inspectorFloatDock .dockIconBtn')
+    await expect(dockBtns).toHaveCount(2)
+    await expect(dockBtns.nth(0)).toHaveAttribute('data-tip', '框选')
+    await expect(dockBtns.nth(1)).toHaveAttribute('data-tip', '评论')
+
+    // Select-region mode on an empty element uses its CSS selector instead of bare tagName, and records tag signature.
     await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
     await expect(frame.locator('html')).toHaveClass(/sw-region/)
+    await frame.locator('#status-dot').click()
+    await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await expect(viewer.locator('.notePopover.writing blockquote')).toContainText('span#status-dot')
+    await viewer.locator('.notePopover.writing').getByRole('button', { name: '取消', exact: true }).click()
     await frame.locator('.card').click()
-    await expect(viewer.locator('.artifactPickBar')).toContainText('Hello sandbox')
-    await viewer.locator('.artifactPickBar').getByRole('button', { name: '评论', exact: true }).click()
+    await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await expect(viewer.locator('.notePopover.writing blockquote')).toContainText('Hello sandbox')
     await viewer.getByLabel('输入评论').fill('这个卡片留白收一下')
     await viewer.getByRole('button', { name: '保存评论' }).click()
     await expect(viewer.getByLabel('输入评论')).toHaveCount(0)
-    await expect(viewer.locator('.noteChip')).toContainText('2 条评论')
+    await expect(viewer.locator('.dockCountBadge')).toHaveText('2')
+    // Exit region mode and hover the circular numbered pin (2) on .card: quick edit/delete capsule sits right beside the pin.
+    await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
+    await expect(frame.locator('html')).not.toHaveClass(/sw-region/)
+    const cardPin = frame.locator('.sw-pin').nth(1)
+    await cardPin.hover()
+    const quickPill = viewer.locator('.commentQuickPill')
+    await expect(quickPill).toBeVisible()
+    const pinBox = (await cardPin.boundingBox())!
+    const pillBox = (await quickPill.boundingBox())!
+    expect(pillBox.x - (pinBox.x + pinBox.width)).toBeGreaterThanOrEqual(2)
+    expect(pillBox.x - (pinBox.x + pinBox.width)).toBeLessThanOrEqual(12)
+    expect(
+      Math.abs(pillBox.y + pillBox.height / 2 - (pinBox.y + pinBox.height / 2)),
+    ).toBeLessThanOrEqual(5)
     await closeViewer()
     await expect(page.locator('.draftNote')).toContainText('4 条评论')
 
-    // Linked image artifact: drag a normalized region and comment on it.
+    // Linked image artifact: defaults to Browse Mode (zoom + grab-pan); clicking "框选区域" switches to Annotate Mode in the current zoom/pan state.
     await bubble.locator('.artifactInlineImage').click()
     await expect(viewer.getByRole('heading', { name: 'diagram.svg' })).toBeVisible()
-    const image = viewer.locator('.artifactImageWrap img')
+    const imageWrap = viewer.locator('.artifactImageWrap')
+    const image = imageWrap.locator('img')
     await expect(image).toBeVisible()
     await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(400)
-    const box = await viewer.locator('.artifactImageWrap').boundingBox()
-    expect(box!.width).toBeGreaterThan(180)
-    expect(box!.height).toBeGreaterThan(100)
-    await page.mouse.move(box!.x + box!.width * 0.22, box!.y + box!.height * 0.28)
+    const regionToggle = viewer.getByRole('button', { name: '框选区域', exact: true })
+    await expect(regionToggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(imageWrap).toHaveClass(/browseMode/)
+    expect(await imageWrap.evaluate((el) => getComputedStyle(el).cursor)).toBe('grab')
+
+    const initialBox = (await imageWrap.boundingBox())!
+    expect(initialBox.width).toBeGreaterThan(180)
+    expect(initialBox.height).toBeGreaterThan(100)
+    // In Browse Mode, dragging grabs and pans (cursor: grabbing) and never spawns a region box.
+    await page.mouse.move(initialBox.x + initialBox.width * 0.5, initialBox.y + initialBox.height * 0.5)
     await page.mouse.down()
-    await page.mouse.move(box!.x + box!.width * 0.72, box!.y + box!.height * 0.76, { steps: 6 })
+    await expect(imageWrap).toHaveClass(/panning/)
+    expect(await imageWrap.evaluate((el) => getComputedStyle(el).cursor)).toBe('grabbing')
+    await page.mouse.move(initialBox.x + initialBox.width * 0.35, initialBox.y + initialBox.height * 0.4, { steps: 4 })
+    await page.mouse.up()
+    await expect(viewer.locator('.artifactImageDraft')).toHaveCount(0)
+
+    // Double-click zooms in to 220% in Browse Mode, showing the top-center translucent oval pill, and dragging pans the zoomed image.
+    await page.mouse.dblclick(initialBox.x + initialBox.width * 0.55, initialBox.y + initialBox.height * 0.55)
+    const zoomResetBtn = viewer.locator('.imageZoomOval')
+    await expect(zoomResetBtn).toBeVisible()
+    await expect(zoomResetBtn).toHaveText('220%')
+    const stageBox = (await viewer.locator('.artifactStageImage').boundingBox())!
+    const ovalBox = (await zoomResetBtn.boundingBox())!
+    expect(Math.abs(ovalBox.x + ovalBox.width / 2 - (stageBox.x + stageBox.width / 2))).toBeLessThanOrEqual(4)
+    await page.mouse.move(stageBox.x + stageBox.width * 0.5, stageBox.y + stageBox.height * 0.5)
+    await page.mouse.down()
+    await page.mouse.move(stageBox.x + stageBox.width * 0.5 - 36, stageBox.y + stageBox.height * 0.5 - 24, { steps: 5 })
+    await page.mouse.up()
+    const zoomedTransform = await imageWrap.evaluate((el: HTMLElement) => el.style.transform)
+    expect(zoomedTransform).toContain('scale(2.2)')
+    expect(zoomedTransform).not.toContain('translate3d(0px, 0px, 0)')
+
+    // Entering Annotate Mode ("框选区域") keeps the current zoomed & panned transform intact!
+    await regionToggle.click()
+    await expect(regionToggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(imageWrap).toHaveClass(/regionMode/)
+    expect(await imageWrap.evaluate((el) => getComputedStyle(el).cursor)).toBe('crosshair')
+    expect(await imageWrap.evaluate((el: HTMLElement) => el.style.transform)).toBe(zoomedTransform)
+
+    // Double-clicking the top-center zoom oval resets zoom & pan back to unmoved 100% while staying in Annotate Mode.
+    await zoomResetBtn.dblclick()
+    await expect(zoomResetBtn).toHaveCount(0)
+    await expect(regionToggle).toHaveAttribute('aria-pressed', 'true')
+    const box = (await imageWrap.boundingBox())!
+    // Plain right-click or plain left-click without dragging does not spawn a region box.
+    await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.4, { button: 'right' })
+    await expect(viewer.locator('.artifactImageDraft')).toHaveCount(0)
+    await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.4)
+    await expect(viewer.locator('.artifactImageDraft')).toHaveCount(0)
+    // Dragging a region then right-clicking cancels the region immediately.
+    await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.25)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 5 })
     await page.mouse.up()
     await expect(viewer.locator('.artifactImageDraft')).toBeVisible()
-    await viewer.getByRole('button', { name: '评论图片', exact: true }).click()
-    await expect(viewer.locator('.artifactComposer blockquote')).toContainText('图片区域')
+    await page.evaluate(() => {
+      ;(window as any).__swLastContextPrevented = null
+      document.addEventListener(
+        'contextmenu',
+        (e) => {
+          setTimeout(() => {
+            ;(window as any).__swLastContextPrevented = e.defaultPrevented
+          }, 0)
+        },
+        { once: true, capture: true },
+      )
+    })
+    await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.4, { button: 'right' })
+    await expect(viewer.locator('.artifactImageDraft')).toHaveCount(0)
+    await expect(viewer.locator('.notePopover')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => (window as any).__swLastContextPrevented)).toBe(true)
+    // Dragging -> clicking Comment -> typing -> right-clicking textarea preserves draft; clicking form Cancel clears .artifactImageDraft.
+    await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.25)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 5 })
+    await page.mouse.up()
+    await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await viewer.getByLabel('输入评论').fill('临时草稿')
+    await viewer.getByLabel('输入评论').click({ button: 'right' })
+    await expect(viewer.getByLabel('输入评论')).toHaveValue('临时草稿')
+    await viewer.locator('.notePopover.writing').getByRole('button', { name: '取消', exact: true }).click()
+    await expect(viewer.locator('.artifactImageDraft')).toHaveCount(0)
+    // Dragging a region then clicking outside the image (on the top header) also dismisses it.
+    await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.25)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 5 })
+    await page.mouse.up()
+    await expect(viewer.locator('.artifactImageDraft')).toBeVisible()
+    await viewer.locator('header.inspectorHeader h2').click()
+    await expect(viewer.locator('.artifactImageDraft')).toHaveCount(0)
+    // Zoom in with wheel, keep zoomed state in Annotate Mode, drag a region and save comment -> zoom & pan stay preserved!
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5)
+    await page.mouse.wheel(0, -260)
+    await expect(viewer.locator('.imageZoomOval')).toBeVisible()
+    const transformBeforeComment = await imageWrap.evaluate((el: HTMLElement) => el.style.transform)
+    const zoomedBox = (await imageWrap.boundingBox())!
+    await page.mouse.move(zoomedBox.x + zoomedBox.width * 0.22, zoomedBox.y + zoomedBox.height * 0.28)
+    await page.mouse.down()
+    await page.mouse.move(zoomedBox.x + zoomedBox.width * 0.72, zoomedBox.y + zoomedBox.height * 0.76, { steps: 6 })
+    await page.mouse.up()
+    await expect(viewer.locator('.artifactImageDraft')).toBeVisible()
+    await expect(viewer.locator('.notePopover').getByRole('button', { name: '取消', exact: true })).toBeVisible()
+    await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await expect(viewer.locator('.notePopover.writing blockquote')).toContainText('图片区域')
     await viewer.getByLabel('输入评论').fill('这里标注按钮位置')
     await viewer.getByRole('button', { name: '保存评论' }).click()
     await expect(viewer.locator('.artifactImageMark')).toHaveCount(1)
     await expect(viewer.locator('.artifactImageMark span')).toHaveText('1')
-    await expect(viewer.locator('.noteChip')).toContainText('1 条评论')
+    expect(await imageWrap.evaluate((el: HTMLElement) => el.style.transform)).toBe(transformBeforeComment)
+    await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
+    // Clicking the floating comment button opens NoteList with the unified whole-image direct comment composer.
+    await viewer.getByRole('button', { name: '1 条评论', exact: true }).click()
+    await expect(page.locator('.noteList').getByPlaceholder('直接评论整张图片…')).toBeVisible()
+    await page.locator('.noteList').getByLabel('关闭', { exact: true }).click()
     await closeViewer()
     await expect(page.locator('.draftNote')).toContainText('5 条评论')
 
@@ -1736,6 +1998,7 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     const regionMeta = JSON.parse(message.comment_batch[3].target_meta)
     expect(regionMeta.w).toBeGreaterThan(0.15)
     expect(regionMeta.selector).toContain('card')
+    expect(regionMeta.tag).toBe('<p>')
     const imageMeta = JSON.parse(message.comment_batch[4].target_meta)
     expect(imageMeta.x).toBeGreaterThan(0.1)
     expect(imageMeta.w).toBeGreaterThan(0.3)
@@ -1743,6 +2006,9 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     await expect(page.locator('.draftNote')).toHaveCount(0)
     const sentBubble = page.locator('.bubble').filter({ hasText: '已附上文件批注' }).last()
     await expect(sentBubble.locator('.noteChip')).toContainText('5 条评论')
+    const sentChipBox = (await sentBubble.locator('.noteChip').boundingBox())!
+    const sentTextBox = (await sentBubble.locator('.markdown').boundingBox())!
+    expect(sentChipBox.y + sentChipBox.height).toBeLessThanOrEqual(sentTextBox.y)
     // The sent artifact comments remain in room history.
     const history = await (await page.request.get(response.url())).json()
     const saved = history.find((item: { id: number }) => item.id === message.id)
@@ -1823,4 +2089,693 @@ test('Codex 提问跟随工作室刷新，保留草稿并处理已关闭和只�
   await sheet.getByText('关闭').click()
   await expect(bar).toBeHidden()
   expect(replies).toHaveLength(2)
+})
+
+test('多Agent组合头像、Agent消息右侧投递环、58px方形缩略图渐进大图与拖拽选完出气泡', async ({
+  page,
+}) => {
+  const thumbPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const fullPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAQAAADYv8WvAAAADklEQVR42mNk+M/AQAIAAfsB/1882wAAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const rooms = [
+    {
+      id: 'r3',
+      name: '三方协作室',
+      members: {
+        codex: { id: 'c3', project: 'core', path: '/p/core', title: 'Codex', state: 'idle' },
+        antigravity: { id: 'a3', project: 'web', path: '/p/web', title: 'Agy', state: 'working' },
+        dsh: { id: 'd3', project: 'app', path: '/p/app', title: 'DSH', state: 'idle' },
+      },
+      archived: false,
+      revision: 1,
+    },
+    {
+      id: 'r2',
+      name: '双人工作室',
+      members: {
+        codex: { id: 'c2', project: 'core', path: '/p/core', title: 'Codex', state: 'idle' },
+        antigravity: { id: 'a2', project: 'web', path: '/p/web', title: 'Agy', state: 'idle' },
+      },
+      archived: false,
+      revision: 1,
+    },
+    {
+      id: 'r1',
+      name: '单人工作室',
+      members: {
+        codex: { id: 'c1', project: 'solo', path: '/p/solo', title: 'Codex', state: 'idle' },
+      },
+      archived: false,
+      revision: 1,
+    },
+  ]
+  const messages = [
+    {
+      id: 11,
+      from: 'antigravity',
+      to: 'dsh',
+      body: '请按照规格更新 Android 端头像与选区悬浮小气泡，完成后同步结果。',
+      status: 'accepted',
+      deliveries: [{ to: 'dsh', status: 'accepted' }],
+      time: Date.now() - 60000,
+    },
+    {
+      id: 12,
+      from: 'codex',
+      to: 'user',
+      body: '收到附件电路图，正在识别第 1 题与第 2 题串联并联结构。',
+      images: [{ id: '2026-12-27/circuit.png', name: 'circuit.png' }],
+      status: 'posted',
+      time: Date.now() - 20000,
+    },
+  ]
+  let releaseFull!: () => void
+  const fullGate = new Promise<void>((resolve) => {
+    releaseFull = resolve
+  })
+
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms, sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages*', (route) => route.fulfill({ json: messages }))
+  await page.route('**/api/rooms/*/artifact*', (route) =>
+    route.fulfill({
+      json: {
+        path: '/Users/demo/circuit.png',
+        name: 'circuit.png',
+        kind: 'image',
+        size: 4096,
+        mime: 'image/png',
+        comments: [],
+      },
+    }),
+  )
+  await page.route('**/api/media/**', async (route) => {
+    if (route.request().url().includes('thumb=1')) {
+      await route.fulfill({ body: thumbPng, contentType: 'image/png' })
+    } else {
+      await fullGate
+      await route.fulfill({ body: fullPng, contentType: 'image/png' })
+    }
+  })
+
+  await page.goto('http://127.0.0.1:22307/')
+  const sideStatus = page.locator('aside .sideFoot .status')
+  const sideDocs = page.locator('aside .sideDocsLink')
+  await expect(sideDocs).toHaveAttribute('href', 'https://sophist.dev/docs/?lang=zh')
+  const statusBox = (await sideStatus.boundingBox())!
+  const docsBox = (await sideDocs.boundingBox())!
+  expect(docsBox.y).toBeGreaterThanOrEqual(statusBox.y + statusBox.height - 2)
+  expect(docsBox.width).toBeLessThan(96)
+  expect(
+    Math.abs(docsBox.x + docsBox.width / 2 - (statusBox.x + statusBox.width / 2)),
+  ).toBeLessThanOrEqual(4)
+
+  // 1) Sidebar 3 / 2 / 1 agent cluster footprint & dimensions.
+  for (const count of [3, 2, 1]) {
+    const pair = page.locator(`aside .pair[data-count="${count}"]`)
+    const box = await pair.boundingBox()
+    expect(box?.width).toBe(36)
+    expect(box?.height).toBe(36)
+  }
+  const triFirst = await page.locator('aside .pair[data-count="3"] svg').first().boundingBox()
+  expect(triFirst?.width).toBe(22)
+
+  // 2) Agent -> Agent message renders delivery ring on the RIGHT of bubble, no bottom status text.
+  const peerLine = page.locator('article.line.antigravity')
+  await expect(peerLine).not.toContainText('已提交')
+  const peerBubbleBox = (await peerLine.locator('.bubble').boundingBox())!
+  const peerRingBox = (await peerLine.locator('.deliveryBtn').boundingBox())!
+  expect(peerRingBox.x).toBeGreaterThan(peerBubbleBox.x + peerBubbleBox.width)
+  await peerLine.locator('.deliveryBtn').click()
+  const deliveryCard = page.getByRole('region', { name: '消息投递详情' })
+  await expect(deliveryCard).toContainText('DSH')
+  await expect(deliveryCard).toContainText('已提交')
+  await page.keyboard.press('Escape')
+
+  // 3) Agent -> User message has NO delivery ring and renders 58x58 square attachment thumbnail.
+  const toUserLine = page.locator('article.line.codex')
+  await expect(toUserLine.locator('.deliveryBtn')).toHaveCount(0)
+  const thumbBtn = toUserLine.locator('.attachThumb')
+  const thumbBox = (await thumbBtn.boundingBox())!
+  expect(thumbBox.width).toBe(58)
+  expect(thumbBox.height).toBe(58)
+
+  // 4) Progressive full-image preview: displays cached 1x1 thumbnail immediately, then upgrades to 2x2 full original.
+  await thumbBtn.click()
+  const viewerPane = page.locator('section.artifactPane.artifactViewer')
+  await expect(viewerPane.getByRole('button', { name: '返回', exact: true })).toHaveCount(0)
+  const viewerImg = viewerPane.locator('.artifactImageWrap img')
+  await expect(viewerImg).toBeVisible()
+  await expect.poll(() => viewerImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1)
+  await expect(viewerPane.locator('.artifactImgLoadingBadge')).toBeVisible()
+  releaseFull()
+  await expect.poll(() => viewerImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(2)
+  await expect(viewerPane.locator('.artifactImgLoadingBadge')).toHaveCount(0)
+  await viewerPane.getByRole('button', { name: '关闭', exact: true }).click()
+
+  // 5) Wide screen: Reader opens as right-side split pane; selection bubble stays hidden during pointer drag, then pops up after pointerup.
+  await peerLine.locator('.bubble').dblclick()
+  const readerPane = page.locator('section.artifactPane.messageReader')
+  await expect(readerPane).toBeVisible()
+  await expect(page.locator('dialog.messageReader[open]')).toHaveCount(0)
+  await expect(readerPane.getByRole('button', { name: '返回', exact: true })).toHaveCount(0)
+  const chatBox = (await page.locator('main.chat').boundingBox())!
+  const readerBox = (await readerPane.boundingBox())!
+  expect(readerBox.x).toBeGreaterThanOrEqual(chatBox.x + chatBox.width)
+  const readerText = readerPane.locator('.readerScroll .markdown p').first()
+  const pBox = (await readerText.boundingBox())!
+  await page.mouse.move(pBox.x + 12, pBox.y + 10)
+  await page.mouse.down()
+  await readerText.evaluate((el) => {
+    const r = document.createRange()
+    r.selectNodeContents(el.querySelector('[data-source]')!.firstChild!)
+    const s = getSelection()!
+    s.removeAllRanges()
+    s.addRange(r)
+  })
+  await page.waitForTimeout(220)
+  await expect(readerPane.locator('.notePopover')).toHaveCount(0)
+  await page.mouse.up()
+  await expect(readerPane.locator('.notePopover')).toBeVisible()
+
+  // 6) Timeline image click on ANOTHER message replaces the stack (depth = 1, no Back button).
+  await thumbBtn.click()
+  await expect(viewerPane).toBeVisible()
+  await expect(readerPane).toHaveCount(0)
+  await expect(viewerPane.getByRole('button', { name: '返回', exact: true })).toHaveCount(0)
+
+  // 7) Inspector Navigation Stack (wide split pane): Message Details -> click image inside -> Back returns to Message Details -> Close closes entire stack.
+  await toUserLine.locator('.bubble').dblclick()
+  await expect(readerPane).toContainText('Codex · 消息 #12')
+  await readerPane.locator('.attachThumb').click()
+  await expect(viewerPane).toBeVisible()
+  await expect(viewerPane.getByRole('button', { name: '返回', exact: true })).toBeVisible()
+  await viewerPane.getByRole('button', { name: '返回', exact: true }).click()
+  await expect(readerPane).toContainText('Codex · 消息 #12')
+  await expect(readerPane.getByRole('button', { name: '返回', exact: true })).toHaveCount(0)
+  await readerPane.locator('.attachThumb').click()
+  await expect(viewerPane.getByRole('button', { name: '返回', exact: true })).toBeVisible()
+  await viewerPane.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.locator('section.artifactPane')).toHaveCount(0)
+
+  // 8) Inspector Navigation Stack (narrow modal): single dialog with Back & Close-all.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await toUserLine.locator('.bubble').dblclick()
+  const modalReader = page.locator('dialog.messageReader[open]')
+  await expect(modalReader).toBeVisible()
+  await modalReader.locator('.attachThumb').click()
+  const modalViewer = page.locator('dialog.artifactViewer[open]')
+  await expect(modalViewer).toBeVisible()
+  await expect(page.locator('dialog[open]')).toHaveCount(1)
+  await expect(modalViewer.getByRole('button', { name: '返回', exact: true })).toBeVisible()
+  await modalViewer.getByRole('button', { name: '返回', exact: true }).click()
+  await expect(modalReader).toBeVisible()
+  await modalReader.locator('.attachThumb').click()
+  await modalViewer.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
+})
+
+test('本机 localhost 端口显式授权反代预览：不透明沙箱交互、ES Module / POST 转发、DOM 节点框选批注与归档回收', async ({
+  browser,
+}) => {
+  let count = 0
+  const localApp = createServer((req, res) => {
+    const u = new URL(req.url || '/', 'http://localhost')
+    if (u.pathname === '/app') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html>
+<html>
+<head>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <h1 id="headline">Localhost Live App</h1>
+  <p id="storage-status">pending</p>
+  <p id="hash-status">no-hash</p>
+  <button id="run-btn" class="cta" type="button">触发计数请求</button>
+  <output id="counter-out">计数: 0</output>
+  <a id="goto-next" href="/dir/next?step=2#review">进入下一步</a>
+</body>
+</html>`)
+      return
+    }
+    if (u.pathname === '/dir/next') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html>
+<html>
+<head><link rel="stylesheet" href="/app.css"></head>
+<body>
+  <h2 id="next-heading">/dir/next Order Review</h2>
+  <a id="back-app" href="/app?view=live#/orders/42">返回首页</a>
+</body>
+</html>`)
+      return
+    }
+    if (u.pathname === '/app.css') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
+      res.end('body { font-family: system-ui, sans-serif; padding: 18px; } .cta { padding: 8px 14px; }')
+      return
+    }
+    if (u.pathname === '/app.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
+      res.end(`import { step } from "/lib.js";
+localStorage.setItem("sw_demo", "ok");
+document.getElementById("storage-status").textContent = "storage:" + localStorage.getItem("sw_demo");
+document.getElementById("hash-status").textContent = "hash:" + (window.location.hash || "none");
+document.getElementById("run-btn").addEventListener("click", async () => {
+  const r = await fetch("/api/counter", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delta: step }),
+  });
+  const data = await r.json();
+  document.getElementById("counter-out").textContent = "计数: " + data.count;
+});`)
+      return
+    }
+    if (u.pathname === '/lib.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
+      res.end('export const step = 1;')
+      return
+    }
+    if (u.pathname === '/api/counter' && req.method === 'POST') {
+      let raw = ''
+      req.on('data', (chunk) => (raw += chunk))
+      req.on('end', () => {
+        const parsed = JSON.parse(raw || '{}')
+        count += Number(parsed.delta || 1)
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ count }))
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+  await new Promise<void>((resolve) => localApp.listen(0, '127.0.0.1', () => resolve()))
+  const port = (localApp.address() as AddressInfo).port
+  const previewHref = `http://localhost:${port}/app?view=live#/orders/42`
+
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1360, height: 860 } })
+  try {
+    await page.goto('http://127.0.0.1:22310/')
+    await page.getByLabel('登录邮箱').fill('demo@example.com')
+    await page.getByLabel('一次性登录码').fill('fixture-localhost-preview')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByLabel('消息正文')).toBeVisible()
+
+    const { nodes } = await (await page.request.get('http://127.0.0.1:22310/hub/me')).json()
+    const nodeBase = `http://127.0.0.1:22310/hub/nodes/${nodes[0].id}/api`
+    const roomsData = await (
+      await page.request.get(`${nodeBase}/rooms`, { headers: { 'X-StudioWire': '1' } })
+    ).json()
+    const roomId = roomsData.rooms[0].id
+
+    // 1) Before any agent message in the room mentions the port, /artifact blocks it with 403; node's own console port (22311) is also blocked 403.
+    const unauthorizedRes = await page.request.get(
+      `${nodeBase}/rooms/${roomId}/artifact?path=${encodeURIComponent(previewHref)}`,
+      { headers: { 'X-StudioWire': '1', 'Accept-Language': 'zh-CN' } },
+    )
+    expect(unauthorizedRes.status()).toBe(403)
+    expect((await unauthorizedRes.json()).error).toContain('未在当前活动工作室的 Agent 消息中授权')
+
+    const selfPortRes = await page.request.get(
+      `${nodeBase}/rooms/${roomId}/artifact?path=${encodeURIComponent('http://localhost:22311/')}`,
+      { headers: { 'X-StudioWire': '1', 'Accept-Language': 'zh-CN' } },
+    )
+    expect(selfPortRes.status()).toBe(403)
+    expect((await selfPortRes.json()).error).toContain('自身服务端口')
+
+    // User-only plain message mentioning the port STILL must NOT self-authorize it (403).
+    const composer = page.getByLabel('消息正文')
+    const firstPost = page.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.url().endsWith('/messages'),
+    )
+    await composer.fill(
+      `我先自己贴一下链接${previewHref}看看，文档（https://sophist.dev/docs），代码说明 \`/a/b/c\` 与 \`${previewHref}\``,
+    )
+    await composer.press('Enter')
+    await firstPost
+    const userFirstLine = page.locator('article.line.user').filter({ hasText: '我先自己贴一下链接' })
+    await expect(userFirstLine).toBeVisible()
+    // Bare http(s):// links right next to Chinese text/punctuation trim cleanly, while backticked `/a/b/c` and URLs stay literal inline code.
+    await expect(userFirstLine.locator('a.artifactLink')).toHaveText(previewHref)
+    await expect(userFirstLine.locator('a[target="_blank"]')).toHaveAttribute(
+      'href',
+      'https://sophist.dev/docs',
+    )
+    await expect(userFirstLine.locator('a > code')).toHaveCount(0)
+    const stillUnauthorized = await page.request.get(
+      `${nodeBase}/rooms/${roomId}/artifact?path=${encodeURIComponent(previewHref)}`,
+      { headers: { 'X-StudioWire': '1', 'Accept-Language': 'zh-CN' } },
+    )
+    expect(stillUnauthorized.status()).toBe(403)
+
+    // 2) Agent explicitly sends the localhost link -> now authorized! Click it to open in the right-side ArtifactViewer split pane.
+    const secondPost = page.waitForResponse(
+      (res) => res.request().method() === 'POST' && res.url().endsWith('/messages'),
+    )
+    await composer.fill(`请启动预览 [sim-preview:${previewHref}]`)
+    await composer.press('Enter')
+    await secondPost
+
+    const externalLink = page.locator('article.line.codex a', { hasText: 'https://sophist.dev/docs' })
+    await expect(externalLink).toHaveAttribute('target', '_blank')
+
+    const localLink = page.locator('article.line.codex a.artifactLink', { hasText: '打开本地应用' })
+    await expect(localLink).toBeVisible()
+    await localLink.click()
+
+    const viewer = page.locator('section.artifactPane.artifactViewer')
+    await expect(viewer).toBeVisible()
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    const moreMenu = viewer.locator('.inspectorMoreMenu')
+    await expect(moreMenu).toBeVisible()
+    await expect(moreMenu.getByRole('menuitem', { name: /停止预览/ })).toHaveCount(0)
+    await expect(moreMenu.getByRole('menuitem', { name: '刷新页面', exact: true })).toBeVisible()
+    await expect(moreMenu.getByRole('menuitem', { name: '复制地址', exact: true })).toBeVisible()
+    await expect(moreMenu.getByRole('menuitem', { name: '浏览器打开', exact: true })).toHaveAttribute(
+      'href',
+      new RegExp(`^/hub/preview/${nodes[0].id}/[a-f0-9]{48}/app\\?view=live#/orders/42$`),
+    )
+    // Verify all 3 menu option icons have identical size and labels are strictly left-aligned.
+    const iconSizes = await moreMenu.locator('.inspectorMoreIcon svg').evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect()
+        return { w: Math.round(r.width), h: Math.round(r.height) }
+      }),
+    )
+    expect(iconSizes).toEqual([
+      { w: 15, h: 15 },
+      { w: 15, h: 15 },
+      { w: 15, h: 15 },
+    ])
+    const labelXs = await moreMenu.locator('.inspectorMoreLabel').evaluateAll((els) =>
+      els.map((el) => Math.round(el.getBoundingClientRect().left)),
+    )
+    expect(new Set(labelXs).size).toBe(1)
+    await page.keyboard.press('Escape')
+    await expect(moreMenu).toHaveCount(0)
+
+    const iframeEl = viewer.locator('iframe.artifactFrame')
+    await expect(iframeEl).toHaveAttribute('sandbox', 'allow-scripts allow-forms')
+
+    const frame = viewer.frameLocator('iframe.artifactFrame')
+    await expect(frame.locator('#headline')).toHaveText('Localhost Live App')
+    await expect(frame.locator('#storage-status')).toHaveText('storage:ok')
+    await expect(frame.locator('#hash-status')).toHaveText('hash:#/orders/42')
+
+    // 3) Live interaction inside the opaque sandboxed iframe (POST /api/counter through Hub -> WSS Link -> Node -> 127.0.0.1).
+    await frame.locator('#run-btn').click()
+    await expect(frame.locator('#counter-out')).toHaveText('计数: 1')
+
+    // 4) Turn on Select region ("框选区域"), pick the button DOM node, save a comment, verify pin + frosted-glass quick capsule.
+    await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
+    await frame.locator('#run-btn').click()
+    const popover = viewer.locator('.notePopover')
+    await expect(popover).toBeVisible()
+    await popover.getByRole('button', { name: '评论', exact: true }).click()
+    await popover.getByPlaceholder('输入评论').fill('按钮改成主色调')
+    await popover.getByRole('button', { name: '保存评论', exact: true }).click()
+
+    await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
+    // Turn off regionMode so hovering pin triggers quick edit/delete capsule.
+    await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
+    const pin = frame.locator('.sw-pin').first()
+    await expect(pin).toHaveText('1')
+    await pin.hover()
+    await expect(viewer.locator('.commentQuickPill')).toBeVisible()
+
+    // 5) Navigate to subpage /dir/next?step=2#review inside the same preview iframe:
+    //    header/(i)-path/open-tab sync immediately, old /app pin is NOT drawn on /dir/next, and saving a comment binds target_path to /dir/next!
+    await frame.locator('#goto-next').click()
+    await expect(frame.locator('#next-heading')).toHaveText('/dir/next Order Review')
+    await expect(viewer.locator('header h2')).toHaveAttribute('title', `localhost:${port}/dir/next#review`)
+    await viewer.getByRole('button', { name: '文件与页面信息', exact: true }).click()
+    await expect(viewer.locator('.inspectorInfoPopover code')).toHaveText(
+      `http://localhost:${port}/dir/next?step=2#review`,
+    )
+    await page.keyboard.press('Escape')
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await expect(viewer.getByRole('menuitem', { name: '浏览器打开', exact: true })).toHaveAttribute(
+      'href',
+      new RegExp(`^/hub/preview/${nodes[0].id}/[a-f0-9]{48}/dir/next\\?step=2#review$`),
+    )
+    await page.keyboard.press('Escape')
+    await expect(frame.locator('.sw-pin')).toHaveCount(0)
+
+    await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
+    await expect(frame.locator('.sw-pin')).toHaveCount(0)
+    await frame.locator('#next-heading').click()
+    await expect(popover).toBeVisible()
+    await popover.getByRole('button', { name: '评论', exact: true }).click()
+    await popover.getByPlaceholder('输入评论').fill('二级页标题字号调小')
+    await popover.getByRole('button', { name: '保存评论', exact: true }).click()
+
+    await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
+    await expect(frame.locator('.sw-pin')).toHaveCount(1)
+    const nextArtifactJson = await (
+      await page.request.get(
+        `${nodeBase}/rooms/${roomId}/artifact?path=${encodeURIComponent(`http://localhost:${port}/dir/next?step=2#review`)}`,
+        { headers: { 'X-StudioWire': '1' } },
+      )
+    ).json()
+    expect(nextArtifactJson.comments).toHaveLength(1)
+    expect(nextArtifactJson.comments[0].target_path).toBe(
+      `http://localhost:${port}/dir/next?step=2#review`,
+    )
+    expect(nextArtifactJson.comments[0].quote).toBe('/dir/next Order Review')
+
+    // 6) Backend /preview/revoke immediately revokes the capability token (403);
+    //    re-opening mints a fresh token, and archiving the studio room also immediately revokes it (403).
+    const previewSrc = (await iframeEl.getAttribute('src'))!
+    expect((await page.request.get(`http://127.0.0.1:22310${previewSrc}`)).status()).toBe(200)
+    await viewer.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(page.locator('section.artifactPane')).toHaveCount(0)
+    const revokeRes = await page.request.post(`${nodeBase}/rooms/${roomId}/preview/revoke`, {
+      headers: { 'X-StudioWire': '1' },
+      data: { path: previewHref },
+    })
+    expect(revokeRes.status()).toBe(200)
+    const afterExplicitStop = await page.request.get(`http://127.0.0.1:22310${previewSrc}`)
+    expect(afterExplicitStop.status()).toBe(403)
+
+    // Re-opening from the active studio message mints a fresh token, and archiving the studio room also immediately revokes it (403).
+    await localLink.click()
+    await expect(viewer).toBeVisible()
+    const freshPreviewSrc = (await viewer.locator('iframe.artifactFrame').getAttribute('src'))!
+    expect(freshPreviewSrc).not.toBe(previewSrc)
+    await viewer.getByRole('button', { name: '关闭', exact: true }).click()
+    const archiveRes = await page.request.post(`${nodeBase}/rooms/${roomId}/archive`, {
+      headers: { 'X-StudioWire': '1' },
+      data: {},
+    })
+    expect(archiveRes.status()).toBe(200)
+    const afterArchive = await page.request.get(`http://127.0.0.1:22310${freshPreviewSrc}`)
+    expect(afterArchive.status()).toBe(403)
+  } finally {
+    await page.close()
+    await new Promise<void>((resolve) => localApp.close(() => resolve()))
+  }
+})
+
+test('长消息、Markdown/源码与 HTML 预览滚动到底部添加评论后保持当前滚动位置不跳回顶部（宽屏与移动端）', async ({
+  page,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sw-scroll-keep-'))
+  const longMd = join(dir, 'long-doc.md')
+  const longHtml = join(dir, 'long-page.html')
+  writeFileSync(
+    longMd,
+    Array.from({ length: 70 }, (_, i) => `## 章节 ${i + 1}\n\n这是第 ${i + 1} 节长文档段落内容，用于验证滚动到底部发评论不跳回顶部。`).join('\n\n') + '\n',
+  )
+  writeFileSync(
+    longHtml,
+    [
+      '<!doctype html><html><head><style>body{font-family:sans-serif;padding:20px}section{margin:24px 0;padding:18px;border:1px solid #ccc;border-radius:10px}</style></head><body>',
+      ...Array.from(
+        { length: 45 },
+        (_, i) => `<section id="sec-${i + 1}"><h3>HTML 区块 ${i + 1}</h3><p>网页底部锚点段落 ${i + 1}</p></section>`,
+      ),
+      '</body></html>',
+    ].join('\n'),
+  )
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto('http://127.0.0.1:22310/')
+    await page.getByLabel('登录邮箱').fill('demo@example.com')
+    await page.getByLabel('一次性登录码').fill('fixture-scroll-preserve')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByRole('button', { name: '创建工作室' })).toBeVisible()
+    const { nodes } = await (await page.request.get('http://127.0.0.1:22310/hub/me')).json()
+    const createRes = await page.request.post(
+      `http://127.0.0.1:22310/hub/nodes/${nodes[0].id}/api/rooms`,
+      {
+        headers: { 'X-StudioWire': '1' },
+        data: { name: 'scroll studio', members: { codex: { session_id: 'mini-c1' } } },
+      },
+    )
+    expect(createRes.status()).toBe(200)
+    await page.reload()
+    const input = page.getByLabel('消息正文')
+    await expect(input).toBeVisible()
+
+    const longBody = [
+      `附件：[长文档](file://${longMd}) · [长网页](file://${longHtml})`,
+      ...Array.from({ length: 65 }, (_, i) => `第 ${i + 1} 段：长消息滚动验证内容节点段落编号 P-${i + 1}。`),
+    ].join('\n\n')
+    await input.fill(longBody)
+    await input.press('Enter')
+
+    const bubble = page.locator('.bubble').filter({ hasText: 'P-65' }).last()
+    await expect(bubble).toBeVisible()
+
+    async function selectQuoteIn(root: ReturnType<typeof page.locator>, quote: string) {
+      await root.evaluate((el, q) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        let n: Node | null
+        while ((n = walker.nextNode())) {
+          const idx = n.nodeValue?.indexOf(q) ?? -1
+          if (idx >= 0) {
+            const range = document.createRange()
+            range.setStart(n, idx)
+            range.setEnd(n, idx + q.length)
+            const s = getSelection()!
+            s.removeAllRanges()
+            s.addRange(range)
+            document.dispatchEvent(new Event('selectionchange'))
+            return
+          }
+        }
+        throw new Error('quote not found: ' + q)
+      }, quote)
+    }
+
+    // 1) Long message Reader on wide desktop split-pane: scroll to bottom -> save comment -> scrollTop preserved!
+    await bubble.dblclick()
+    const readerPane = page.locator('section.artifactPane.messageReader')
+    await expect(readerPane).toBeVisible()
+    const readerScroll = readerPane.locator('.readerScroll')
+    const desktopBottomScroll = await readerScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      return el.scrollTop
+    })
+    expect(desktopBottomScroll).toBeGreaterThan(500)
+    await selectQuoteIn(readerScroll, 'P-64')
+    await readerPane.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    expect(Math.abs((await readerScroll.evaluate((el) => el.scrollTop)) - desktopBottomScroll)).toBeLessThanOrEqual(4)
+    await readerPane.getByLabel('输入评论').fill('底部第 64 段批注')
+    await readerPane.getByRole('button', { name: '保存评论' }).click()
+    await expect(readerPane.getByLabel('输入评论')).toHaveCount(0)
+    await expect(readerPane.locator('.dockCountBadge')).toHaveText('1')
+    expect(Math.abs((await readerScroll.evaluate((el) => el.scrollTop)) - desktopBottomScroll)).toBeLessThanOrEqual(4)
+
+    // 2) Long message Reader on mobile narrow viewport (modal dialog): scroll to bottom -> save comment -> scrollTop preserved!
+    await page.setViewportSize({ width: 390, height: 844 })
+    const modalReader = page.locator('dialog.messageReader[open]')
+    await expect(modalReader).toBeVisible()
+    const modalReaderScroll = modalReader.locator('.readerScroll')
+    const mobileBottomScroll = await modalReaderScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      return el.scrollTop
+    })
+    expect(mobileBottomScroll).toBeGreaterThan(500)
+    await selectQuoteIn(modalReaderScroll, 'P-65')
+    await modalReader.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await modalReader.getByLabel('输入评论').fill('移动端底部第 65 段批注')
+    await modalReader.getByRole('button', { name: '保存评论' }).click()
+    await expect(modalReader.getByLabel('输入评论')).toHaveCount(0)
+    await expect(modalReader.locator('.dockCountBadge')).toHaveText('2')
+    expect(Math.abs((await modalReaderScroll.evaluate((el) => el.scrollTop)) - mobileBottomScroll)).toBeLessThanOrEqual(4)
+    await modalReader.getByRole('button', { name: '关闭', exact: true }).click()
+
+    // 3) Long Markdown preview & Source view on mobile modal: scroll to bottom -> save comment -> scrollTop preserved!
+    await bubble.getByRole('link', { name: '长文档' }).click()
+    const modalViewer = page.locator('dialog.artifactViewer[open]')
+    await expect(modalViewer).toBeVisible()
+    const mdScroll = modalViewer.locator('.artifactMarkdownScroll')
+    await expect(mdScroll).toContainText('章节 70')
+    const mdBottomScroll = await mdScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      return el.scrollTop
+    })
+    expect(mdBottomScroll).toBeGreaterThan(500)
+    await selectQuoteIn(mdScroll, '第 70 节长文档段落内容')
+    await modalViewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await modalViewer.getByLabel('输入评论').fill('Markdown 预览底部批注')
+    await modalViewer.getByRole('button', { name: '保存评论' }).click()
+    await expect(modalViewer.getByLabel('输入评论')).toHaveCount(0)
+    expect(Math.abs((await mdScroll.evaluate((el) => el.scrollTop)) - mdBottomScroll)).toBeLessThanOrEqual(4)
+
+    await modalViewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await modalViewer.getByRole('menuitem', { name: '查看源码', exact: true }).click()
+    const srcScroll = modalViewer.locator('.artifactSource')
+    await expect(srcScroll).toContainText('章节 70')
+    const srcBottomScroll = await srcScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      return el.scrollTop
+    })
+    expect(srcBottomScroll).toBeGreaterThan(500)
+    await selectQuoteIn(srcScroll, '章节 69')
+    await modalViewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await modalViewer.getByLabel('输入评论').fill('源码视图底部批注')
+    await modalViewer.getByRole('button', { name: '保存评论' }).click()
+    await expect(modalViewer.getByLabel('输入评论')).toHaveCount(0)
+    expect(Math.abs((await srcScroll.evaluate((el) => el.scrollTop)) - srcBottomScroll)).toBeLessThanOrEqual(4)
+    await modalViewer.getByRole('button', { name: '关闭', exact: true }).click()
+
+    // 4) Long HTML preview: scroll iframe to bottom -> text comment AND region comment both keep iframe window.scrollY intact!
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await bubble.getByRole('link', { name: '长网页' }).click()
+    const htmlViewer = page.locator('section.artifactPane.artifactViewer')
+    await expect(htmlViewer).toBeVisible()
+    const frame = htmlViewer.frameLocator('iframe.artifactFrame')
+    await expect(frame.locator('#sec-45')).toBeVisible()
+    const sec45 = await frame.locator('#sec-45 p').elementHandle()
+    const htmlBottomScroll = await sec45!.evaluate((el) => {
+      window.scrollTo(0, document.documentElement.scrollHeight)
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const s = getSelection()!
+      s.removeAllRanges()
+      s.addRange(range)
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+      return window.scrollY
+    })
+    expect(htmlBottomScroll).toBeGreaterThan(500)
+    await htmlViewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await htmlViewer.getByLabel('输入评论').fill('HTML 底部文字批注')
+    await htmlViewer.getByRole('button', { name: '保存评论' }).click()
+    await expect(htmlViewer.getByLabel('输入评论')).toHaveCount(0)
+    await expect(frame.locator('.sw-pin')).toHaveCount(1)
+    const afterTextScrollY = await sec45!.evaluate(() => window.scrollY)
+    expect(Math.abs(afterTextScrollY - htmlBottomScroll)).toBeLessThanOrEqual(4)
+
+    await htmlViewer.getByRole('button', { name: '框选区域', exact: true }).click()
+    await frame.locator('#sec-44').click()
+    await htmlViewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    await htmlViewer.getByLabel('输入评论').fill('HTML 底部区块批注')
+    await htmlViewer.getByRole('button', { name: '保存评论' }).click()
+    await expect(htmlViewer.getByLabel('输入评论')).toHaveCount(0)
+    await expect(frame.locator('.sw-pin')).toHaveCount(2)
+    const afterRegionScrollY = await sec45!.evaluate(() => window.scrollY)
+    expect(Math.abs(afterRegionScrollY - htmlBottomScroll)).toBeLessThanOrEqual(4)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -29,7 +29,7 @@ function normalize(text: string) {
   )
 }
 
-function prepare(text: string) {
+export function prepareMarkdown(text: string) {
   if (!/\$\$|\\\[|\$\d/.test(text)) return text
   if (!/[`~]|^ {4}/m.test(text)) return normalize(text)
   let end = 0
@@ -140,11 +140,158 @@ export function markdownUrlTransform(value: string): string {
 const domainLikeFirstSegment =
   /^(?:localhost(?::\d+)?|[a-z0-9-]+\.(?:com|org|net|dev|io|app|ai|edu|gov|co|me|cc|cn|uk|de|jp))$/i
 
-// Recognizes file URLs, absolute local paths, home-relative paths and project
-// relative file links in agent Markdown without turning web URLs into artifacts.
+export function isLocalhostPreviewUrl(value: string): boolean {
+  return /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d{4,5}(?:[/?#]|$)/i.test(
+    String(value || '').trim(),
+  )
+}
+
+function parseLocalhostPreviewHref(raw: string): LocalArtifactHref | null {
+  if (!/^http:\/\//i.test(raw)) return null
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' || url.username || url.password) return null
+  const host = url.hostname.toLowerCase()
+  if (host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]') return null
+  const port = Number(url.port)
+  if (!url.port || !Number.isInteger(port) || port < 1024 || port > 65535 || port === 12307) {
+    return null
+  }
+  if (typeof window !== 'undefined' && window.location.protocol === 'http:') {
+    const selfHost = window.location.hostname.toLowerCase()
+    const selfLoopback =
+      selfHost === 'localhost' || selfHost === '127.0.0.1' || selfHost === '[::1]'
+    if (selfLoopback && window.location.port === url.port) return null
+  }
+  return { path: url.toString() }
+}
+
+// Trim trailing CJK text/punctuation and unbalanced closing brackets that
+// remark-gfm's literal autolinker swallows when URLs appear inside Chinese prose.
+function trimGfmAutolinkUrl(raw: string): string {
+  const m = /^https?:\/\/[\x21-\x7e]+/i.exec(raw)
+  if (!m) return ''
+  let out = m[0].replace(/[`"'<>].*$/, '')
+  const pairs: [string, string][] = [
+    ['(', ')'],
+    ['[', ']'],
+    ['{', '}'],
+  ]
+  let changed = true
+  while (changed && out.length > 1) {
+    changed = false
+    const trimmed = out.replace(/[.,;!?]+$/, '')
+    if (trimmed !== out) {
+      out = trimmed
+      changed = true
+      continue
+    }
+    if (out.endsWith(':') && !/:\d+$/.test(out)) {
+      out = out.slice(0, -1)
+      changed = true
+      continue
+    }
+    for (const [openCh, closeCh] of pairs) {
+      if (out.endsWith(closeCh)) {
+        let opens = 0
+        let closes = 0
+        for (const ch of out) {
+          if (ch === openCh) opens++
+          else if (ch === closeCh) closes++
+        }
+        if (closes > opens) {
+          out = out.slice(0, -1)
+          changed = true
+          break
+        }
+      }
+    }
+  }
+  return out
+}
+
+function splitBareHttpText(text: string): any[] {
+  const re = /https?:\/\/[\x21-\x7e]+/gi
+  let cursor = 0
+  const nodes: any[] = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    const idx = m.index
+    if (idx > 0 && /[A-Za-z0-9+.-]/.test(text[idx - 1])) continue
+    const clean = trimGfmAutolinkUrl(text.slice(idx))
+    if (!clean) continue
+    if (idx > cursor) nodes.push({ type: 'text', value: text.slice(cursor, idx) })
+    nodes.push({
+      type: 'link',
+      url: clean,
+      children: [{ type: 'text', value: clean }],
+    })
+    cursor = idx + clean.length
+    re.lastIndex = cursor
+  }
+  if (!nodes.length) return [{ type: 'text', value: text }]
+  if (cursor < text.length) nodes.push({ type: 'text', value: text.slice(cursor) })
+  return nodes
+}
+
+export function remarkAutoLinks() {
+  return (tree: any) => {
+    function walkParent(parent: any) {
+      if (!parent?.children || !Array.isArray(parent.children)) return
+      if (
+        parent.type === 'code' ||
+        parent.type === 'html' ||
+        parent.type === 'math' ||
+        parent.type === 'inlineMath'
+      ) {
+        return
+      }
+      for (let i = 0; i < parent.children.length; i++) {
+        const child = parent.children[i]
+        if (!child) continue
+        if (child.type === 'link') {
+          if (
+            child.children?.length === 1 &&
+            child.children[0].type === 'text' &&
+            child.children[0].value === child.url &&
+            /^https?:\/\//i.test(child.url)
+          ) {
+            const clean = trimGfmAutolinkUrl(child.url)
+            if (clean && clean.length < child.url.length) {
+              const tailNodes = splitBareHttpText(child.url.slice(clean.length))
+              parent.children.splice(
+                i,
+                1,
+                {
+                  type: 'link',
+                  url: clean,
+                  children: [{ type: 'text', value: clean }],
+                },
+                ...tailNodes,
+              )
+              i += tailNodes.length
+            }
+          }
+          continue
+        }
+        walkParent(child)
+      }
+    }
+    walkParent(tree)
+  }
+}
+
+// Recognizes room-authorized localhost HTTP preview URLs, file URLs, absolute
+// local paths, home-relative paths and project-relative file links.
 export function parseLocalArtifactHref(rawHref: string): LocalArtifactHref | null {
   let raw = String(rawHref || '').trim()
   if (!raw) return null
+  const localhostHref = parseLocalhostPreviewHref(raw)
+  if (localhostHref) return localhostHref
   let path = ''
   let hash = ''
   if (/^file:\/\//i.test(raw)) {
@@ -196,9 +343,47 @@ export function parseLocalArtifactHref(rawHref: string): LocalArtifactHref | nul
   return { path, ...(line !== undefined ? { line } : {}), ...(endLine !== undefined ? { endLine } : {}) }
 }
 
+export type QuoteMark = { id: number; quote: string }
+
+const hastBlockTags = new Set([
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'tr',
+  'td',
+  'th',
+  'pre',
+  'blockquote',
+  'hr',
+  'div',
+  'section',
+  'ul',
+  'ol',
+  'table',
+])
+
 // Match rendered runs within their Markdown source positions. Math normalization
 // may insert newlines or replace delimiters, so keep a map back to the original.
-function annotate(source: string, prepared: string, marks: MarkRange[]) {
+export function rehypeMarkdownMarks(
+  source: string,
+  prepared: string,
+  marks: MarkRange[],
+  opts?: {
+    sourceAttr?: string
+    notesAttr?: string
+    markClass?: string
+    quoteMarks?: QuoteMark[]
+  },
+) {
+  const sourceAttr = opts?.sourceAttr || 'data-source'
+  const notesAttr = opts?.notesAttr || 'data-notes'
+  const markClass = opts?.markClass
+  const quoteMarks = opts?.quoteMarks
   return () => (tree: any) => {
     const positions: number[] = []
     let original = 0
@@ -251,13 +436,157 @@ function annotate(source: string, prepared: string, marks: MarkRange[]) {
         const pieces = segments(content, offset, marks).map(({ start, ids, value }) => ({
           type: 'element',
           tagName: ids ? 'mark' : 'span',
-          properties: { 'data-source': start, 'data-notes': ids },
+          properties: {
+            [sourceAttr]: start,
+            ...(ids
+              ? {
+                  [notesAttr]: ids,
+                  ...(markClass ? { className: markClass } : {}),
+                }
+              : {}),
+          },
           children: [{ type: 'text', value }],
         }))
         return content.length === value.length ? pieces : [...pieces, { type: 'text', value: '\n' }]
       })
     }
     walk(tree)
+
+    if (!quoteMarks?.length) return
+
+    type VisibleLeaf = {
+      parent: any
+      index: number
+      text: string
+      vStart: number
+      vEnd: number
+      sourceStart?: number
+      existingIds: number[]
+    }
+    let visibleBuf = ''
+    const leaves: VisibleLeaf[] = []
+    function collectVisible(node: any): void {
+      if (!node?.children || node.properties?.className?.includes?.('katex')) return
+      if (node.tagName && hastBlockTags.has(node.tagName) && visibleBuf.length > 0 && !visibleBuf.endsWith('\n')) {
+        visibleBuf += '\n'
+      }
+      for (let idx = 0; idx < node.children.length; idx++) {
+        const child = node.children[idx]
+        if (!child) continue
+        if (child.type === 'element' && child.tagName === 'br') {
+          visibleBuf += '\n'
+          continue
+        }
+        if (
+          child.type === 'element' &&
+          (child.tagName === 'span' || child.tagName === 'mark') &&
+          child.properties &&
+          sourceAttr in child.properties &&
+          child.children?.length === 1 &&
+          child.children[0].type === 'text'
+        ) {
+          const text: string = child.children[0].value || ''
+          if (!text.length) continue
+          const vStart = visibleBuf.length
+          visibleBuf += text
+          const rawNotes = child.properties[notesAttr]
+          const existingIds = rawNotes
+            ? String(rawNotes)
+                .split(' ')
+                .map(Number)
+                .filter(Number.isFinite)
+            : []
+          leaves.push({
+            parent: node,
+            index: idx,
+            text,
+            vStart,
+            vEnd: visibleBuf.length,
+            sourceStart: Number(child.properties[sourceAttr]),
+            existingIds,
+          })
+          continue
+        }
+        if (child.type === 'text') {
+          const text: string = child.value || ''
+          if (!text.length) continue
+          const vStart = visibleBuf.length
+          visibleBuf += text
+          leaves.push({
+            parent: node,
+            index: idx,
+            text,
+            vStart,
+            vEnd: visibleBuf.length,
+            existingIds: [],
+          })
+          continue
+        }
+        collectVisible(child)
+      }
+      if (node.tagName && hastBlockTags.has(node.tagName) && visibleBuf.length > 0 && !visibleBuf.endsWith('\n')) {
+        visibleBuf += '\n'
+      }
+    }
+    collectVisible(tree)
+
+    const vRanges: MarkRange[] = []
+    for (const qm of quoteMarks) {
+      const parts = qm.quote.trim().split(/\s+/).filter(Boolean)
+      if (!parts.length) continue
+      const re = new RegExp(
+        parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'),
+      )
+      const m = re.exec(visibleBuf)
+      if (m && m[0].length > 0) {
+        vRanges.push({ id: qm.id, start: m.index, end: m.index + m[0].length })
+      }
+    }
+    if (!vRanges.length) return
+
+    for (let li = leaves.length - 1; li >= 0; li--) {
+      const leaf = leaves[li]
+      const rel = vRanges.filter((r) => r.start < leaf.vEnd && r.end > leaf.vStart)
+      if (!rel.length) continue
+      const stops = new Set([leaf.vStart, leaf.vEnd])
+      for (const r of rel) {
+        stops.add(Math.max(leaf.vStart, r.start))
+        stops.add(Math.min(leaf.vEnd, r.end))
+      }
+      const sorted = [...stops].sort((a, b) => a - b)
+      const pieces = sorted.slice(1).map((segEnd, si) => {
+        const segStart = sorted[si]
+        const addedIds = rel
+          .filter((r) => r.start <= segStart && r.end > segStart)
+          .map((r) => r.id)
+        const merged: number[] = []
+        for (const id of [...leaf.existingIds, ...addedIds]) {
+          if (!merged.includes(id)) merged.push(id)
+        }
+        const idsStr = merged.length ? merged.join(' ') : undefined
+        const segValue = leaf.text.slice(segStart - leaf.vStart, segEnd - leaf.vStart)
+        if (!idsStr && leaf.sourceStart === undefined) {
+          return { type: 'text', value: segValue }
+        }
+        return {
+          type: 'element',
+          tagName: idsStr ? 'mark' : 'span',
+          properties: {
+            ...(leaf.sourceStart !== undefined
+              ? { [sourceAttr]: leaf.sourceStart + (segStart - leaf.vStart) }
+              : {}),
+            ...(idsStr
+              ? {
+                  [notesAttr]: idsStr,
+                  ...(markClass ? { className: markClass } : {}),
+                }
+              : {}),
+          },
+          children: [{ type: 'text', value: segValue }],
+        }
+      })
+      leaf.parent.children.splice(leaf.index, 1, ...pieces)
+    }
   }
 }
 
@@ -317,7 +646,7 @@ export const MessageBody = memo(
             latestRef.current
           if (src && backend && roomId && open) {
             const local = parseLocalArtifactHref(src)
-            if (local) {
+            if (local && !isLocalhostPreviewUrl(local.path)) {
               return (
                 <InlineArtifactImage
                   backend={backend}
@@ -380,14 +709,14 @@ export const MessageBody = memo(
           )}
         </div>
       )
-    const prepared = prepare(text)
+    const prepared = prepareMarkdown(text)
     return (
       <Markdown
         urlTransform={markdownUrlTransform}
-        remarkPlugins={[gfm, math, remarkMentions]}
+        remarkPlugins={[gfm, remarkAutoLinks, math, remarkMentions]}
         rehypePlugins={[
           [katex, { trust: false, maxSize: 20, maxExpand: 1000, strict: 'ignore' }],
-          ...(marks?.length ? [annotate(text, prepared, marks)] : marks ? [annotate(text, prepared, marks)] : []),
+          ...(marks ? [rehypeMarkdownMarks(text, prepared, marks)] : []),
         ]}
         skipHtml
         components={components}

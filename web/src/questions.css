@@ -130,8 +130,10 @@
   border: 2px solid #e59400;
 }
 .askAgent .avatar {
-  width: 23px;
-  height: 23px;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  border: 1.3px solid var(--ink);
 }
 .askAgent::after {
   margin: -3px;

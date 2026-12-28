@@ -1,12 +1,20 @@
 import { t, locale } from './i18n'
 import { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Archive, ChevronDown, CircleHelp, Menu, Plus, Trash2, Waypoints, X } from 'lucide-react'
+import {
+  Archive,
+  ArrowUpRight,
+  ChevronDown,
+  Menu,
+  Plus,
+  Trash2,
+  Waypoints,
+  X,
+} from 'lucide-react'
 import {
   api,
   ApiError,
   Avatar,
-  CopyText,
   Mark,
   Modal,
   roomAgents,
@@ -40,41 +48,8 @@ import { HubRoot, HubDashboard, NodeDialog, SwitchNode, type Cloud } from './Hub
 document.documentElement.lang = locale
 document.title = t('document_title')
 
-function Guide({ close }: { close: () => void }) {
-  return (
-    <Modal title={t('collaborate')} close={close}>
-      <div className="guide">
-        <p>{t('guide_intro')}</p>
-        <h3>
-          <Avatar who="codex" />
-          Codex
-        </h3>
-        <p>{t('guide_codex')}</p>
-        {[
-          'studiowire peers',
-          "studiowire send --to user -- '" + t('guide_done') + "'",
-          "studiowire send -- '" + t('guide_review') + "'",
-        ].map((s) => (
-          <div key={s} className="snippet">
-            <code>{s}</code>
-            <CopyText text={s} />
-          </div>
-        ))}
-        <h3>
-          <Avatar who="antigravity" />
-          Antigravity
-        </h3>
-        <p>{t('guide_agy')}</p>
-        <h3>
-          <Avatar who="dsh" />
-          DSH
-        </h3>
-        <p>{t('guide_dsh')}</p>
-        <p>{t('guide_status')}</p>
-      </div>
-    </Modal>
-  )
-}
+const docsHref =
+  locale === 'zh-CN' ? 'https://sophist.dev/docs/?lang=zh' : 'https://sophist.dev/docs/?lang=en'
 
 type NodeView = {
   backendId: string
@@ -105,7 +80,6 @@ function App({ cloud }: { cloud?: Cloud }) {
   const [seenMap, setSeenMap] = useState<SeenMap>(loadSeenMap)
   const [view, setView] = useState<NodeView>()
   const [createModal, setCreateModal] = useState<null | { room?: Room }>(null)
-  const [guide, setGuide] = useState(false)
   const [menu, setMenu] = useState(false)
   const [archive, toggleArchive] = useState(false)
   const [nodeModal, setNodeModal] = useState<null | { edit?: Backend }>(null)
@@ -399,6 +373,7 @@ function App({ cloud }: { cloud?: Cloud }) {
   }
 
   function roomButton(r: Room) {
+    const present = roomAgents(r)
     const subtitle = roomSubtitle(r)
     const showProject = dashboard || subtitle.trim().toLowerCase() !== r.name.trim().toLowerCase()
     const nodeSeen = active ? seenMap[active.id] : undefined
@@ -415,8 +390,8 @@ function App({ cloud }: { cloud?: Cloud }) {
         title={showProject ? r.name + ' · ' + subtitle : r.name}
         onClick={() => selectRoom(r)}
       >
-        <span className="pair">
-          {roomAgents(r).map((a) => (
+        <span className="pair" data-count={present.length}>
+          {present.map((a) => (
             <Avatar who={a} key={a} />
           ))}
         </span>
@@ -518,16 +493,6 @@ function App({ cloud }: { cloud?: Cloud }) {
             </button>
             {roomList}
             <div className="sideFoot">
-              <button
-                className="bare"
-                onClick={() => {
-                  setMenu(false)
-                  setGuide(true)
-                }}
-              >
-                <CircleHelp size={17} />
-                {t('guide')}
-              </button>
               <div className="status">
                 {cloud ? (
                   <SwitchNode
@@ -558,6 +523,16 @@ function App({ cloud }: { cloud?: Cloud }) {
                   </span>
                 )}
               </div>
+              <a
+                className="sideDocsLink"
+                href={docsHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setMenu(false)}
+              >
+                {t('guide')}
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </a>
             </div>
           </aside>
           {current ? (
@@ -641,7 +616,6 @@ function App({ cloud }: { cloud?: Cloud }) {
           }}
         />
       )}
-      {guide && <Guide close={() => setGuide(false)} />}
       {deleteTarget && (
         <Modal
           title={t('delete_studio')}

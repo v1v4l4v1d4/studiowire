@@ -9,6 +9,75 @@
 .markdown mark[data-notes]:hover {
   background: var(--sun);
 }
+.commentQuickPill {
+  position: fixed;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px;
+  gap: 2px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(10px) saturate(1.45);
+  -webkit-backdrop-filter: blur(10px) saturate(1.45);
+  border: 1px solid rgba(36, 34, 44, 0.13);
+  box-shadow:
+    0 4px 12px rgba(36, 34, 44, 0.10),
+    0 1px 2px rgba(36, 34, 44, 0.06),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.92);
+  animation: swQuickPillIn 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes swQuickPillIn {
+  from {
+    opacity: 0;
+    transform: translateY(2px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.commentQuickBtn {
+  position: relative;
+  width: 25px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6.5px;
+  background: transparent;
+  color: #464054;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+.commentQuickBtn + .commentQuickBtn::before {
+  content: '';
+  position: absolute;
+  left: -1.5px;
+  top: 5px;
+  bottom: 5px;
+  width: 1px;
+  background: rgba(36, 34, 44, 0.10);
+  pointer-events: none;
+}
+.commentQuickBtn:hover:not(:disabled),
+.commentQuickBtn:focus-visible {
+  background: rgba(36, 34, 44, 0.08);
+  color: var(--ink);
+}
+.commentQuickBtn.danger:hover:not(:disabled),
+.commentQuickBtn.danger:focus-visible {
+  background: rgba(217, 72, 43, 0.12);
+  color: #c93b20;
+}
+.commentQuickBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .noteChip {
   border: 1px solid #d2a327;
   color: #5e4504;
@@ -21,9 +90,6 @@
 }
 .noteChip.draftNote {
   margin-bottom: 7px;
-}
-.bubble .noteChip:not(:first-child) {
-  margin-top: 7px;
 }
 .bubble .noteChip:hover,
 .noteChip.draftNote:hover {
@@ -41,6 +107,9 @@ dialog.messageReader {
   overflow: visible;
   width: min(850px, 96vw);
 }
+section.artifactPane.messageReader {
+  min-width: 0;
+}
 .messageReader > .modal {
   display: flex;
   flex-direction: column;
@@ -48,16 +117,57 @@ dialog.messageReader {
   min-height: min(54dvh, 430px);
   padding-bottom: 12px;
 }
+section.artifactPane.messageReader > .modal {
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+}
+section.artifactPane.messageReader > .modal > header h2 {
+  font-size: 18px;
+  letter-spacing: -0.2px;
+}
 .messageReader > .modal > header {
   flex: none;
 }
 .readerActions,
-.noteActions,
-.notePopover:not(.writing) {
+.noteActions {
   display: flex;
   align-items: center;
   gap: 14px;
   font-size: 13px;
+}
+.notePopover:not(.writing) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  width: max-content;
+}
+.floatActionBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.floatActionBtn:hover {
+  background: #f3f1f8;
+}
+.floatActionBtn + .floatActionBtn::before {
+  content: '';
+  position: absolute;
+  left: -1.5px;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: #e6e3ee;
+  pointer-events: none;
 }
 .readerActions {
   padding: 8px 0 12px;
@@ -70,13 +180,292 @@ dialog.messageReader {
   margin-left: auto;
   font-size: 12px;
 }
+.readerStage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .readerScroll {
   overflow: auto;
   flex: 1 1 auto;
   min-height: 0;
   overflow-wrap: anywhere;
-  padding: 18px 6px 16px 0;
+  padding: 14px 6px 24px 0;
   overscroll-behavior: contain;
+}
+
+/* Unified single-row Inspector Header: Title + (i) + >=24px min safety gap + [...] + [X] */
+header.inspectorHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #00000018;
+}
+.inspectorLeadSlot {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 24px; /* Hard minimum safety gap (>=24px) before right actions */
+}
+h2.inspectorTitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inspectorAnchorWrap {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.inspectorInfoBtn.icon {
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+  border-radius: 999px;
+  color: var(--muted);
+}
+.inspectorInfoBtn.icon:hover,
+.inspectorInfoBtn.icon.active {
+  background: #f0ecf9;
+  color: var(--ink);
+}
+.inspectorRightBtns {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.inspectorMoreBtn.icon.active {
+  background: #f0ecf9;
+}
+.inspectorInfoPopover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(320px, calc(100vw - 28px));
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1.5px solid var(--ink);
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 2.5px 3.5px 0 var(--ink);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.inspectorInfoPopover::before {
+  content: '';
+  position: absolute;
+  top: -5.5px;
+  left: var(--info-arrow-x, 13px);
+  width: 9px;
+  height: 9px;
+  background: rgba(255, 255, 255, 0.98);
+  border-top: 1.5px solid var(--ink);
+  border-left: 1.5px solid var(--ink);
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+.inspectorInfoPath {
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px dashed #ccc6b9;
+  background: #f6f4ee;
+  cursor: pointer;
+}
+.inspectorInfoPath:hover {
+  background: #efeae0;
+  border-color: var(--ink);
+}
+.inspectorInfoPath code {
+  display: block;
+  background: none;
+  padding: 0;
+  color: #2e2a38;
+  font: 11.5px/1.48 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.inspectorInfoMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.inspectorCopyHint {
+  font-weight: 650;
+  color: #5b5568;
+  white-space: nowrap;
+}
+.inspectorCopyHint.copied {
+  color: #0b7a5c;
+  font-weight: 750;
+}
+.inspectorMoreMenu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 158px;
+  padding: 5px;
+  border-radius: 13px;
+  border: 1.5px solid var(--ink);
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 2.5px 3.5px 0 var(--ink);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.inspectorMoreItem,
+a.inspectorMoreItem {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-align: left;
+}
+.inspectorMoreIcon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.inspectorMoreIcon svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.inspectorMoreLabel {
+  flex: 1 1 auto;
+  text-align: left;
+}
+.inspectorMoreItem:hover:not(:disabled),
+a.inspectorMoreItem:hover {
+  background: #f4f1fa;
+}
+.inspectorMoreItem:disabled {
+  opacity: 0.45;
+}
+
+/* Bottom-Right Vertical Pure-Icon Floating Capsule (44px wide for badge room) */
+.inspectorFloatDock {
+  position: absolute;
+  right: 14px;
+  bottom: 16px;
+  z-index: 15;
+  width: 44px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1.5px solid var(--ink);
+  box-shadow: 2px 3px 0 var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.dockIconBtn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+}
+.dockIconBtn:hover {
+  background: #f3f0fa;
+}
+.dockIconBtn.active {
+  background: #e4daff;
+}
+@media (hover: hover) {
+  .dockIconBtn[data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    right: calc(100% + 10px);
+    top: 50%;
+    transform: translateY(-50%) translateX(3px);
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: rgba(24, 22, 31, 0.88);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 650;
+    line-height: 1.3;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+    pointer-events: none;
+    opacity: 0;
+    transition:
+      opacity 0.12s ease,
+      transform 0.12s ease;
+  }
+  .dockIconBtn[data-tip]:hover::after,
+  .dockIconBtn[data-tip]:focus-visible::after {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+  }
+}
+.dockDivider {
+  width: 20px;
+  height: 1px;
+  background: rgba(36, 34, 44, 0.14);
+}
+.dockCountBadge {
+  position: absolute;
+  top: -3px;
+  right: -5px;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 4.5px;
+  border-radius: 999px;
+  background: var(--sun);
+  border: 1.4px solid var(--ink);
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .readerScroll .markdown {
   font-size: 16px;
@@ -97,10 +486,10 @@ dialog.messageReader {
 }
 .notePopover {
   position: fixed;
-  z-index: 5;
+  z-index: 20;
   border: var(--stroke);
   background: white;
-  box-shadow: 3px 4px 0 var(--ink);
+  box-shadow: 2px 3px 0 var(--ink);
   padding: 8px 12px;
   border-radius: 14px;
   justify-content: center;
@@ -126,19 +515,42 @@ dialog.messageReader {
 .notePopover blockquote {
   max-height: 3.9em;
 }
-.notePopover textarea,
 .noteList input {
   width: 100%;
-  border: 1px solid #d6d3de;
-  border-radius: 9px;
-  background: #fafafd;
-  padding: 9px;
-  min-height: 82px;
-  font-size: 16px;
+  border: 1.3px solid #cfc9da;
+  border-radius: 10px;
+  background: #faf9fd;
+  padding: 9px 11px;
+  min-height: 38px;
+  margin-top: 12px;
+  font-size: 15px;
 }
-.notePopover textarea:focus,
 .noteList input:focus {
   border-color: var(--ink);
+  outline: none;
+}
+.notePopover textarea,
+.noteList section textarea,
+.noteDirectComposer textarea {
+  width: 100%;
+  min-height: 82px;
+  max-height: min(46dvh, 300px);
+  padding: 9px 11px;
+  border: 1.3px solid #cfc9da;
+  border-radius: 11px;
+  background: #faf9fd;
+  font-size: 15px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.noteDirectComposer textarea {
+  min-height: 64px;
+}
+.notePopover textarea:focus,
+.noteList section textarea:focus,
+.noteDirectComposer textarea:focus {
+  border-color: var(--ink);
+  outline: none;
 }
 .noteActions {
   justify-content: flex-end;
@@ -146,16 +558,24 @@ dialog.messageReader {
   margin-top: 9px;
   color: var(--muted);
 }
+.noteKeyHint {
+  margin-right: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
+}
+@media (hover: none) and (pointer: coarse) {
+  .noteKeyHint {
+    display: none;
+  }
+}
 .noteActions button {
   padding: 5px;
 }
 .noteActions button.primary {
   padding: 6px 12px;
   color: var(--ink);
-}
-.noteList input {
-  min-height: 38px;
-  margin-top: 12px;
 }
 .noteList section {
   border-top: 1px solid #0002;
@@ -188,6 +608,31 @@ dialog.messageReader {
   background: #f5f2fa;
   color: #5b536c;
   font: 600 10.5px/1.55 ui-monospace, Menlo, monospace;
+}
+.noteList > .modal {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82dvh, 680px);
+}
+.noteListItems {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 2px;
+}
+.noteEmpty {
+  margin: 14px 0 8px;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+.noteDirectComposer {
+  flex: none;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #00000018;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .noteList section p {
   white-space: pre-wrap;

@@ -20,7 +20,7 @@
 (function () {
   'use strict'
 
-  var state = { regionMode: false, marks: [], lastHtml: null, drag: null, draftBox: null }
+  var state = { regionMode: false, marks: [], lastHtml: null, drag: null, draftBox: null, pageTitle: '' }
 
   function post(type, data) {
     var msg = data || {}
@@ -78,10 +78,39 @@
     return parts.join(' > ') || 'body'
   }
 
+  function openTagFor(el) {
+    if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return ''
+    try {
+      var clone = el.cloneNode(false)
+      if (clone.classList) {
+        Array.prototype.slice.call(clone.classList).forEach(function (name) {
+          if (name.indexOf('sw-') === 0) clone.classList.remove(name)
+        })
+        if (!clone.className) clone.removeAttribute('class')
+      }
+      return String(clone.outerHTML || '')
+        .replace(/<\/[^>]+>\s*$/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180)
+    } catch (_) {
+      return '<' + String(el.tagName || '').toLowerCase() + '>'
+    }
+  }
+
   function quoteFor(el) {
     if (!el || el.nodeType !== 1) return ''
-    var text = String(el.innerText || el.textContent || el.getAttribute('aria-label') || el.tagName || '')
-      .replace(/\s+/g, ' ').trim()
+    var text = String(
+      el.innerText ||
+        el.textContent ||
+        el.getAttribute('aria-label') ||
+        el.getAttribute('alt') ||
+        el.getAttribute('title') ||
+        el.getAttribute('placeholder') ||
+        ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
     return text.slice(0, 180) || selectorFor(el)
   }
 
@@ -96,10 +125,20 @@
     pin.style.left = Math.max(2, Math.min(root.clientWidth - 26, left - 9)) + 'px'
     pin.style.top = Math.max(2, Math.min(root.clientHeight - 26, top - 11)) + 'px'
     if (mark.quote) pin.title = String(mark.quote).slice(0, 120)
+    function anchorRect() {
+      var r = pin.getBoundingClientRect()
+      return { left: r.left, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
+    }
+    pin.addEventListener('pointerenter', function () {
+      if (!state.regionMode) post('hover-note', { id: mark.id, rect: anchorRect(), pin: true })
+    })
+    pin.addEventListener('pointerleave', function () {
+      post('leave-note')
+    })
     pin.addEventListener('click', function (event) {
       event.preventDefault()
       event.stopPropagation()
-      post('open-notes', { ids: [mark.id] })
+      post('click-note', { id: mark.id, rect: anchorRect(), pin: true })
     })
     root.appendChild(pin)
   }
@@ -130,6 +169,8 @@
   }
 
   function renderMarks() {
+    var savedX = window.scrollX
+    var savedY = window.scrollY
     var root = overlayRoot()
     root.innerHTML = ''
     root.style.width = '0'
@@ -201,6 +242,9 @@
       draft.style.height = Math.max(4, state.draftBox.h) + 'px'
       root.appendChild(draft)
     }
+    if (window.scrollX !== savedX || window.scrollY !== savedY) {
+      window.scrollTo(savedX, savedY)
+    }
   }
 
   function updateRegionMode() {
@@ -219,6 +263,8 @@
 
   function renderUserHtml(html) {
     var parsed = new DOMParser().parseFromString(String(html || ''), 'text/html')
+    state.pageTitle = String(parsed.title || '').replace(/\s+/g, ' ').trim()
+    post('page-title', { title: state.pageTitle })
     document.head.querySelectorAll('[data-sw-user]').forEach(function (node) { node.remove() })
     document.documentElement.className = (parsed.documentElement.className || '').trim()
     updateRegionMode()
@@ -266,27 +312,65 @@
   }
 
   function postRegion(quote, meta, rect) {
+    var left = rect.left
+    var top = rect.top
+    var width = rect.width
+    var bottom = rect.bottom !== undefined ? rect.bottom : top + (rect.height || 0)
     post('select-region', {
       quote: quote || 'region',
       meta: meta,
-      rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+      rect: { left: left, top: top, bottom: bottom, width: width, height: rect.height },
+      anchor: { startX: left, endX: left + width, top: top, bottom: bottom, backward: false },
     })
+  }
+
+  function measureRangeAnchor(sel, range) {
+    var rects = Array.prototype.filter.call(range.getClientRects(), function (rc) {
+      return rc.width > 0 || rc.height > 0
+    })
+    var box = range.getBoundingClientRect()
+    var first = rects[0] || box
+    var last = rects[rects.length - 1] || box
+    var backward = false
+    if (sel.anchorNode && sel.focusNode) {
+      if (sel.anchorNode === sel.focusNode) {
+        backward = sel.focusOffset < sel.anchorOffset
+      } else if (sel.anchorNode.compareDocumentPosition) {
+        backward = Boolean(sel.anchorNode.compareDocumentPosition(sel.focusNode) & 2)
+      }
+    }
+    var target = backward ? first : last
+    return {
+      startX: first.left || box.left,
+      endX: last.right || box.right || box.left,
+      top: target.top || box.top,
+      bottom: target.bottom || box.bottom,
+      backward: backward,
+    }
   }
 
   function reportTextSelection() {
     if (state.regionMode) return
     var sel = window.getSelection()
-    if (!sel || !sel.rangeCount || sel.isCollapsed) return
+    if (!sel || !sel.rangeCount || sel.isCollapsed) {
+      post('clear-pick')
+      return
+    }
     var quote = sel.toString().trim()
-    if (!quote) return
+    if (!quote) {
+      post('clear-pick')
+      return
+    }
     var range = sel.getRangeAt(0)
-    var anchor = range.commonAncestorContainer
-    if (anchor.nodeType !== 1) anchor = anchor.parentElement
+    var anchorNode = range.commonAncestorContainer
+    if (anchorNode.nodeType !== 1) anchorNode = anchorNode.parentElement
     var rect = range.getBoundingClientRect()
     post('select-text', {
       quote: quote.slice(0, 2000),
-      selector: selectorFor(anchor),
+      selector: selectorFor(anchorNode),
+      tag: openTagFor(anchorNode),
       rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+      anchor: measureRangeAnchor(sel, range),
     })
   }
 
@@ -331,7 +415,9 @@
       var a = documentPoint(left, top, size)
       var b = documentPoint(Math.max(start.x, event.clientX), Math.max(start.y, event.clientY), size)
       var startEl = document.elementFromPoint(start.x, start.y) || document.body
+      var startTag = openTagFor(startEl)
       var meta = { x: round(a.x), y: round(a.y), w: round(b.x - a.x), h: round(b.y - a.y), selector: selectorFor(startEl) }
+      if (startTag) meta.tag = startTag
       var rect = {
         left: left,
         top: top,
@@ -349,9 +435,12 @@
       renderMarks()
       var p = documentPoint(r.left, r.top, size)
       var q = documentPoint(r.right, r.bottom, size)
-      postRegion(quoteFor(el), {
+      var elTag = openTagFor(el)
+      var elMeta = {
         x: round(p.x), y: round(p.y), w: round(Math.max(0, q.x - p.x)), h: round(Math.max(0, q.y - p.y)), selector: selectorFor(el), element: true,
-      }, r)
+      }
+      if (elTag) elMeta.tag = elTag
+      postRegion(quoteFor(el), elMeta, r)
     }
   }, true)
 
@@ -364,9 +453,59 @@
     event.stopPropagation()
   }, true)
 
-  document.addEventListener('mouseup', function () { setTimeout(reportTextSelection, 0) })
-  document.addEventListener('keyup', function () { setTimeout(reportTextSelection, 0) })
-  document.addEventListener('touchend', function () { setTimeout(reportTextSelection, 0) })
+  var textPointerDown = false
+  var textTimer = null
+  function clearTextTimer() {
+    if (textTimer !== null) {
+      clearTimeout(textTimer)
+      textTimer = null
+    }
+  }
+  function scheduleTextReport(delay) {
+    clearTextTimer()
+    textTimer = setTimeout(function () {
+      textTimer = null
+      if (!textPointerDown) reportTextSelection()
+    }, delay)
+  }
+  document.addEventListener('pointerdown', function () {
+    if (state.regionMode) return
+    textPointerDown = true
+    clearTextTimer()
+    post('clear-pick')
+  })
+  document.addEventListener('pointerup', function () {
+    if (state.regionMode || !textPointerDown) return
+    textPointerDown = false
+    scheduleTextReport(75)
+  })
+  document.addEventListener('pointercancel', function () {
+    textPointerDown = false
+  })
+  document.addEventListener('mouseup', function () {
+    textPointerDown = false
+    scheduleTextReport(60)
+  })
+  document.addEventListener('keyup', function () {
+    if (!textPointerDown) scheduleTextReport(120)
+  })
+  document.addEventListener('touchend', function () {
+    textPointerDown = false
+    scheduleTextReport(90)
+  })
+  document.addEventListener('selectionchange', function () {
+    if (state.regionMode) return
+    var sel = window.getSelection()
+    if (!sel || !sel.rangeCount || sel.isCollapsed) {
+      clearTextTimer()
+      post('clear-pick')
+      return
+    }
+    if (!textPointerDown) scheduleTextReport(150)
+  })
+  window.addEventListener('scroll', function () {
+    post('clear-pick')
+  }, { passive: true })
 
   window.addEventListener('message', function (event) {
     if (event.source && event.source !== window.parent) return

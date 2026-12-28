@@ -695,14 +695,26 @@ func TestBrowserFixture(t *testing.T) {
 		}
 	}
 	openNode := func(name, project, prefix string, sidecarOff bool) *studio.Service {
-		s, err := studio.Open(filepath.Join(t.TempDir(), name), &fake{
+		f := &fake{
 			project:     project,
 			prefix:      prefix,
 			codexCreate: name == "alpha",
 			sidecarOff:  sidecarOff,
-		})
+		}
+		s, err := studio.Open(filepath.Join(t.TempDir(), name), f)
 		if err != nil {
 			t.Fatal(err)
+		}
+		f.onDeliver = func(to, id, from, body string) {
+			if from == studio.User && strings.Contains(body, "[sim-preview:") {
+				_, rest, _ := strings.Cut(body, "[sim-preview:")
+				if linkURL, _, ok := strings.Cut(rest, "]"); ok && strings.TrimSpace(linkURL) != "" {
+					go func() {
+						time.Sleep(25 * time.Millisecond)
+						_, _ = s.FromAgent(to, id, studio.User, "prev-"+uuid.NewString(), "本地预览已就绪：[打开本地应用]("+strings.TrimSpace(linkURL)+") 以及 https://sophist.dev/docs")
+					}()
+				}
+			}
 		}
 		t.Cleanup(func() { s.Close() })
 		return s
@@ -718,7 +730,7 @@ func TestBrowserFixture(t *testing.T) {
 	if err = center.Allow(email); err != nil {
 		t.Fatal(err)
 	}
-	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale", "fixture-enroll-login", "fixture-artifacts"} {
+	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale", "fixture-enroll-login", "fixture-artifacts", "fixture-localhost-preview", "fixture-scroll-preserve"} {
 		sum := sha256.Sum256([]byte(login))
 		if _, err = center.DB.Exec("INSERT INTO codes VALUES (?,?, 'login',unixepoch()+600)", base64.RawURLEncoding.EncodeToString(sum[:]), email); err != nil {
 			t.Fatal(err)

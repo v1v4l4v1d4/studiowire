@@ -95,9 +95,13 @@ export function Picture({
   onPreview?: (image: ImageAttachment) => void
 }) {
   const cache = useContext(MediaContext)
-  const path = 'media/' + image.id + (full ? '' : '?thumb=1')
+  const thumbPath = 'media/' + image.id + '?thumb=1'
+  const path = full ? 'media/' + image.id : thumbPath
   const cached = !image.preview && cache && backend ? cache.peekUrl(backend, path) : undefined
+  const cachedThumb =
+    full && !image.preview && cache && backend ? cache.peekUrl(backend, thumbPath) : undefined
   const [src, setSrc] = useState(cached || '')
+  const [thumbSrc, setThumbSrc] = useState(cachedThumb || '')
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
@@ -107,6 +111,7 @@ export function Picture({
     if (image.preview) {
       tempUrl = URL.createObjectURL(image.preview)
       setSrc(tempUrl)
+      setThumbSrc('')
       return () => {
         active = false
         URL.revokeObjectURL(tempUrl)
@@ -119,6 +124,22 @@ export function Picture({
       return
     }
     setSrc('')
+    if (full) {
+      const hitThumb = cache.peekUrl(backend, thumbPath)
+      if (hitThumb) {
+        setThumbSrc(hitThumb)
+      } else {
+        setThumbSrc('')
+        cache
+          .loadUrl(backend, thumbPath)
+          .then((url) => {
+            if (active) setThumbSrc(url)
+          })
+          .catch(() => {})
+      }
+    } else {
+      setThumbSrc('')
+    }
     cache
       .loadUrl(backend, path)
       .then((url) => {
@@ -130,26 +151,65 @@ export function Picture({
     return () => {
       active = false
     }
-  }, [backend?.id, backend?.url, backend?.key, path, image.preview, cache, retry])
+  }, [backend?.id, backend?.url, backend?.key, path, thumbPath, full, image.preview, cache, retry])
 
-  if (failed)
+  if (!full) {
+    if (failed)
+      return (
+        <button
+          type="button"
+          className="msgThumb attachThumb failed"
+          onClick={() => setRetry(retry + 1)}
+        >
+          {t('reload')}
+        </button>
+      )
+    if (!src)
+      return (
+        <button
+          type="button"
+          className="msgThumb attachThumb loading"
+          aria-label={t('view_image', image.name)}
+          onClick={onPreview ? () => onPreview(image) : undefined}
+        >
+          <span className="thumbSpinner" aria-hidden="true" />
+        </button>
+      )
+    if (!onPreview) return <img src={src} alt={image.name} />
+    return (
+      <button
+        type="button"
+        className="msgThumb attachThumb"
+        aria-label={t('view_image', image.name)}
+        onClick={() => onPreview(image)}
+      >
+        <img src={src} alt={image.name} />
+      </button>
+    )
+  }
+
+  if (failed && !thumbSrc)
     return (
       <button type="button" onClick={() => setRetry(retry + 1)}>
         {t('reload')}
       </button>
     )
-  if (!src) return <div className="imgPlaceholder">{image.name}</div>
-  const picture = <img src={src} alt={image.name} />
-  if (!onPreview) return picture
+  if (!src && !thumbSrc)
+    return (
+      <div
+        className="attachThumb loading"
+        style={{ width: 96, height: 96 }}
+        role="img"
+        aria-label={image.name}
+      >
+        <span className="thumbSpinner" aria-hidden="true" />
+      </div>
+    )
   return (
-    <button
-      type="button"
-      className="msgThumb"
-      aria-label={t('view_image', image.name)}
-      onClick={() => onPreview(image)}
-    >
-      {picture}
-    </button>
+    <div className="progressiveFullWrap">
+      <img src={src || thumbSrc} alt={image.name} />
+      {!src && <span className="thumbSpinner" aria-hidden="true" />}
+    </div>
   )
 }
 
