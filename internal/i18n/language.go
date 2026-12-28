@@ -51,6 +51,11 @@ func (lang Language) Text(message string) string {
 	if name, ok := strings.CutPrefix(message, "工作室尚未添加 "); ok {
 		return "This studio has no " + strings.TrimSuffix(name, " 会话") + " session."
 	}
+	if rest, ok := strings.CutPrefix(message, "无法连接本机预览服务 localhost:"); ok {
+		if port, _, found := strings.Cut(rest, "，"); found {
+			return "Cannot connect to local preview service localhost:" + port + ". Make sure it is running."
+		}
+	}
 	return message
 }
 
@@ -65,6 +70,7 @@ var english = map[string]string{
 	"请求格式错误":                     "Invalid request format.",
 	"无效的分页位置":                    "Invalid page cursor.",
 	"请填写 1 至 4000 字的评论和有效的请求 ID": "Enter a comment of 1–4,000 characters and a valid request ID.",
+	"请填写 1 至 4000 字的评论":          "Enter a comment of 1–4,000 characters.",
 	"选区与消息原文不符，请重新选择":            "The selected text has changed. Select it again.",
 	"评论附件重复":                     "The same comment was attached twice.",
 	"评论已删除或不属于本工作室，请移除该附件后重试":                             "A comment was deleted or belongs to another studio. Remove it and try again.",
@@ -168,7 +174,7 @@ var english = map[string]string{
 	"StudioWire 已运行":                                      "StudioWire is already running",
 	"查看当前 Codex 会话所在的工作室及成员":                              "List the current Codex session's studio and members",
 	"send [--to user|antigravity|dsh] [--id key] -- '正文'": "send [--to user|antigravity|dsh] [--id key] -- 'message'",
-	"通过 --to user 回复 StudioWire 网页用户，默认发给工作室里其他 Agent":                       "Reply to the user with --to user or send to all other agents by default",
+	"通过 --to user 回复 StudioWire 网页用户，默认发给工作室里其他 Agent；需要用户查看本机文件时请用 Markdown 链接 [文件名](/绝对路径)": "Reply to the user with --to user or send to all other agents by default; use Markdown links [name](/abs/path) when sharing local files for the user to inspect",
 	"收件人：user 对应网页用户 [User]；其他 Agent 填 antigravity、dsh 等 ID；省略时发给所有其他 Agent": "Recipient ID (user, antigravity, dsh). Defaults to all other agents",
 	"同一消息重试时复用的请求 ID":                   "Request ID to reuse when retrying this message",
 	"启动 Antigravity stdio MCP":          "Start the Antigravity stdio MCP server",
@@ -187,7 +193,7 @@ var english = map[string]string{
 	"Hub 移除节点失败":                              "Could not remove the node from the Hub.",
 	"StudioWire Hub 已撤销节点，请 node leave 后重新注册": "The Hub revoked this node. Run node leave and register again.",
 	"查询当前工作室成员和可用收件人（user 及其他 Agent）。":        "List studio members and available recipients (user and other agents).",
-	"通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。": "Send a StudioWire message. Use to=user to reply to [User], an agent ID to reply to that agent, or omit to for all other agents.",
+	"通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。需要用户查看本机文件时请用 Markdown 链接 [文件名](/绝对路径)。": "Send a StudioWire message. Use to=user to reply to [User], an agent ID to reply to that agent, or omit to for all other agents. Use Markdown links [name](/abs/path) when sharing local files for the user to inspect.",
 	"StudioWire 本地连接失败，请核对控制台记录": "Cannot reach StudioWire. Check the node logs",
 	"消息": "Message",
 	"回复 [User] 时填 user；发给其他 Agent 时填对方 ID（codex、antigravity、dsh）；省略时发给工作室里其他 Agent。": "Use user to reply to [User] or specify an agent ID (codex, antigravity, dsh). Omit to reach all other agents.",
@@ -247,6 +253,14 @@ var english = map[string]string{
 	"无效的文件批注类型":                                                          "Invalid file comment type.",
 	"文件批注内容无效":                                                           "Enter a valid comment target.",
 	"文件批注范围无效":                                                           "Invalid file comment region.",
+	"仅支持预览当前工作室授权的本机 localhost 端口":                                       "Only localhost HTTP ports authorized in this studio can be previewed.",
+	"仅支持预览 1024–65535 范围内的本机 HTTP 端口":                                    "Only local HTTP ports in the range 1024–65535 can be previewed.",
+	"不能在工作室预览面板中嵌套打开 StudioWire 自身服务端口":                                  "StudioWire's own console port cannot be previewed inside StudioWire.",
+	"已归档工作室已停止本机端口预览":                                                    "Local port previews are stopped for archived studios.",
+	"该本机端口未在当前活动工作室的 Agent 消息中授权预览":                                      "This local port has not been authorized by an agent message in the active studio.",
+	"预览会话已失效，请从工作室消息重新打开链接":                                              "This preview session has expired. Reopen the link from the studio message.",
+	"无法连接本机预览服务 localhost:%d，请确认该服务正在运行":                                 "Cannot connect to local preview service localhost:%d. Make sure it is running.",
+	"请确认 Agent 启动的本地 Web 服务仍在运行，然后点右上角「刷新」重试。":                           "Make sure the local web server started by the agent is still running, then click Reload.",
 	"send [--to user|antigravity|dsh] [--id key] [--image path] -- '正文'": "send [--to user|antigravity|dsh] [--id key] [--image path] -- 'message'",
 	"可选本机图片路径（PNG/JPG/WEBP/GIF，最多 9 张），可重复传入":                            "Optional local image path (PNG/JPG/WEBP/GIF, up to 9). Repeat for multiple images.",
 	"可选本机图片路径列表（PNG/JPG/WEBP/GIF，最多 9 张），随消息一并发送。": "Optional local image paths (PNG/JPG/WEBP/GIF, up to 9) to send with the message.",

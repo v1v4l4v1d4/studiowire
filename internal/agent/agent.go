@@ -151,7 +151,7 @@ func (c Client) MCP(ctx context.Context) error {
 	for _, field := range schema.Properties {
 		field.Description = i18n.Local(field.Description)
 	}
-	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", InputSchema: schema, Description: i18n.Local("通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。")},
+	mcp.AddTool(srv, &mcp.Tool{Name: "studio_send", InputSchema: schema, Description: i18n.Local("通过 StudioWire 发信。收到来自 [User] 的 StudioWire 消息时，用 to=user 把答复发回网页；回复其他 Agent 时 to 填对方 ID；省略时发给其他 Agent。需要用户查看本机文件时请用 Markdown 链接 [文件名](/绝对路径)。")},
 		func(ctx context.Context, r *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, any, error) {
 			return run(ctx, r, "send", Request{To: in.To, Key: in.Key, Message: in.Message, Images: in.Images})
 		})

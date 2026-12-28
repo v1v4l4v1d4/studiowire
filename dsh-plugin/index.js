@@ -366,8 +366,8 @@ function registerTools(ctx, agentSocket) {
   ctx.tools.register({
     name: 'studio_send',
     description: local(
-      'Send a StudioWire message. Use to=user to reply to [User], an agent ID to reach one agent, or omit to for all other agents.',
-      '通过 StudioWire 给当前工作室发信。用 to=user 回复 [User]，指定 Agent ID 回复对应成员，省略 to 发给所有其他 Agent。',
+      'Send a StudioWire message. Use to=user to reply to [User], an agent ID to reach one agent, or omit to for all other agents. Use Markdown links [name](/abs/path) when sharing local files for the user to inspect.',
+      '通过 StudioWire 给当前工作室发信。用 to=user 回复 [User]，指定 Agent ID 回复对应成员，省略 to 发给所有其他 Agent。需要用户查看本机文件时请用 Markdown 链接 [文件名](/绝对路径)。',
     ),
     host: 'independent',
     parameters: {
