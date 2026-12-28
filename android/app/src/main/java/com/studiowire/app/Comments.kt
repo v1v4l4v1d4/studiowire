@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -26,6 +27,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -33,6 +35,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -88,10 +91,13 @@ fun InspectorHeader(
     infoAddress: String,
     infoCopyValue: String = infoAddress,
     infoMeta: String = "",
+    infoEnabled: Boolean = true,
     infoOpen: Boolean,
     onToggleInfo: () -> Unit,
     onCloseInfo: () -> Unit,
     menuItems: List<InspectorMenuAction> = emptyList(),
+    reserveMenuSlot: Boolean = false,
+    menuEnabled: Boolean = true,
     onBack: (() -> Unit)? = null,
     closeDescription: String = stringResource(R.string.dismiss),
     onClose: () -> Unit,
@@ -113,6 +119,9 @@ fun InspectorHeader(
             delay(1400)
             copied = false
         }
+    }
+    LaunchedEffect(infoEnabled) {
+        if (!infoEnabled && infoOpen) onCloseInfo()
     }
 
     Row(
@@ -139,7 +148,7 @@ fun InspectorHeader(
             ) {
                 Text(
                     text = fittedTitle,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f, fill = false).testTag("inspector-header-title"),
                     style = titleStyle,
                     maxLines = 1,
                     softWrap = false,
@@ -150,8 +159,8 @@ fun InspectorHeader(
                     Box(
                         Modifier.size(28.dp)
                             .clip(CircleShape)
-                            .background(if (infoOpen) Color(0xFFF0ECF9) else Color.Transparent)
-                            .clickable {
+                            .background(if (infoEnabled && infoOpen) Color(0xFFF0ECF9) else Color.Transparent)
+                            .clickable(enabled = infoEnabled) {
                                 menuOpen = false
                                 onToggleInfo()
                             }
@@ -161,10 +170,19 @@ fun InspectorHeader(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        WireIcon(R.drawable.ic_info, null, size = 16, tint = if (infoOpen) Ink else Muted)
+                        WireIcon(
+                            R.drawable.ic_info,
+                            null,
+                            size = 16,
+                            tint = when {
+                                !infoEnabled -> Muted.copy(alpha = 0.42f)
+                                infoOpen -> Ink
+                                else -> Muted
+                            },
+                        )
                     }
                     DropdownMenu(
-                        expanded = infoOpen,
+                        expanded = infoEnabled && infoOpen,
                         onDismissRequest = onCloseInfo,
                         offset = DpOffset(0.dp, 4.dp),
                         shape = RoundedCornerShape(13.dp),
@@ -223,16 +241,29 @@ fun InspectorHeader(
             }
         }
 
-        if (menuItems.isNotEmpty()) {
+        val showMenuSlot = reserveMenuSlot || menuItems.isNotEmpty()
+        val canOpenMenu = menuEnabled && menuItems.isNotEmpty()
+        LaunchedEffect(canOpenMenu) {
+            if (!canOpenMenu && menuOpen) menuOpen = false
+        }
+        if (showMenuSlot) {
             Box {
-                IconButton({
-                    if (infoOpen) onCloseInfo()
-                    menuOpen = !menuOpen
-                }) {
-                    WireIcon(R.drawable.ic_ellipsis, stringResource(R.string.viewer_more_actions), size = 19, tint = Ink)
+                IconButton(
+                    onClick = {
+                        if (infoOpen) onCloseInfo()
+                        menuOpen = !menuOpen
+                    },
+                    enabled = canOpenMenu,
+                ) {
+                    WireIcon(
+                        R.drawable.ic_ellipsis,
+                        stringResource(R.string.viewer_more_actions),
+                        size = 19,
+                        tint = if (canOpenMenu) Ink else Muted.copy(alpha = 0.42f),
+                    )
                 }
                 DropdownMenu(
-                    expanded = menuOpen,
+                    expanded = canOpenMenu && menuOpen,
                     onDismissRequest = { menuOpen = false },
                     offset = DpOffset(0.dp, 4.dp),
                     shape = RoundedCornerShape(13.dp),
@@ -292,37 +323,38 @@ fun InspectorFloatDock(
     } else {
         stringResource(R.string.comment)
     }
-    Column(
-        modifier
-            .width(44.dp)
-            .panel(Color.White.copy(alpha = 0.94f), radius = 999, shadow = true)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        if (canSelectRegion) {
-            Box(
-                Modifier.size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (regionActive) Lilac else Color.Transparent)
-                    .clickable(onClick = onToggleRegion)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = selectDesc
-                        selected = regionActive
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                WireIcon(R.drawable.ic_square_dashed_mouse_pointer, null, size = 18, tint = Ink)
-            }
-        }
-        if (canSelectRegion && showComment) {
-            Spacer(Modifier.width(20.dp).height(1.dp).background(Ink.copy(alpha = 0.14f)))
-        }
-        if (showComment) {
-            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+    Box(modifier) {
+        Column(
+            Modifier
+                .width(44.dp)
+                .defaultMinSize(minHeight = 44.dp)
+                .panel(Color.White.copy(alpha = 0.94f), radius = 999, shadow = true)
+                .padding(vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+        ) {
+            if (canSelectRegion) {
                 Box(
-                    Modifier.fillMaxSize()
+                    Modifier.size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (regionActive) Lilac else Color.Transparent)
+                        .clickable(onClick = onToggleRegion)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = selectDesc
+                            selected = regionActive
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WireIcon(R.drawable.ic_square_dashed_mouse_pointer, null, size = 18, tint = Ink)
+                }
+            }
+            if (canSelectRegion && showComment) {
+                Spacer(Modifier.width(20.dp).height(1.dp).background(Ink.copy(alpha = 0.14f)))
+            }
+            if (showComment) {
+                Box(
+                    Modifier.size(34.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onOpenComments)
                         .semantics {
@@ -333,27 +365,45 @@ fun InspectorFloatDock(
                 ) {
                     WireIcon(R.drawable.ic_message_square_text, null, size = 17, tint = Ink)
                 }
-                if (commentCount > 0) {
-                    Box(
-                        Modifier.align(Alignment.TopEnd)
-                            .offset(x = 3.dp, y = (-2).dp)
-                            .defaultMinSize(minWidth = 18.dp, minHeight = 17.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Sun)
-                            .border(1.4.dp, Ink, RoundedCornerShape(999.dp))
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (commentCount > 99) "99+" else commentCount.toString(),
-                            fontSize = 10.sp,
-                            lineHeight = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
+            }
+        }
+        if (showComment && commentCount > 0) {
+            val countLabel = if (commentCount > 99) "99+" else commentCount.toString()
+            // Sibling outside `.panel(...)`'s clip shape so the circular badge floats cleanly on the outer top-right shoulder.
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 5.dp)
+                    .size(34.dp),
+            ) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .offset(x = 7.dp, y = (-6).dp)
+                        .defaultMinSize(minWidth = 19.dp, minHeight = 19.dp)
+                        .height(19.dp)
+                        .clip(CircleShape)
+                        .background(Sun)
+                        .border(1.4.dp, Ink, CircleShape)
+                        .clickable(onClick = onOpenComments)
+                        .padding(horizontal = if (countLabel.length > 1) 4.5.dp else 0.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = countLabel,
+                        style = TextStyle(
                             color = Ink,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                            fontSize = 10.5.sp,
+                            lineHeight = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both,
+                            ),
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }

@@ -2,7 +2,7 @@
     <string name="manage">管理</string>
     <string name="accepted">已提交</string>
     <string name="add_node">添加节点</string>
-    <string name="add_photo">添加图片</string>
+    <string name="add_photo">添加附件</string>
     <string name="all_messages">全部消息</string>
     <string name="archive">归档</string>
     <string name="archive_help">保留历史消息，释放已绑定的会话。</string>
@@ -37,7 +37,7 @@
     <string name="delivery">投递详情</string>
     <string name="details">详情</string>
     <string name="detach">从本次发送移除</string>
-    <string name="device_image">请选择设备上的图片</string>
+    <string name="device_image">请选择设备上的文件</string>
     <string name="dismiss">关闭</string>
     <string name="draft_comments">待发送的评论</string>
     <string name="email">登录邮箱</string>
@@ -53,7 +53,7 @@
     <string name="google">使用 Google 登录</string>
     <string name="guide">使用说明</string>
     <string name="hide_archived">收起已归档</string>
-    <string name="image_types">仅支持 PNG、JPG、WEBP 或 GIF 图片</string>
+    <string name="image_types">仅支持图片、视频、音频或常见文档格式</string>
     <string name="initial_mobile">新对话的初始提示（可选）</string>
     <string name="input_hint">输入消息…</string>
     <string name="involved">我参与的</string>
@@ -74,6 +74,10 @@
     <string name="mine">我参与</string>
     <string name="missing_session">无法获取登录凭据</string>
     <string name="mobile_size">单张图片不能超过 10 MB</string>
+    <string name="doc_size">单个文档不能超过 10 MB</string>
+    <string name="audio_size">单个音频不能超过 20 MB</string>
+    <string name="video_size">单个视频压缩后不能超过 20 MB</string>
+    <string name="video_compressing">视频压缩中…</string>
     <string name="more_actions">工作室更多操作</string>
     <string name="network">无法连接到 StudioWire，请检查网络后重试</string>
     <string name="new_conversation">新对话</string>
@@ -91,12 +95,12 @@
     <string name="open_reader">全屏查看消息</string>
     <string name="optional_name">工作室名称（可选）</string>
     <string name="partial_delivery">有收件人投递失败，已保留评论附件。请核对投递详情后重试。</string>
-    <string name="photo_failed">无法读取图片</string>
+    <string name="photo_failed">无法读取所选文件</string>
     <string name="posted">已发到工作室</string>
     <string name="queued">已入队</string>
-    <string name="read_image">读取图片失败</string>
+    <string name="read_image">读取文件失败</string>
     <plurals name="image_limit">
-        <item quantity="other">每条消息最多附加 %1$d 张图片</item>
+        <item quantity="other">每条消息最多附加 %1$d 个附件</item>
     </plurals>
     <string name="read_only">已归档 · 仅供查阅</string>
     <string name="reconnect">重新连接</string>
@@ -106,7 +110,7 @@
     <string name="remove_explain">该设备将断开连接，重新加入时需要新的授权。</string>
     <string name="remove_named">移除 %1$s</string>
     <string name="remove_node">移除节点 %1$s</string>
-    <string name="remove_photo">移除图片</string>
+    <string name="remove_photo">移除附件</string>
     <string name="retry">重试</string>
     <string name="retry_notice">%1$s · 重试</string>
     <string name="save_changes">保存修改</string>

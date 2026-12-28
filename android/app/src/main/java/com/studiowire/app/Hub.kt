@@ -29,7 +29,9 @@ data class Prompt(val id: String, val kind: String, val blocking: Boolean, val q
 data class Room(val id: String, val name: String, val members: Map<String, Session>, val archived: Boolean,
                 val revision: Long, val incoming: Long, val prompts: List<Prompt> = emptyList())
 data class Rooms(val list: List<Room>, val sidecar: Boolean)
-data class Attachment(val id: String, val name: String, val path: String = "")
+data class Attachment(val id: String, val name: String, val path: String = "", val kind: String = "") {
+    val resolvedKind: String get() = resolveAttachmentKind(kind, id, name)
+}
 data class Delivery(val to: String, val status: String, val detail: String)
 data class Note(val id: Long, val message: Long, val from: String, val start: Int, val end: Int,
                 val line: Int, val lastLine: Int, val quote: String, val text: String,
@@ -73,7 +75,7 @@ private fun note(j: JSONObject) = Note(j.getLong("id"), j.getLong("message_id"),
     j.optString("target_path"), j.optString("target_kind"), j.optString("target_meta"))
 private fun message(j: JSONObject) = Message(j.getLong("id"), j.getLong("time"), j.getString("from"),
     j.getString("to"), j.getString("body"), j.optJSONArray("images").objects {
-        Attachment(it.getString("id"), it.getString("name"), it.optString("path"))
+        Attachment(it.getString("id"), it.getString("name"), it.optString("path"), it.optString("kind"))
     }, delivery(j), j.optJSONArray("deliveries").objects(::delivery),
     j.optJSONArray("comments").objects(::note), j.optJSONArray("comment_batch").objects(::note))
 private fun artifact(j: JSONObject) = ArtifactData(j.getString("path"), j.optString("name"),
@@ -291,7 +293,7 @@ class Hub(context: Context, val origin: String) {
                             .replace("\"", "%22").replace("\\", "_")
                         emit("--$boundary\r\nContent-Disposition: form-data; name=\"images\"; filename=\"$name\"\r\n")
                         emit("Content-Type: application/octet-stream\r\n\r\n")
-                        out.write(photo.data)
+                        photo.writeTo(out)
                         emit("\r\n")
                     }
                     emit("--$boundary--\r\n")
@@ -303,7 +305,7 @@ class Hub(context: Context, val origin: String) {
                 photos.forEachIndexed { i, photo ->
                     if (i > 0) emit(",")
                     emit("{\"name\":" + JSONObject.quote(photo.name) + ",\"data\":\"")
-                    Base64OutputStream(out, Base64.NO_WRAP or Base64.NO_CLOSE).use { it.write(photo.data) }
+                    Base64OutputStream(out, Base64.NO_WRAP or Base64.NO_CLOSE).use { photo.writeTo(it) }
                     emit("\"}")
                 }
                 emit("]}")

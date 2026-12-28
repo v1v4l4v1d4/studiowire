@@ -2,7 +2,7 @@
     <string name="manage">Manage</string>
     <string name="accepted">Submitted</string>
     <string name="add_node">Add node</string>
-    <string name="add_photo">Add image</string>
+    <string name="add_photo">Add attachment</string>
     <string name="all_messages">All messages</string>
     <string name="archive">Archive</string>
     <string name="archive_help">Keep the history and release the linked sessions.</string>
@@ -37,7 +37,7 @@
     <string name="delivery">Delivery details</string>
     <string name="details">Details</string>
     <string name="detach">Remove from draft</string>
-    <string name="device_image">Choose an image on this device.</string>
+    <string name="device_image">Choose a file on this device.</string>
     <string name="dismiss">Close</string>
     <string name="draft_comments">Draft comments</string>
     <string name="email">Email</string>
@@ -53,7 +53,7 @@
     <string name="google">Sign in with Google</string>
     <string name="guide">Quick guide</string>
     <string name="hide_archived">Hide archived</string>
-    <string name="image_types">Choose a PNG, JPG, WebP or GIF image.</string>
+    <string name="image_types">Choose an image, video, audio file, or supported document.</string>
     <string name="initial_mobile">Initial prompt (optional)</string>
     <string name="input_hint">Message…</string>
     <string name="involved">My messages</string>
@@ -74,6 +74,10 @@
     <string name="mine">Mine</string>
     <string name="missing_session">Could not start a sign-in session.</string>
     <string name="mobile_size">Each image must be 10 MB or smaller.</string>
+    <string name="doc_size">Each document must be 10 MB or smaller.</string>
+    <string name="audio_size">Each audio file must be 20 MB or smaller.</string>
+    <string name="video_size">Each compressed video must be 20 MB or smaller.</string>
+    <string name="video_compressing">Compressing video…</string>
     <string name="more_actions">More studio actions</string>
     <string name="network">Cannot reach StudioWire. Check your connection and try again.</string>
     <string name="new_conversation">New session</string>
@@ -91,13 +95,13 @@
     <string name="open_reader">Read message in full screen</string>
     <string name="optional_name">Studio name (optional)</string>
     <string name="partial_delivery">Some deliveries failed. Your comments are still attached. Check delivery details before retrying.</string>
-    <string name="photo_failed">Could not read the image.</string>
+    <string name="photo_failed">Could not read the selected file.</string>
     <string name="posted">Posted to studio</string>
     <string name="queued">Queued</string>
-    <string name="read_image">Could not read the image.</string>
+    <string name="read_image">Could not read the selected file.</string>
     <plurals name="image_limit">
-        <item quantity="one">You can attach up to %1$d image per message.</item>
-        <item quantity="other">You can attach up to %1$d images per message.</item>
+        <item quantity="one">You can attach up to %1$d file per message.</item>
+        <item quantity="other">You can attach up to %1$d files per message.</item>
     </plurals>
     <string name="read_only">Archived · Read only</string>
     <string name="reconnect">Reconnect</string>
@@ -107,7 +111,7 @@
     <string name="remove_explain">This device will disconnect. It will need a new code to rejoin.</string>
     <string name="remove_named">Remove %1$s</string>
     <string name="remove_node">Remove node %1$s</string>
-    <string name="remove_photo">Remove image</string>
+    <string name="remove_photo">Remove attachment</string>
     <string name="retry">Retry</string>
     <string name="retry_notice">%1$s · Retry</string>
     <string name="save_changes">Save changes</string>

@@ -401,6 +401,7 @@ class ViewerBehaviorTest {
     @Test
     fun htmlAndLiveUrlArtifactsCommitSmoothlyWithoutBlankGapOrDoubleLoad() {
         val context = rule.activity
+        val dismissLabel = context.getString(R.string.dismiss)
         val hub = Hub(context, server.origin)
         val api = hub.Api("node-1", ImageCache())
         var currentRoom by mutableStateOf(server.room)
@@ -418,6 +419,7 @@ class ViewerBehaviorTest {
                         onNavigate = { activeReq = it },
                         onChanged = {},
                         close = { activeReq = null },
+                        onBack = { activeReq = null },
                     )
                 }
             }
@@ -427,71 +429,212 @@ class ViewerBehaviorTest {
         val uiAuto = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
         rule.mainClock.autoAdvance = false
 
-        data class FrameSample(val dtMs: Long, val dark: Int, val white: Int, val total: Int, val centerInk: Int)
+        data class FrameSample(
+            val dtMs: Long,
+            val dark: Int,
+            val white: Int,
+            val total: Int,
+            val centerInk: Int,
+            val closeChecked: Boolean,
+            val closeInk: Int,
+            val closeWhite: Int,
+            val outsideStageMaxDelta: Int,
+        )
+
+        fun tryScreenBounds(matcher: SemanticsMatcher): androidx.compose.ui.geometry.Rect? = try {
+            val n = rule.onNode(matcher).fetchSemanticsNode()
+            androidx.compose.ui.geometry.Rect(
+                n.positionOnScreen,
+                androidx.compose.ui.geometry.Size(n.size.width.toFloat(), n.size.height.toFloat()),
+            )
+        } catch (_: Throwable) {
+            null
+        }
 
         fun assertSmoothOpen(tag: String, req: ArtifactRequest) {
             rule.runOnUiThread { activeReq = null }
             repeat(4) { rule.mainClock.advanceTimeBy(16L) }
             Thread.sleep(120)
 
+            val openGate = CountDownLatch(1)
+            server.artifactOpenGate = openGate
             val samples = mutableListOf<FrameSample>()
+            var cachedCloseBounds: androidx.compose.ui.geometry.Rect? = null
+            var cachedMoreBounds: androidx.compose.ui.geometry.Rect? = null
+            var cachedStageBounds: androidx.compose.ui.geometry.Rect? = null
+            var baselineOutsidePixels: Map<Pair<Int, Int>, Int>? = null
+            val moreLabel = context.getString(R.string.viewer_more_actions)
             val t0 = android.os.SystemClock.uptimeMillis()
-            rule.runOnUiThread { activeReq = req }
 
-            repeat(55) { step ->
-                if (step == 25 || step == 38) {
-                    rule.runOnUiThread {
-                        currentRoom = currentRoom.copy(revision = currentRoom.revision + 1)
-                    }
-                }
-                rule.mainClock.advanceTimeBy(20L)
-                val bmp = uiAuto.takeScreenshot()
-                val dt = android.os.SystemClock.uptimeMillis() - t0
-                if (bmp != null) {
-                    var darkCount = 0
-                    var whiteCount = 0
-                    var total = 0
-                    val yStart = (bmp.height * 0.20f).toInt()
-                    val yEnd = (bmp.height * 0.80f).toInt()
-                    val xStart = (bmp.width * 0.12f).toInt()
-                    val xEnd = (bmp.width * 0.88f).toInt()
-                    for (y in yStart until yEnd step 28) {
-                        for (x in xStart until xEnd step 28) {
-                            val px = bmp.getPixel(x, y)
-                            val r = AndroidColor.red(px)
-                            val g = AndroidColor.green(px)
-                            val b = AndroidColor.blue(px)
-                            total++
-                            if (r < 80 && g < 80 && b < 110) darkCount++
-                            if (r > 244 && g > 244 && b > 244) whiteCount++
+            try {
+                rule.runOnUiThread { activeReq = req }
+                var preReleaseFramesWithHeader = 0
+
+                repeat(68) { step ->
+                    if (step == 25 || step == 38) {
+                        rule.runOnUiThread {
+                            currentRoom = currentRoom.copy(revision = currentRoom.revision + 1)
                         }
                     }
-                    // Dense sample around stage center so thin spinner/label strokes are never missed by 28px grid aliasing,
-                    // while any unmounted-placeholder pure-white gap still yields centerInk == 0.
-                    var centerInk = 0
-                    val cx0 = (bmp.width * 0.32f).toInt()
-                    val cx1 = (bmp.width * 0.68f).toInt()
-                    val cy0 = (bmp.height * 0.40f).toInt()
-                    val cy1 = (bmp.height * 0.62f).toInt()
-                    for (y in cy0 until cy1 step 4) {
-                        for (x in cx0 until cx1 step 4) {
-                            val px = bmp.getPixel(x, y)
-                            if (AndroidColor.red(px) < 242 || AndroidColor.green(px) < 242 || AndroidColor.blue(px) < 242) {
-                                centerInk++
+                    rule.mainClock.advanceTimeBy(20L)
+                    if (cachedCloseBounds == null) {
+                        cachedCloseBounds = tryScreenBounds(hasContentDescription(dismissLabel))
+                    }
+                    if (cachedMoreBounds == null) {
+                        cachedMoreBounds = tryScreenBounds(hasContentDescription(moreLabel))
+                    }
+                    if (cachedStageBounds == null) {
+                        cachedStageBounds = tryScreenBounds(hasTestTag("artifact-stage-box"))
+                    }
+                    val bmp = uiAuto.takeScreenshot()
+                    val dt = android.os.SystemClock.uptimeMillis() - t0
+                    if (bmp != null) {
+                        var darkCount = 0
+                        var whiteCount = 0
+                        var total = 0
+                        val sb = cachedStageBounds
+                        val yStart = sb?.top?.toInt()?.plus(16)?.coerceIn(0, bmp.height - 1) ?: (bmp.height * 0.20f).toInt()
+                        val yEnd = sb?.bottom?.toInt()?.minus(16)?.coerceIn(yStart + 1, bmp.height) ?: (bmp.height * 0.80f).toInt()
+                        val xStart = (bmp.width * 0.12f).toInt()
+                        val xEnd = (bmp.width * 0.88f).toInt()
+                        for (y in yStart until yEnd step 28) {
+                            for (x in xStart until xEnd step 28) {
+                                val px = bmp.getPixel(x, y)
+                                val r = AndroidColor.red(px)
+                                val g = AndroidColor.green(px)
+                                val b = AndroidColor.blue(px)
+                                total++
+                                if (r < 80 && g < 80 && b < 110) darkCount++
+                                if (r > 244 && g > 244 && b > 244) whiteCount++
+                            }
+                        }
+                        // Dense sample around stage center so thin spinner/label strokes are never missed by 28px grid aliasing,
+                        // while any unmounted-placeholder pure-white gap still yields centerInk == 0.
+                        var centerInk = 0
+                        val cx0 = (bmp.width * 0.32f).toInt()
+                        val cx1 = (bmp.width * 0.68f).toInt()
+                        val cy0 = (bmp.height * 0.40f).toInt()
+                        val cy1 = (bmp.height * 0.62f).toInt()
+                        for (y in cy0 until cy1 step 4) {
+                            for (x in cx0 until cx1 step 4) {
+                                val px = bmp.getPixel(x, y)
+                                if (AndroidColor.red(px) < 242 || AndroidColor.green(px) < 242 || AndroidColor.blue(px) < 242) {
+                                    centerInk++
+                                }
+                            }
+                        }
+                        // Sample actual top-bar Close (X) button screen rect: both dark icon ink AND white header background
+                        // must remain intact on every frame so neither pure-white nor webpage-background WebView overdraw leaks!
+                        var closeInk = 0
+                        var closeWhite = 0
+                        val cb = cachedCloseBounds
+                        if (cb != null) {
+                            val x0 = cb.left.toInt().coerceIn(0, bmp.width - 1)
+                            val x1 = cb.right.toInt().coerceIn(x0 + 1, bmp.width)
+                            val y0 = cb.top.toInt().coerceIn(0, bmp.height - 1)
+                            val y1 = cb.bottom.toInt().coerceIn(y0 + 1, bmp.height)
+                            for (y in y0 until y1 step 2) {
+                                for (x in x0 until x1 step 2) {
+                                    val px = bmp.getPixel(x, y)
+                                    val r = AndroidColor.red(px)
+                                    val g = AndroidColor.green(px)
+                                    val b = AndroidColor.blue(px)
+                                    if (r < 95 && g < 95 && b < 115) closeInk++
+                                    if (r > 244 && g > 244 && b > 244) closeWhite++
+                                }
+                            }
+                        }
+                        // Compare non-gesture pixels strictly outside stageBounds (top status bar, InspectorHeader's
+                        // guaranteed 24.dp safety gap left of `...`, plus bottom system bar band when bottom inset > 0)
+                        // against the settled pre-WebView loading baseline (captured while /artifact is still gated!).
+                        var outsideMaxDelta = 0
+                        val mb = cachedMoreBounds
+                        if (cb != null && mb != null && sb != null) {
+                            val coords = buildList {
+                                val topInsetY = (cb.top.toInt() / 2).coerceIn(4, maxOf(4, sb.top.toInt() - 4))
+                                val headerBgY = ((cb.top + cb.bottom) * 0.5f).toInt().coerceIn(0, maxOf(0, sb.top.toInt() - 4))
+                                val safetyGapX = (mb.left.toInt() - 10).coerceIn(8, bmp.width - 8)
+                                add((bmp.width * 0.82f).toInt() to topInsetY)
+                                add(safetyGapX to headerBgY)
+                                val bottomAvail = bmp.height - sb.bottom.toInt()
+                                if (bottomAvail >= 12) {
+                                    val bottomY = (sb.bottom.toInt() + bottomAvail / 2).coerceIn(sb.bottom.toInt() + 3, bmp.height - 3)
+                                    add((bmp.width * 0.14f).toInt() to bottomY)
+                                    add((bmp.width * 0.86f).toInt() to bottomY)
+                                }
+                            }
+                            // Refresh baseline through the settled pre-release loading frames (still before /artifact returns,
+                            // so AndroidView does not exist yet, while OS Dialog enter fade has finished settling).
+                            if (openGate.count > 0 && preReleaseFramesWithHeader >= 1 && closeInk >= 10 && closeWhite >= 40) {
+                                baselineOutsidePixels = coords.associateWith { (x, y) -> bmp.getPixel(x, y) }
+                            }
+                            baselineOutsidePixels?.forEach { (pt, basePx) ->
+                                val curPx = bmp.getPixel(pt.first, pt.second)
+                                val dr = abs(AndroidColor.red(curPx) - AndroidColor.red(basePx))
+                                val dg = abs(AndroidColor.green(curPx) - AndroidColor.green(basePx))
+                                val db = abs(AndroidColor.blue(curPx) - AndroidColor.blue(basePx))
+                                outsideMaxDelta = maxOf(outsideMaxDelta, dr, dg, db)
+                            }
+                        }
+                        bmp.recycle()
+                        val dialogComposited = samples.isNotEmpty() || centerInk >= 20 || closeInk >= 10 || darkCount > 0
+                        if (cb != null && sb != null && dialogComposited) {
+                            samples.add(
+                                FrameSample(
+                                    dtMs = dt,
+                                    dark = darkCount,
+                                    white = whiteCount,
+                                    total = total,
+                                    centerInk = centerInk,
+                                    closeChecked = true,
+                                    closeInk = closeInk,
+                                    closeWhite = closeWhite,
+                                    outsideStageMaxDelta = outsideMaxDelta,
+                                )
+                            )
+                            if (openGate.count > 0) {
+                                preReleaseFramesWithHeader++
+                                if (preReleaseFramesWithHeader >= 3) {
+                                    openGate.countDown()
+                                }
                             }
                         }
                     }
-                    bmp.recycle()
-                    samples.add(FrameSample(dt, darkCount, whiteCount, total, centerInk))
+                    Thread.sleep(20)
                 }
-                Thread.sleep(20)
+            } finally {
+                openGate.countDown()
+                server.artifactOpenGate = null
             }
 
-            val summary = samples.joinToString(" | ") { "${it.dtMs}ms:d=${it.dark}/${it.total},c=${it.centerInk}" }
+            val summary = samples.joinToString(" | ") {
+                "${it.dtMs}ms:d=${it.dark}/${it.total},c=${it.centerInk},h=${it.closeInk}/${it.closeWhite},out=${it.outsideStageMaxDelta}"
+            }
             val firstSpinnerIdx = samples.indexOfFirst { it.dark == 0 && it.centerInk in 20..2500 }
             val firstPaintedIdx = samples.indexOfFirst { it.dark >= (it.total * 0.9f).toInt() }
+            assertTrue("$tag captured no post-dialog samples! timeline=$summary", samples.isNotEmpty())
+            assertNotNull("$tag never captured pre-WebView outside-stage baseline! timeline=$summary", baselineOutsidePixels)
             assertTrue("$tag never showed loading placeholder! timeline=$summary", firstSpinnerIdx >= 0)
             assertTrue("$tag never rendered dark page! timeline=$summary", firstPaintedIdx >= 0)
+            assertTrue(
+                "$tag loading placeholder did not precede page paint (spinner=$firstSpinnerIdx, painted=$firstPaintedIdx)! timeline=$summary",
+                firstSpinnerIdx < firstPaintedIdx,
+            )
+
+            // 0) From the VERY FIRST sampled dialog frame (captured while /artifact was gated in loading==true)
+            //    through WebView mount, background fill, and final HTML paint, InspectorHeader Close (X) and all
+            //    pixels outside stageBounds must NEVER vanish or be overwritten by WebView!
+            for (i in samples.indices) {
+                val s = samples[i]
+                assertTrue(
+                    "$tag top InspectorHeader was missing/overwritten at sample#$i (${s.dtMs}ms, closeInk=${s.closeInk}, closeWhite=${s.closeWhite})! timeline=$summary",
+                    s.closeChecked && s.closeInk >= 10 && s.closeWhite >= 40,
+                )
+                assertTrue(
+                    "$tag WebView background leaked outside stageBounds at sample#$i (${s.dtMs}ms, maxDelta=${s.outsideStageMaxDelta})! timeline=$summary",
+                    s.outsideStageMaxDelta <= 10,
+                )
+            }
 
             // 1) Between loading spinner appearance and first dark page commit, stage must NEVER
             //    expose an all-white blank gap (centerInk == 0 && dark == 0).
@@ -554,6 +697,265 @@ class ViewerBehaviorTest {
         }
     }
 
+    @Test
+    fun markdownArtifactReservesMoreButtonSlotWithoutShiftingTitleAcrossLoad() {
+        val context = rule.activity
+        val backLabel = context.getString(R.string.back)
+        val infoLabel = context.getString(R.string.item_info)
+        val moreLabel = context.getString(R.string.viewer_more_actions)
+        val dismissLabel = context.getString(R.string.dismiss)
+        val viewSourceLabel = context.getString(R.string.artifact_view_source)
+        val copyPathLabel = context.getString(R.string.artifact_copy_path)
+        val gate = CountDownLatch(1)
+        server.markdownGate = gate
+
+        val hub = Hub(context, server.origin)
+        val api = hub.Api("node-1", ImageCache())
+        val draft = Draft("")
+
+        fun screenBounds(matcher: SemanticsMatcher): androidx.compose.ui.geometry.Rect {
+            val n = rule.onNode(matcher).fetchSemanticsNode()
+            return androidx.compose.ui.geometry.Rect(
+                n.positionOnScreen,
+                androidx.compose.ui.geometry.Size(n.size.width.toFloat(), n.size.height.toFloat()),
+            )
+        }
+
+        fun assertSameRect(name: String, before: androidx.compose.ui.geometry.Rect, after: androidx.compose.ui.geometry.Rect) {
+            val maxDiff = maxOf(
+                abs(before.left - after.left),
+                abs(before.top - after.top),
+                abs(before.right - after.right),
+                abs(before.bottom - after.bottom),
+            )
+            assertTrue("$name rect shifted across load ($before -> $after, maxDiff=$maxDiff)", maxDiff <= 0.5f)
+        }
+
+        var activeRequest by mutableStateOf(
+            ArtifactRequest(
+                path = "/tmp/markdown-artifact-demo-long-filename-check.md",
+                sender = "codex",
+                messageId = 101L,
+                nameHint = "markdown-artifact-demo-long-filename-check.md",
+            )
+        )
+
+        try {
+            rule.setContent {
+                MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Paper, onBackground = Ink)) {
+                    ArtifactViewer(
+                        request = activeRequest,
+                        api = api,
+                        room = server.room,
+                        draft = draft,
+                        onNavigate = {},
+                        onChanged = {},
+                        close = {},
+                        onBack = {},
+                    )
+                }
+            }
+            rule.waitForIdle()
+
+            // 1) Normal path Markdown: while loading == true, "..." slot is ALREADY mounted (disabled),
+            //    info (i) is enabled, and all 5 header elements keep identical Rect + truncated text across load!
+            rule.onNodeWithContentDescription(moreLabel).assertIsDisplayed().assertIsNotEnabled()
+            rule.onNodeWithContentDescription(infoLabel).assertIsDisplayed().assertIsEnabled()
+            val backBefore = screenBounds(hasContentDescription(backLabel))
+            val titleRectBefore = screenBounds(hasTestTag("inspector-header-title"))
+            val infoBefore = screenBounds(hasContentDescription(infoLabel))
+            val moreBefore = screenBounds(hasContentDescription(moreLabel))
+            val closeBefore = screenBounds(hasContentDescription(dismissLabel))
+            val titleBefore = rule.onNodeWithTag("inspector-header-title").fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.Text].first().text
+
+            gate.countDown()
+            rule.waitUntil(5_000) {
+                runCatching {
+                    rule.onNodeWithContentDescription(moreLabel).assertIsEnabled()
+                    true
+                }.getOrDefault(false)
+            }
+            rule.waitForIdle()
+
+            val backAfter = screenBounds(hasContentDescription(backLabel))
+            val titleRectAfter = screenBounds(hasTestTag("inspector-header-title"))
+            val infoAfter = screenBounds(hasContentDescription(infoLabel))
+            val moreAfter = screenBounds(hasContentDescription(moreLabel))
+            val closeAfter = screenBounds(hasContentDescription(dismissLabel))
+            val titleAfter = rule.onNodeWithTag("inspector-header-title").fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.Text].first().text
+
+            assertEquals("Truncated Markdown title changed when artifact loaded!", titleBefore, titleAfter)
+            assertSameRect("Back button", backBefore, backAfter)
+            assertSameRect("Header title", titleRectBefore, titleRectAfter)
+            assertSameRect("Info (i) button", infoBefore, infoAfter)
+            assertSameRect("More (...) button", moreBefore, moreAfter)
+            assertSameRect("Close (X) button", closeBefore, closeAfter)
+
+            rule.onNodeWithContentDescription(moreLabel).performClick()
+            rule.waitUntil(3_000) {
+                rule.onAllNodesWithText(viewSourceLabel).fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText(copyPathLabel).assertIsDisplayed()
+
+            // 2) Unresolved media/<day>/<file> attachment shortcut: while loading == true, BOTH (i) and (...)
+            //    keep their exact reserved slots but stay disabled so internal media/... shorthand is never exposed!
+            val mediaGate = CountDownLatch(1)
+            server.markdownGate = mediaGate
+            rule.runOnUiThread {
+                activeRequest = ArtifactRequest(
+                    path = "media/2026-12-28/465bfaff-6593-486a-8490-9523dbb490f0.md",
+                    sender = "user",
+                    messageId = 101L,
+                    mediaId = "2026-12-28/465bfaff-6593-486a-8490-9523dbb490f0.md",
+                    nameHint = "attached-design-spec-long-filename.md",
+                )
+            }
+            rule.waitForIdle()
+            rule.onNodeWithContentDescription(infoLabel).assertIsDisplayed().assertIsNotEnabled()
+            rule.onNodeWithContentDescription(moreLabel).assertIsDisplayed().assertIsNotEnabled()
+            val mediaTitleRectBefore = screenBounds(hasTestTag("inspector-header-title"))
+            val mediaInfoBefore = screenBounds(hasContentDescription(infoLabel))
+            val mediaMoreBefore = screenBounds(hasContentDescription(moreLabel))
+
+            mediaGate.countDown()
+            rule.waitUntil(5_000) {
+                runCatching {
+                    rule.onNodeWithContentDescription(infoLabel).assertIsEnabled()
+                    rule.onNodeWithContentDescription(moreLabel).assertIsEnabled()
+                    true
+                }.getOrDefault(false)
+            }
+            rule.waitForIdle()
+            assertSameRect("Media attachment title", mediaTitleRectBefore, screenBounds(hasTestTag("inspector-header-title")))
+            assertSameRect("Media attachment Info (i)", mediaInfoBefore, screenBounds(hasContentDescription(infoLabel)))
+            assertSameRect("Media attachment More (...)", mediaMoreBefore, screenBounds(hasContentDescription(moreLabel)))
+        } finally {
+            gate.countDown()
+            server.markdownGate = null
+        }
+    }
+
+    @Test
+    fun stackedArtifactBackNavigationPreservesSingleDialogAndMessageDetailScroll() {
+        val context = rule.activity
+        val backLabel = context.getString(R.string.back)
+        val hub = Hub(context, server.origin)
+        val api = hub.Api("node-1", ImageCache())
+        val draft = Draft("")
+        val longBody = (1..65).joinToString("\n\n") { i ->
+            "第 $i 段：多层级返回栈长消息滚动保持测试 P-$i"
+        }
+        val msg = Message(
+            id = 101L,
+            time = System.currentTimeMillis(),
+            from = "codex",
+            to = "user",
+            body = longBody,
+            photos = emptyList(),
+            receipt = Delivery("user", "posted", ""),
+            deliveries = emptyList(),
+            comments = emptyList(),
+            batch = emptyList(),
+        )
+
+        var stack by mutableStateOf<List<InspectorEntry>>(listOf(InspectorEntry.MessageDetail(101L)))
+
+        fun currentDialogRoots(): List<View> {
+            val activityDecor = rule.activity.window.decorView
+            val all = runCatching {
+                val wmGlobalClass = Class.forName("android.view.WindowManagerGlobal")
+                val wmGlobal = wmGlobalClass.getMethod("getInstance").invoke(null)
+                val field = wmGlobalClass.getDeclaredField("mViews").apply { isAccessible = true }
+                @Suppress("UNCHECKED_CAST")
+                (field.get(wmGlobal) as? List<View>).orEmpty()
+            }.getOrDefault(emptyList())
+            return all.filter { it !== activityDecor }
+        }
+
+        rule.setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Paper, onBackground = Ink)) {
+                if (stack.isNotEmpty()) {
+                    InspectorStackHost(
+                        stack = stack,
+                        messages = listOf(msg),
+                        api = api,
+                        room = server.room,
+                        draft = draft,
+                        onInspectBatch = {},
+                        onPushArtifact = { req -> stack = stack + InspectorEntry.Artifact(req) },
+                        onPopTo = { targetSize -> stack = stack.take(targetSize) },
+                        onCloseAll = { stack = emptyList() },
+                        onMessageNotesUpdated = { _, _ -> },
+                        onArtifactChanged = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        val rootsLayer1 = currentDialogRoots()
+        assertEquals("Expected exactly 1 FullscreenDialog window on layer 1", 1, rootsLayer1.size)
+        val persistentDialogRoot = rootsLayer1.single()
+
+        // Scroll MessageReader down to the bottom (P-65) before pushing ArtifactViewer on layer 2.
+        repeat(7) {
+            rule.onNode(isDialog()).performTouchInput {
+                swipeUp(startY = bottom * 0.85f, endY = top + height * 0.15f, durationMillis = 180)
+            }
+            rule.waitForIdle()
+        }
+        var tvBeforePush: MessageTextView? = null
+        rule.runOnIdle {
+            tvBeforePush = findDialogViews(MessageTextView::class.java).maxByOrNull { it.height }
+        }
+        assertNotNull("Expected MessageReader MessageTextView before push", tvBeforePush)
+        val locBefore = IntArray(2)
+        rule.runOnIdle { tvBeforePush!!.getLocationOnScreen(locBefore) }
+        assertTrue(
+            "Expected MessageReader to be scrolled far down before push, got top=${locBefore[1]}",
+            locBefore[1] < -600,
+        )
+
+        // Push layer 2 (Markdown artifact) onto the stack: must reuse the EXACT same Dialog window!
+        rule.runOnUiThread {
+            stack = stack + InspectorEntry.Artifact(
+                ArtifactRequest(
+                    path = "/tmp/stack-child.md",
+                    sender = "codex",
+                    messageId = 101L,
+                    nameHint = "stack-child.md",
+                )
+            )
+        }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithTag("inspector-header-title").fetchSemanticsNodes().any { node ->
+                node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].any { it.text.contains("stack-child") }
+            }
+        }
+        rule.waitForIdle()
+        val rootsLayer2 = currentDialogRoots()
+        assertEquals("Expected still exactly 1 FullscreenDialog window on layer 2", 1, rootsLayer2.size)
+        assertTrue("Layer 2 push must reuse the identical Dialog window instance!", rootsLayer2.single() === persistentDialogRoot)
+
+        // Pop back to layer 1: same Dialog window stays alive (zero flash to underlying chat activity),
+        // and MessageReader's exact bottom scroll position (P-65 screen Y) is preserved!
+        rule.onNodeWithContentDescription(backLabel).performClick()
+        rule.waitForIdle()
+        assertEquals(1, stack.size)
+        val rootsAfterPop = currentDialogRoots()
+        assertEquals("Expected still 1 FullscreenDialog window after popping layer 2", 1, rootsAfterPop.size)
+        assertTrue("Popping layer 2 must keep the identical Dialog window instance!", rootsAfterPop.single() === persistentDialogRoot)
+
+        val locAfter = IntArray(2)
+        rule.runOnIdle { tvBeforePush!!.getLocationOnScreen(locAfter) }
+        assertTrue(
+            "Expected MessageReader bottom scroll preserved across push+pop (before=${locBefore[1]}, after=${locAfter[1]})",
+            abs(locAfter[1] - locBefore[1]) <= 4,
+        )
+    }
+
     private fun <T : View> findDialogViews(clazz: Class<T>): List<T> {
         val out = mutableListOf<T>()
         val roots = runCatching {
@@ -592,6 +994,8 @@ private class FakeHubServer : AutoCloseable {
     private val pool = Executors.newCachedThreadPool()
     private val nextCommentId = AtomicLong(1L)
     val darkHtmlVersion = AtomicLong(1L)
+    @Volatile var artifactOpenGate: CountDownLatch? = null
+    @Volatile var markdownGate: CountDownLatch? = null
     val comments = CopyOnWriteArrayList<JSONObject>()
     val origin: String get() = "http://127.0.0.1:${socket.localPort}"
 
@@ -764,7 +1168,7 @@ private class FakeHubServer : AutoCloseable {
                 note.toString().toByteArray()
             }
             path.startsWith("/hub/preview/node-1/") -> {
-                Thread.sleep(220)
+                Thread.sleep(320)
                 contentType = "text/html; charset=utf-8"
                 """<!doctype html><html><head><title>Live App</title><style>html,body{margin:0;height:100%;background:#182238;color:#fff;padding:24px}</style></head><body><h1>Live Loaded</h1><script>
                 setTimeout(function(){
@@ -781,9 +1185,11 @@ private class FakeHubServer : AutoCloseable {
                 pngBytes
             }
             path.endsWith("/artifact") -> {
+                artifactOpenGate?.await(5, TimeUnit.SECONDS)
                 val p = queryParam("path")
+                val resolvedPath = if (p.startsWith("media/")) "/tmp/${p.substringAfterLast('/')}" else p
                 val fileComments = JSONArray()
-                comments.filter { it.optString("target_path") == p }.forEach { fileComments.put(it) }
+                comments.filter { it.optString("target_path") == resolvedPath }.forEach { fileComments.put(it) }
                 if (p.startsWith("http://")) {
                     Thread.sleep(160)
                     val tok = java.util.UUID.randomUUID().toString().replace("-", "") + "0123456789abcdef"
@@ -802,6 +1208,18 @@ private class FakeHubServer : AutoCloseable {
                         .put("kind", "image")
                         .put("size", pngBytes.size)
                         .put("mime", "image/png")
+                        .put("comments", fileComments)
+                        .toString().toByteArray()
+                } else if (p.endsWith(".md")) {
+                    markdownGate?.await(5, TimeUnit.SECONDS)
+                    val md = "# Markdown 稳定性验收\n\n顶栏三个点与标题宽度从首帧起保持稳定零跳动。\n"
+                    JSONObject()
+                        .put("path", resolvedPath)
+                        .put("name", resolvedPath.substringAfterLast('/'))
+                        .put("kind", "markdown")
+                        .put("size", md.toByteArray().size)
+                        .put("mime", "text/markdown; charset=utf-8")
+                        .put("content", md)
                         .put("comments", fileComments)
                         .toString().toByteArray()
                 } else if (p.endsWith("dark-page.html")) {

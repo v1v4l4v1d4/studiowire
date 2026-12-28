@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,7 @@ import android.util.Base64
 import android.view.ActionMode
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -39,6 +41,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
@@ -52,6 +55,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -164,6 +168,9 @@ internal fun ArtifactViewer(
     onChanged: () -> Unit,
     close: () -> Unit,
     onBack: (() -> Unit)? = null,
+    inSharedDialog: Boolean = false,
+    isTopLayer: Boolean = true,
+    onSelectingChange: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val switchHint = stringResource(R.string.switch_source)
@@ -258,6 +265,12 @@ internal fun ArtifactViewer(
     val viewSourceLabel = stringResource(R.string.artifact_view_source)
     val viewPreviewLabel = stringResource(R.string.artifact_view_preview)
 
+    val isUrlTarget = current?.kind == "url" || (current == null && isLocalhostPreviewUrl(request.path))
+    val isUnresolvedMediaPlaceholder = current == null && (
+        ARTIFACT_MEDIA_SHORTCUT_RE.matches(displayPath) ||
+            (request.mediaId != null && displayPath == "media/${request.mediaId}")
+        )
+    val hasCopyableAddress = isUrlTarget || current != null || !isUnresolvedMediaPlaceholder
     val menuItems = when {
         current?.kind == "url" -> buildList {
             add(InspectorMenuAction(R.drawable.ic_refresh_cw, refreshLabel) {
@@ -309,6 +322,11 @@ internal fun ArtifactViewer(
                 context.copy(displayPath)
             })
         }
+        hasCopyableAddress -> listOf(
+            InspectorMenuAction(R.drawable.ic_copy, if (isUrlTarget) copyUrlLabel else copyPathLabel) {
+                context.copy(displayPath)
+            }
+        )
         else -> emptyList()
     }
 
@@ -317,30 +335,43 @@ internal fun ArtifactViewer(
     val directPlaceholder = when (current?.kind) {
         "image" -> stringResource(R.string.comment_whole_image_placeholder)
         "url", "html" -> stringResource(R.string.comment_whole_page_placeholder)
-        "video" -> stringResource(R.string.comment_video_time_placeholder, formatTimestamp(videoTimeSec))
+        "video", "audio" -> stringResource(R.string.comment_video_time_placeholder, formatTimestamp(videoTimeSec))
         else -> stringResource(R.string.comment_whole_file_placeholder)
     }
 
-    val isUrlTarget = current?.kind == "url" || (current == null && isLocalhostPreviewUrl(request.path))
-    val allowInteractiveIme = isUrlTarget && writing == null && editingNote == null && selectedNotes == null
-    FullscreenDialog(onBack ?: close, enabled = !selecting) {
-        BackHandler(enabled = selecting, onBack = selection::clear)
+    LaunchedEffect(isTopLayer) {
+        if (!isTopLayer) {
+            infoOpen = false
+            selection.clear()
+            videoReader?.invoke()
+        }
+    }
+    LaunchedEffect(isTopLayer, selecting) {
+        if (isTopLayer) onSelectingChange?.invoke(selecting)
+    }
+
+    val allowInteractiveIme = isTopLayer && isUrlTarget && writing == null && editingNote == null && selectedNotes == null
+    val viewerBody: @Composable () -> Unit = {
+        BackHandler(enabled = isTopLayer && selecting, onBack = selection::clear)
         Column(Modifier.readerScreen(Color.White, applyIme = allowInteractiveIme)) {
             InspectorHeader(
                 title = displayTitle,
                 preferMiddle = !useHtmlPageTitle,
-                infoAddress = displayPath,
+                infoAddress = if (hasCopyableAddress) displayPath else displayTitle,
                 infoMeta = infoMeta,
+                infoEnabled = hasCopyableAddress,
                 infoOpen = infoOpen,
                 onToggleInfo = { infoOpen = !infoOpen },
                 onCloseInfo = { infoOpen = false },
                 menuItems = menuItems,
+                reserveMenuSlot = true,
+                menuEnabled = !loading,
                 onBack = onBack,
                 onClose = close,
             )
             HorizontalDivider(color = Ink.copy(alpha = .12f))
 
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            Box(Modifier.fillMaxWidth().weight(1f).testTag("artifact-stage-box")) {
                 when {
                     loading -> {
                         val preview = previewThumb
@@ -355,7 +386,11 @@ internal fun ArtifactViewer(
                             }
                         } else ArtifactLoadingPlaceholder()
                     }
-                    loadError.isNotEmpty() -> ArtifactNotice(stringResource(R.string.artifact_load_failed), loadError, displayPath)
+                    loadError.isNotEmpty() -> ArtifactNotice(
+                        stringResource(R.string.artifact_load_failed),
+                        loadError,
+                        if (hasCopyableAddress) displayPath else "",
+                    )
                     current == null -> Unit
                     current.kind == "unsupported" -> ArtifactNotice(
                         stringResource(R.string.artifact_unsupported_title),
@@ -473,6 +508,14 @@ internal fun ArtifactViewer(
                         roomId = room.id,
                         onBindTimeReader = { reader -> videoReader = reader },
                     )
+                    current.kind == "audio" -> ArtifactAudioStage(
+                        artifact = current,
+                        request = request,
+                        api = api,
+                        roomId = room.id,
+                        infoMeta = infoMeta,
+                        onBindTimeReader = { reader -> videoReader = reader },
+                    )
                 }
                 val hideHtmlFloatUntilPainted =
                     current != null && (current.kind == "html" || current.kind == "url") && !isSourceView && !htmlVisualReady
@@ -491,7 +534,7 @@ internal fun ArtifactViewer(
                         onOpenComments = {
                             infoOpen = false
                             selection.clear()
-                            if (current?.kind == "video") {
+                            if (current?.kind == "video" || current?.kind == "audio") {
                                 videoTimeSec = videoReader?.invoke() ?: 0.0
                             }
                             selectedNotes = emptyList()
@@ -556,7 +599,7 @@ internal fun ArtifactViewer(
                         val fileNameFallback = activeTarget.path.removePrefix("http://").removePrefix("https://").trimEnd('/').substringAfterLast('/').ifBlank { activeTarget.path }
                         val (quote, meta) = when (activeTarget.kind) {
                             "image" -> wholeImageQuote to """{"x":0,"y":0,"w":1,"h":1}"""
-                            "video" -> {
+                            "video", "audio" -> {
                                 val sec = videoReader?.invoke() ?: videoTimeSec
                                 videoTimeSec = sec
                                 formatTimestamp(sec) to JSONObject().put("time", sec).toString()
@@ -584,6 +627,13 @@ internal fun ArtifactViewer(
             }
         }
     }
+    if (inSharedDialog) {
+        viewerBody()
+    } else {
+        FullscreenDialog(onBack ?: close, enabled = !selecting) {
+            viewerBody()
+        }
+    }
 }
 
 @Composable
@@ -596,13 +646,17 @@ private fun ArtifactNotice(title: String, detail: String, path: String) {
     ) {
         Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp, textAlign = TextAlign.Center)
         if (detail.isNotBlank()) Text(detail, Modifier.padding(top = 8.dp), color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
-        Text(
-            path,
-            Modifier.padding(top = 14.dp).panel(Paper, 10, false).clickable { context.copy(path) }.padding(12.dp, 8.dp),
-            fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Ink
-        )
+        if (path.isNotBlank()) {
+            Text(
+                path,
+                Modifier.padding(top = 14.dp).panel(Paper, 10, false).clickable { context.copy(path) }.padding(12.dp, 8.dp),
+                fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Ink
+            )
+        }
     }
 }
+
+private val ARTIFACT_MEDIA_SHORTCUT_RE = Regex("^media/[0-9]{4}-[0-9]{2}-[0-9]{2}/[a-zA-Z0-9._-]+$")
 
 @Composable
 private fun ArtifactSourceStage(
@@ -756,6 +810,16 @@ internal class ArtifactWebView(context: Context) : WebView(context) {
     var navGen: Long = 0L
     var loadCount: Int = 0
     private var activeMode: WebReaderMode? = null
+
+    init {
+        outlineProvider = ViewOutlineProvider.BOUNDS
+        clipToOutline = true
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        super.onSizeChanged(w, h, ow, oh)
+        clipBounds = if (w > 0 && h > 0) Rect(0, 0, w, h) else null
+    }
 
     override fun requestRectangleOnScreen(rect: Rect?, immediate: Boolean): Boolean = false
 
@@ -1050,7 +1114,7 @@ private fun ArtifactHtmlStage(
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().weight(1f)) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clipToBounds(),
                 factory = { ctx ->
                     ArtifactWebView(ctx).apply {
                         setBackgroundColor(android.graphics.Color.WHITE)
@@ -1506,9 +1570,11 @@ private fun ArtifactImageStage(
                             isSvg && rawBytes != null -> {
                                 val b64 = remember(rawBytes) { Base64.encodeToString(rawBytes, Base64.NO_WRAP) }
                                 AndroidView(
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier.fillMaxSize().clipToBounds(),
                                     factory = { ctx ->
                                         WebView(ctx).apply {
+                                            outlineProvider = ViewOutlineProvider.BOUNDS
+                                            clipToOutline = true
                                             settings.allowFileAccess = false
                                             settings.allowContentAccess = false
                                             isVerticalScrollBarEnabled = false
@@ -1692,6 +1758,153 @@ private fun ArtifactVideoStage(
                     }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun ArtifactAudioStage(
+    artifact: ArtifactData,
+    request: ArtifactRequest,
+    api: Hub.Api,
+    roomId: String,
+    infoMeta: String,
+    onBindTimeReader: (() -> Double) -> Unit,
+) {
+    val context = LocalContext.current
+    var tempFile by remember(artifact.path) { mutableStateOf<File?>(null) }
+    var failed by remember(artifact.path) { mutableStateOf(false) }
+    var player by remember(artifact.path) { mutableStateOf<MediaPlayer?>(null) }
+    var playing by remember(artifact.path) { mutableStateOf(false) }
+    var positionMs by remember(artifact.path) { mutableIntStateOf(0) }
+    var durationMs by remember(artifact.path) { mutableIntStateOf(0) }
+
+    LaunchedEffect(player) {
+        onBindTimeReader {
+            val mp = player
+            if (mp != null) {
+                runCatching {
+                    if (mp.isPlaying) {
+                        mp.pause()
+                        playing = false
+                    }
+                    positionMs = mp.currentPosition
+                }
+            }
+            ((positionMs / 1000.0) * 1000.0).roundToInt() / 1000.0
+        }
+    }
+
+    LaunchedEffect(playing, player) {
+        val mp = player ?: return@LaunchedEffect
+        while (playing) {
+            runCatching { positionMs = mp.currentPosition }
+            delay(120)
+        }
+    }
+
+    DisposableEffect(artifact.path) {
+        onDispose {
+            runCatching { player?.release() }
+            player = null
+            tempFile?.delete()
+        }
+    }
+
+    LaunchedEffect(artifact.path) {
+        failed = false
+        try {
+            val bytes = api.artifactRaw(roomId, artifact.path, request.sender, thumb = false, cacheable = false)
+            val ext = artifact.path.substringAfterLast('.', "mp3").take(6)
+            val file = withContext(Dispatchers.IO) {
+                File.createTempFile("sw-audio-", ".$ext", context.cacheDir).apply { writeBytes(bytes) }
+            }
+            tempFile = file
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                setOnCompletionListener {
+                    playing = false
+                    positionMs = duration.coerceAtLeast(0)
+                }
+            }
+            durationMs = mp.duration.coerceAtLeast(0)
+            player = mp
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            failed = true
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Paper).padding(18.dp), contentAlignment = Alignment.Center) {
+        val mp = player
+        when {
+            failed -> Text(stringResource(R.string.artifact_load_failed), color = Red)
+            mp == null -> CircularProgressIndicator(Modifier.size(28.dp))
+            else -> Column(
+                Modifier.widthIn(max = 420.dp).fillMaxWidth().panel(Color.White, 16).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF1EBFE))
+                            .border(1.dp, Color(0x455B38C9), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WireIcon(R.drawable.ic_music, null, size = 21, tint = Color(0xFF5B38C9))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(artifact.name, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Ink)
+                        if (infoMeta.isNotBlank()) {
+                            Text(infoMeta, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(Sun).border(1.5.dp, Ink, CircleShape)
+                            .clickable {
+                                runCatching {
+                                    if (mp.isPlaying) {
+                                        mp.pause()
+                                        playing = false
+                                    } else {
+                                        if (durationMs > 0 && mp.currentPosition >= durationMs - 80) {
+                                            mp.seekTo(0)
+                                        }
+                                        mp.start()
+                                        playing = true
+                                    }
+                                    positionMs = mp.currentPosition
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WireIcon(if (playing) R.drawable.ic_pause else R.drawable.ic_play, null, size = 17, tint = Ink)
+                    }
+                    val total = durationMs.coerceAtLeast(1)
+                    Slider(
+                        value = (positionMs.toFloat() / total.toFloat()).coerceIn(0f, 1f),
+                        onValueChange = { frac ->
+                            val target = (frac * total).toInt().coerceIn(0, durationMs)
+                            positionMs = target
+                            runCatching { mp.seekTo(target) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatTimestamp(positionMs / 1000.0), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted)
+                    Text(formatTimestamp(durationMs / 1000.0), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted)
+                }
+            }
         }
     }
 }

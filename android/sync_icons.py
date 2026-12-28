@@ -12,7 +12,7 @@ web = android.parent / "web"
 main = android / "app/src/main"
 icons = """
 Menu ListFilter Ellipsis Check X RefreshCw Search ChevronDown ChevronUp ChevronRight
-AtSign ImagePlus Maximize2 Minimize2 ArrowUp Plus Settings Trash2 CircleHelp Waypoints MessageSquareText
+AtSign Paperclip Play Pause Music Maximize2 Minimize2 ArrowUp Plus Settings Trash2 CircleHelp Waypoints MessageSquareText
 ArrowRight ArrowDown ArrowLeft Copy Pencil Info SquareDashedMousePointer Code2 Eye ExternalLink
 """.split()
 
@@ -61,11 +61,12 @@ def path_data(element):
     raise ValueError(f"Unsupported SVG element: {tag}")
 
 
-def vector(svg):
+def vector(name, svg):
     if svg.get("viewBox") != "0 0 24 24" or svg.get("fill") != "none":
         raise ValueError("Expected a 24x24 Lucide outline icon")
+    fill = 'android:fillColor="#24222c" ' if name in ("Play", "Pause") else ""
     style = (
-        f'android:strokeColor="#24222c" android:strokeWidth="{svg.attrib["stroke-width"]}" '
+        f'{fill}android:strokeColor="#24222c" android:strokeWidth="{svg.attrib["stroke-width"]}" '
         'android:strokeLineCap="round" android:strokeLineJoin="round"'
     )
     paths = "\n".join(f'    <path {style} android:pathData="{path_data(item)}" />' for item in svg)
@@ -80,7 +81,7 @@ def vector(svg):
 svgs = json.loads(subprocess.check_output(["node", "-e", render, *icons], cwd=web))
 for name, svg in zip(icons, svgs, strict=True):
     filename = "ic_" + re.sub(r"(?<!^)([A-Z])", r"_\1", name).lower() + ".xml"
-    (main / "res/drawable" / filename).write_text(vector(ET.fromstring(svg)))
+    (main / "res/drawable" / filename).write_text(vector(name, ET.fromstring(svg)))
 
 (main / "assets").mkdir(exist_ok=True)
 shutil.copyfile(web / "node_modules/lucide-react/LICENSE", main / "assets/lucide-LICENSE.txt")

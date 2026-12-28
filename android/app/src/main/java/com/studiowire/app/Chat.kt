@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -164,7 +165,7 @@ private class Timeline {
     }
 }
 
-private sealed interface InspectorEntry {
+internal sealed interface InspectorEntry {
     data class MessageDetail(val id: Long, val focusedNotes: List<Long>? = null) : InspectorEntry
     data class Artifact(val request: ArtifactRequest) : InspectorEntry
 }
@@ -296,34 +297,137 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             }
         }
     }
-    val topEntry = inspectorStack.lastOrNull()
-    val goBack: (() -> Unit)? = if (inspectorStack.size > 1) {
-        { inspectorStack = inspectorStack.dropLast(1) }
-    } else null
     val closeAll: () -> Unit = { inspectorStack = emptyList() }
-    if (topEntry != null) key(inspectorStack.size, topEntry) {
-        when (topEntry) {
-            is InspectorEntry.MessageDetail -> feed.messages.firstOrNull { it.id == topEntry.id }?.let { message ->
-                MessageReader(message, api, room, draft, topEntry.focusedNotes, { batch = message.batch }, { req ->
-                    inspectorStack = inspectorStack + InspectorEntry.Artifact(req)
-                }, { notes ->
-                    feed.merge(listOf(message.copy(comments = notes)))
-                    refresh()
-                }, close = closeAll, onBack = goBack)
-            }
-            is InspectorEntry.Artifact -> ArtifactViewer(
-                request = topEntry.request,
-                api = api,
-                room = room,
-                draft = draft,
-                onNavigate = { next -> inspectorStack = inspectorStack + InspectorEntry.Artifact(next) },
-                onChanged = { feed.retry++; refresh() },
-                close = closeAll,
-                onBack = goBack,
-            )
+    val resolvedStack = inspectorStack.filter { entry ->
+        when (entry) {
+            is InspectorEntry.MessageDetail -> feed.messages.any { it.id == entry.id }
+            is InspectorEntry.Artifact -> true
         }
     }
+    if (resolvedStack.isNotEmpty()) {
+        InspectorStackHost(
+            stack = resolvedStack,
+            messages = feed.messages,
+            api = api,
+            room = room,
+            draft = draft,
+            onInspectBatch = { batch = it },
+            onPushArtifact = { next -> inspectorStack = inspectorStack + InspectorEntry.Artifact(next) },
+            onPopTo = { targetSize -> inspectorStack = inspectorStack.take(targetSize) },
+            onCloseAll = closeAll,
+            onMessageNotesUpdated = { msg, notes ->
+                feed.merge(listOf(msg.copy(comments = notes)))
+                refresh()
+            },
+            onArtifactChanged = {
+                feed.retry++
+                refresh()
+            },
+        )
+    }
     batch?.let { NoteList(stringResource(R.string.sent_comments), it) { batch = null } }
+}
+
+@Composable
+internal fun InspectorStackHost(
+    stack: List<InspectorEntry>,
+    messages: List<Message>,
+    api: Hub.Api,
+    room: Room,
+    draft: Draft,
+    onInspectBatch: (List<Note>) -> Unit,
+    onPushArtifact: (ArtifactRequest) -> Unit,
+    onPopTo: (Int) -> Unit,
+    onCloseAll: () -> Unit,
+    onMessageNotesUpdated: (Message, List<Note>) -> Unit,
+    onArtifactChanged: () -> Unit,
+) {
+    var topSelecting by remember { mutableStateOf(false) }
+    LaunchedEffect(stack.size) {
+        topSelecting = false
+    }
+    FullscreenDialog(
+        close = onCloseAll,
+        enabled = stack.size == 1 && !topSelecting,
+        onDismiss = {
+            if (!topSelecting) {
+                if (stack.size > 1) onPopTo(stack.size - 1)
+                else onCloseAll()
+            }
+        },
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            stack.forEachIndexed { index, entry ->
+                key(index, entry) {
+                    val isTop = index == stack.lastIndex
+                    val popHere: (() -> Unit)? = if (index > 0) {
+                        { onPopTo(index) }
+                    } else null
+                    val layerBack = rememberBackMotion(
+                        enabled = isTop && index > 0 && !topSelecting,
+                        close = { popHere?.invoke() },
+                    )
+                    if (index > 0 && layerBack.previewing) {
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Color.Black.copy(alpha = 0.14f * (1f - layerBack.progress.coerceIn(0f, 1f)))
+                            )
+                        )
+                    }
+                    Box(
+                        Modifier.fillMaxSize()
+                            .then(if (index > 0) Modifier.backPage(layerBack) else Modifier)
+                            .then(if (!isTop) Modifier.clearAndSetSemantics {} else Modifier),
+                    ) {
+                        when (entry) {
+                            is InspectorEntry.MessageDetail -> messages.firstOrNull { it.id == entry.id }?.let { message ->
+                                MessageReader(
+                                    m = message,
+                                    api = api,
+                                    room = room,
+                                    draft = draft,
+                                    initial = entry.focusedNotes,
+                                    inspect = { onInspectBatch(message.batch) },
+                                    openArtifact = onPushArtifact,
+                                    update = { notes -> onMessageNotesUpdated(message, notes) },
+                                    close = onCloseAll,
+                                    onBack = popHere,
+                                    inSharedDialog = true,
+                                    isTopLayer = isTop,
+                                    onSelectingChange = { if (isTop) topSelecting = it },
+                                )
+                            }
+                            is InspectorEntry.Artifact -> ArtifactViewer(
+                                request = entry.request,
+                                api = api,
+                                room = room,
+                                draft = draft,
+                                onNavigate = onPushArtifact,
+                                onChanged = onArtifactChanged,
+                                close = onCloseAll,
+                                onBack = popHere,
+                                inSharedDialog = true,
+                                isTopLayer = isTop,
+                                onSelectingChange = { if (isTop) topSelecting = it },
+                            )
+                        }
+                        if (!isTop) {
+                            Box(
+                                Modifier.fillMaxSize().pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            ev.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -526,10 +630,22 @@ private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, 
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for (photo in m.photos) key(photo.id) {
-                                Thumbnail(photo.id, photo.name, Modifier.size(60.dp), onDoubleTap = open,
+                                SentAttachmentTile(
+                                    attachment = photo,
+                                    modifier = Modifier.size(60.dp),
+                                    onDoubleTap = open,
                                     onOpen = if (m.id > 0L) ({
-                                        openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
-                                    }) else null) { full -> api.image(photo.id, full) }
+                                        openArtifact(
+                                            ArtifactRequest(
+                                                path = photo.path.ifBlank { "media/${photo.id}" },
+                                                sender = m.from,
+                                                messageId = m.id,
+                                                mediaId = photo.id.takeIf { photo.resolvedKind == "image" },
+                                                nameHint = photo.name,
+                                            )
+                                        )
+                                    }) else null,
+                                ) { full -> api.image(photo.id, full) }
                             }
                         }
                     }
@@ -593,9 +709,21 @@ private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, 
 }
 
 @Composable
-private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, initial: List<Long>?,
-                          inspect: () -> Unit, openArtifact: (ArtifactRequest) -> Unit,
-                          update: (List<Note>) -> Unit, close: () -> Unit, onBack: (() -> Unit)? = null) {
+internal fun MessageReader(
+    m: Message,
+    api: Hub.Api,
+    room: Room,
+    draft: Draft,
+    initial: List<Long>?,
+    inspect: () -> Unit,
+    openArtifact: (ArtifactRequest) -> Unit,
+    update: (List<Note>) -> Unit,
+    close: () -> Unit,
+    onBack: (() -> Unit)? = null,
+    inSharedDialog: Boolean = false,
+    isTopLayer: Boolean = true,
+    onSelectingChange: ((Boolean) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val switchHint = stringResource(R.string.switch_source)
     var writing by remember { mutableStateOf<Passage?>(null) }
@@ -628,8 +756,17 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
             context.copy(m.body)
         },
     )
-    FullscreenDialog(onBack ?: close, enabled = !selecting) {
-        BackHandler(enabled = selecting, onBack = selection::clear)
+    LaunchedEffect(isTopLayer) {
+        if (!isTopLayer) {
+            infoOpen = false
+            selection.clear()
+        }
+    }
+    LaunchedEffect(isTopLayer, selecting) {
+        if (isTopLayer) onSelectingChange?.invoke(selecting)
+    }
+    val readerBody: @Composable () -> Unit = {
+        BackHandler(enabled = isTopLayer && selecting, onBack = selection::clear)
         Column(Modifier.readerScreen(Color.White)) {
             InspectorHeader(
                 title = routeTitle,
@@ -661,10 +798,21 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 for (photo in m.photos) key(photo.id) {
-                                    Thumbnail(photo.id, photo.name, Modifier.size(60.dp),
+                                    SentAttachmentTile(
+                                        attachment = photo,
+                                        modifier = Modifier.size(60.dp),
                                         onOpen = if (m.id > 0L) ({
-                                            openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
-                                        }) else null) { full -> api.image(photo.id, full) }
+                                            openArtifact(
+                                                ArtifactRequest(
+                                                    path = photo.path.ifBlank { "media/${photo.id}" },
+                                                    sender = m.from,
+                                                    messageId = m.id,
+                                                    mediaId = photo.id.takeIf { photo.resolvedKind == "image" },
+                                                    nameHint = photo.name,
+                                                )
+                                            )
+                                        }) else null,
+                                    ) { full -> api.image(photo.id, full) }
                                 }
                             }
                         }
@@ -725,6 +873,13 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                     update(m.comments.filterNot { it.id == note.id })
                     draft.detach(note)
                 }) { selected = null }
+        }
+    }
+    if (inSharedDialog) {
+        readerBody()
+    } else {
+        FullscreenDialog(onBack ?: close, enabled = !selecting) {
+            readerBody()
         }
     }
 }

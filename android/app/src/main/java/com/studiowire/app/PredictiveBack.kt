@@ -75,10 +75,24 @@ internal fun Modifier.backPage(motion: BackMotion) = graphicsLayer {
 }
 
 @Composable
-internal fun FullscreenDialog(close: () -> Unit, enabled: Boolean = true, dark: Boolean = false,
-                              content: @Composable () -> Unit) {
-    Dialog(onDismissRequest = { if (enabled) close() }, properties = DialogProperties(
-        usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
+internal fun FullscreenDialog(
+    close: () -> Unit,
+    enabled: Boolean = true,
+    dark: Boolean = false,
+    onDismiss: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = {
+            if (onDismiss != null) onDismiss()
+            else if (enabled) close()
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
         val back = rememberBackMotion(enabled, close)
         val lightBars = !dark || back.previewing
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window

@@ -34,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 val MentionBlue = Color(0xFF3159B5)
@@ -57,12 +59,12 @@ class Draft(initial: String) {
     var sending by mutableStateOf(false)
     var photos by mutableStateOf<List<Photo>>(emptyList())
     var comments by mutableStateOf<List<Note>>(emptyList())
-    private data class Request(val to: String, val body: String, val photos: List<Photo>, val notes: List<Note>)
+    private data class Request(val to: String, val body: String, val photoIds: List<String>, val notes: List<Note>)
     private var pending: Request? = null
     private var key = ""
 
     fun requestKey(to: String, text: String): String {
-        val next = Request(to, text, photos, comments)
+        val next = Request(to, text, photos.map { it.id }, comments)
         if (pending != next) { pending = next; key = UUID.randomUUID().toString() }
         return key
     }
@@ -72,6 +74,7 @@ class Draft(initial: String) {
     fun clear(sticky: String?) {
         pending = null
         field.setTextAndPlaceCursorAtEnd(sticky?.let(::mentionText).orEmpty())
+        photos.forEach { it.cleanup() }
         photos = emptyList()
         comments = emptyList()
         expanded = false
@@ -143,9 +146,17 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     var menu by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf<String?>(null) }
     var inspect by remember { mutableStateOf(false) }
+    val compressJobs = remember { mutableMapOf<String, Job>() }
+    DisposableEffect(Unit) {
+        onDispose {
+            compressJobs.values.forEach { it.cancel() }
+            compressJobs.clear()
+        }
+    }
+    val hasCompressing = draft.photos.any { it.compressing }
     val editing = focused || expanded || text.isNotEmpty() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty()
     val enabled = !draft.sending && !picking
-    val valid = enabled && (mention.replace(body, "").isNotBlank() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty())
+    val valid = enabled && !hasCompressing && (mention.replace(body, "").isNotBlank() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty())
     if (inspect) NoteList(stringResource(R.string.draft_comments), draft.comments, detach = draft::detach) { inspect = false }
     val active = if (focused && field.selection.collapsed && text != dismissed)
         trigger.find(text.take(field.selection.start)) else null
@@ -156,6 +167,11 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     val showMenu = enabled && choices.isNotEmpty() && (menu || (active != null && !mention.matches(active.value)))
     val limitError = pluralStringResource(R.plurals.image_limit, MAX_IMAGES, MAX_IMAGES)
     val readError = stringResource(R.string.read_image)
+    fun removeDraftPhoto(photo: Photo) {
+        compressJobs.remove(photo.id)?.cancel()
+        photo.cleanup()
+        draft.photos = draft.photos.filterNot { it.id == photo.id }
+    }
     fun add(uris: List<Uri>) {
         if (!enabled || uris.isEmpty()) return
         if (uris.size + draft.photos.size > MAX_IMAGES) {
@@ -166,12 +182,48 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
         scope.launch {
             try {
                 error = ""
-                draft.photos = draft.photos + uris.map { readPhoto(context, it) }
+                val inspected = uris.map { inspectPickedAttachment(context, it) }
+                val added = inspected.map {
+                    when (it) {
+                        is PickedDraftResult.Ready -> it.photo
+                        is PickedDraftResult.NeedsVideoCompression -> it.placeholder
+                    }
+                }
+                draft.photos = draft.photos + added
+                for (item in inspected) {
+                    if (item is PickedDraftResult.NeedsVideoCompression) {
+                        val target = item.placeholder
+                        val job = scope.launch {
+                            try {
+                                val (finalName, compressedFile) = compressPickedVideo(context, item) { pct ->
+                                    target.progress = pct
+                                }
+                                if (draft.photos.any { it.id == target.id }) {
+                                    target.name = finalName
+                                    target.tempFile = compressedFile
+                                    target.progress = 100
+                                    target.compressing = false
+                                } else {
+                                    compressedFile.delete()
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                target.cleanup()
+                                draft.photos = draft.photos.filterNot { it.id == target.id }
+                                error = if (e is HubError) e.notice(context) else readError
+                            } finally {
+                                compressJobs.remove(target.id)
+                            }
+                        }
+                        compressJobs[target.id] = job
+                    }
+                }
             } catch (e: Exception) { error = if (e is HubError) e.notice(context) else readError }
             finally { picking = false }
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { add(it) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { add(it) }
     fun toggleMenu() {
         menu = !showMenu
         dismissed = text
@@ -201,8 +253,8 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
         val toolTint = Color(0xFF524D60)
         ToolButton(stringResource(R.string.mention), ::toggleMenu, enabled) { WireIcon(R.drawable.ic_at_sign, stringResource(R.string.mention), 22, toolTint) }
         val canAdd = enabled && draft.photos.size < MAX_IMAGES
-        ToolButton(stringResource(R.string.add_photo), { picker.launch("image/*") }, canAdd) {
-            WireIcon(R.drawable.ic_image_plus, stringResource(R.string.add_photo), 22, if (canAdd) toolTint else toolTint.copy(alpha = .4f))
+        ToolButton(stringResource(R.string.add_photo), { picker.launch(arrayOf("*/*")) }, canAdd) {
+            WireIcon(R.drawable.ic_paperclip, stringResource(R.string.add_photo), 21, if (canAdd) toolTint else toolTint.copy(alpha = .4f))
         }
     }
     Column(modifier.fillMaxWidth().padding(10.dp, 6.dp, 12.dp, 12.dp)) {
@@ -225,8 +277,7 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
                 val uris = mutableListOf<Uri>()
                 val remaining = content.consume { item ->
                     val uri = item.uri
-                    if (uri?.scheme == "content" && content.clipEntry.clipData.description.hasMimeType("image/*"))
-                        uris.add(uri) else false
+                    if (uri?.scheme == "content") uris.add(uri) else false
                 }
                 add(uris)
                 remaining
@@ -237,11 +288,11 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                draft.photos.forEach { photo -> key(photo) {
+                draft.photos.forEach { photo -> key(photo.id) {
                     Box {
-                        Thumbnail(photo.hashCode().toString(), photo.name, Modifier.size(62.dp), true) { photo.data }
+                        DraftAttachmentTile(photo, Modifier.size(62.dp))
                         Box(Modifier.align(Alignment.TopEnd).size(25.dp).clip(round).background(Ink)
-                            .clickable(enabled) { draft.photos = draft.photos - photo }, contentAlignment = Alignment.Center) {
+                            .clickable(!draft.sending) { removeDraftPhoto(photo) }, contentAlignment = Alignment.Center) {
                             WireIcon(R.drawable.ic_x, stringResource(R.string.remove_photo), 15, Color.White)
                         }
                     }
