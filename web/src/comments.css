@@ -238,10 +238,15 @@ h2.inspectorTitle {
   border-radius: 999px;
   color: var(--muted);
 }
-.inspectorInfoBtn.icon:hover,
+.inspectorInfoBtn.icon:hover:not(:disabled),
 .inspectorInfoBtn.icon.active {
   background: #f0ecf9;
   color: var(--ink);
+}
+.inspectorInfoBtn.icon:disabled,
+.inspectorMoreBtn.icon:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
 .inspectorRightBtns {
   flex: none;
@@ -386,7 +391,9 @@ a.inspectorMoreItem:hover {
   bottom: 16px;
   z-index: 15;
   width: 44px;
-  padding: 4px;
+  min-height: 44px;
+  padding: 3.5px;
+  box-sizing: border-box;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(12px);
@@ -396,6 +403,7 @@ a.inspectorMoreItem:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 3px;
 }
 .dockIconBtn {
@@ -450,16 +458,17 @@ a.inspectorMoreItem:hover {
 }
 .dockCountBadge {
   position: absolute;
-  top: -3px;
-  right: -5px;
-  min-width: 18px;
-  height: 17px;
-  padding: 0 4.5px;
+  top: -6px;
+  right: -7px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 4px;
+  box-sizing: border-box;
   border-radius: 999px;
   background: var(--sun);
   border: 1.4px solid var(--ink);
   color: var(--ink);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   line-height: 1;

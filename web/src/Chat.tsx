@@ -1,6 +1,6 @@
 import { t, commentsLabel, locale } from './i18n'
 import { Fragment, useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
-import { Picture, uploadBody, type DraftImage } from './Media'
+import { attachmentKind, Picture, uploadBody, type DraftImage } from './Media'
 import { ManageMembers } from './ManageMembers'
 import { MessageBody, type LocalArtifactHref } from './MessageBody'
 import { NoteChip, NoteList, notesAt, Reader } from './Comments'
@@ -613,7 +613,7 @@ export function Chat({
           path: image.path || 'media/' + image.id,
           sender: message.from,
           messageId: message.id,
-          mediaId: image.id,
+          mediaId: attachmentKind(image) === 'image' ? image.id : undefined,
           nameHint: image.name,
         },
       },
@@ -634,7 +634,7 @@ export function Chat({
           path: image.path || 'media/' + image.id,
           sender: message.from,
           messageId: message.id,
-          mediaId: image.id,
+          mediaId: attachmentKind(image) === 'image' ? image.id : undefined,
           nameHint: image.name,
         },
       },

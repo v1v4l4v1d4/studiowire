@@ -96,10 +96,13 @@ export function InspectorHeader({
   infoAddress,
   infoCopyValue,
   infoMeta,
+  infoEnabled = true,
   infoOpen,
   onToggleInfo,
   onCloseInfo,
   menuItems = [],
+  reserveMenuSlot = false,
+  menuEnabled = true,
   onBack,
   backTitle,
   expandButton,
@@ -110,10 +113,13 @@ export function InspectorHeader({
   infoAddress: string
   infoCopyValue?: string
   infoMeta?: string
+  infoEnabled?: boolean
   infoOpen: boolean
   onToggleInfo: () => void
   onCloseInfo: () => void
   menuItems?: InspectorMenuItem[]
+  reserveMenuSlot?: boolean
+  menuEnabled?: boolean
   onBack?: () => void
   backTitle?: string
   expandButton?: ReactNode
@@ -132,6 +138,14 @@ export function InspectorHeader({
   useEffect(() => {
     setCopied(false)
   }, [infoAddress, infoOpen])
+
+  const canOpenMenu = menuEnabled && menuItems.length > 0
+  useEffect(() => {
+    if (!canOpenMenu && menuOpen) setMenuOpen(false)
+  }, [canOpenMenu, menuOpen])
+  useEffect(() => {
+    if (!infoEnabled && infoOpen) onCloseInfo()
+  }, [infoEnabled, infoOpen, onCloseInfo])
 
   useLayoutEffect(() => {
     if (!infoOpen) return
@@ -238,18 +252,20 @@ export function InspectorHeader({
         <div className="inspectorAnchorWrap" ref={infoWrapRef}>
           <button
             type="button"
-            className={'icon inspectorInfoBtn' + (infoOpen ? ' active' : '')}
+            className={'icon inspectorInfoBtn' + (infoEnabled && infoOpen ? ' active' : '')}
             aria-label={t('item_info')}
             title={t('item_info')}
-            aria-expanded={infoOpen}
+            aria-expanded={infoEnabled && infoOpen}
+            disabled={!infoEnabled}
             onClick={() => {
+              if (!infoEnabled) return
               setMenuOpen(false)
               onToggleInfo()
             }}
           >
             <Info size={16} />
           </button>
-          {infoOpen && (
+          {infoEnabled && infoOpen && (
             <div
               ref={infoPopoverRef}
               className="inspectorInfoPopover"
@@ -285,22 +301,24 @@ export function InspectorHeader({
       </div>
 
       <div className="inspectorRightBtns">
-        {menuItems.length > 0 && (
+        {(reserveMenuSlot || menuItems.length > 0) && (
           <div className="inspectorAnchorWrap" ref={menuWrapRef}>
             <button
               type="button"
-              className={'icon inspectorMoreBtn' + (menuOpen ? ' active' : '')}
+              className={'icon inspectorMoreBtn' + (menuOpen && canOpenMenu ? ' active' : '')}
               aria-label={t('more_actions')}
               title={t('more_actions')}
-              aria-expanded={menuOpen}
+              aria-expanded={menuOpen && canOpenMenu}
+              disabled={!canOpenMenu}
               onClick={() => {
+                if (!canOpenMenu) return
                 if (infoOpen) onCloseInfo()
                 setMenuOpen((v) => !v)
               }}
             >
               <Ellipsis size={18} />
             </button>
-            {menuOpen && (
+            {menuOpen && canOpenMenu && (
               <div className="inspectorMoreMenu" role="menu" aria-label={t('more_actions')}>
                 {menuItems.map((item) =>
                   item.href ? (

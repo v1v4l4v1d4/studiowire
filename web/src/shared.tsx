@@ -70,11 +70,16 @@ export type Delivery = {
   status: DeliveryStatus
   detail?: string
 }
+export type AttachmentKind = 'image' | 'video' | 'audio' | 'document'
 export type ImageAttachment = {
   id: string
   name: string
   path?: string
+  kind?: AttachmentKind
   preview?: File
+  posterUrl?: string
+  compressing?: boolean
+  progress?: number
 }
 export type Note = {
   id: number
@@ -105,7 +110,15 @@ export type Message = {
   time: number
 }
 export type State = { rooms: Room[]; sidecar: boolean; binary_upload?: boolean }
-export type ArtifactKind = 'markdown' | 'text' | 'html' | 'url' | 'image' | 'video' | 'unsupported'
+export type ArtifactKind =
+  | 'markdown'
+  | 'text'
+  | 'html'
+  | 'url'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'unsupported'
 export type Artifact = {
   path: string
   name: string

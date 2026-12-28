@@ -161,13 +161,13 @@ test('多后端切换、默认全员广播、绿色扇形与打钩进度弹层�
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
       'base64',
     )
-    await page.getByLabel('选择图片文件').setInputFiles({
+    await page.getByLabel('选择附件文件').setInputFiles({
       name: 'demo.png',
       mimeType: 'image/png',
       buffer: png1x1,
     })
     await expect(page.locator('.draftThumb')).toHaveCount(1)
-    await page.getByRole('button', { name: '预览图片 demo.png' }).click()
+    await page.getByRole('button', { name: '预览 demo.png' }).click()
     await expect(dialog.locator('.lightbox img')).toHaveAttribute('alt', 'demo.png')
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
@@ -550,7 +550,7 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
       new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }),
     )
   })
-  await button('预览图片 paste.png').click()
+  await button('预览 paste.png').click()
   const preview = page.locator('.lightbox img')
   await expect(preview).toBeInViewport({ ratio: 1 })
   await expect(preview).toHaveAttribute('alt', 'paste.png')
@@ -558,7 +558,7 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await page.locator('dialog[open]').getByRole('button', { name: '关闭' }).click()
   await expect(input).toContainText('手机端提及测试')
   await expect(input.locator('.mentionToken')).toHaveText('@Antigravity')
-  await button('移除图片 paste.png').click()
+  await button('移除 paste.png').click()
   await expect(page.locator('.draftThumb')).toHaveCount(0)
   await expect(preview).toHaveCount(0)
   await button('发送消息').click()
@@ -1090,7 +1090,7 @@ test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多
     await input.evaluate((el) => el.scrollHeight === el.clientHeight && el.clientHeight > 45),
   ).toBeTruthy()
   const image = await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 250 } })
-  const picker = page.getByLabel('选择图片文件')
+  const picker = page.getByLabel('选择附件文件')
   const photos = Array.from({ length: 10 }, (_, i) => ({
     name: `mobile-${i + 1}.png`,
     mimeType: 'image/png',
@@ -1099,15 +1099,15 @@ test('Android 空 room 进入控制台，零高度视口下弹窗、图片和多
   await picker.setInputFiles(photos.slice(0, 4))
   await expect(page.locator('.draftThumb')).toHaveCount(4)
   await picker.setInputFiles(photos.slice(4))
-  await expect(page.getByText('单条消息最多附加 9 张图片')).toBeVisible()
+  await expect(page.getByText('单条消息最多附加 9 个附件')).toBeVisible()
   await expect(page.locator('.draftThumb')).toHaveCount(4)
   await picker.setInputFiles(photos.slice(4, 9))
   await expect(page.locator('.draftThumb')).toHaveCount(9)
-  await expect(button('添加图片')).toBeDisabled()
+  await expect(button('添加附件')).toBeDisabled()
   const strip = page.locator('.draftImages')
   expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBeTruthy()
-  await button('移除图片 mobile-9.png').click()
-  await expect(button('添加图片')).toBeEnabled()
+  await button('移除 mobile-9.png').click()
+  await expect(button('添加附件')).toBeEnabled()
   await picker.setInputFiles(photos[8])
   await expect(page.locator('.draftThumb')).toHaveCount(9)
   const mediaRequests: string[] = []
@@ -1228,14 +1228,14 @@ test.describe('手机消息编辑器', () => {
     await input.tap()
     await page.setViewportSize({ width: 390, height: 464 })
     await page.keyboard.insertText('第一行')
-    for (const icon of [mention, button('添加图片'), expand, send]) {
+    for (const icon of [mention, button('添加附件'), expand, send]) {
       await expect(icon).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
     }
     const line = (await input.boundingBox())!
     const toolbar = (await send.boundingBox())!
     expect(toolbar.y).toBeGreaterThan(line.y + line.height)
     expect((await expand.boundingBox())!.x).toBeGreaterThanOrEqual(line.x + line.width)
-    for (const action of [mention, button('添加图片')]) {
+    for (const action of [mention, button('添加附件')]) {
       const box = (await action.boundingBox())!
       expect(Math.abs(box.y - toolbar.y)).toBeLessThan(5)
       expect(box.x).toBeLessThan(toolbar.x)
@@ -1268,20 +1268,20 @@ test.describe('手机消息编辑器', () => {
     await expect(mention).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     await expect(collapse).toBeVisible()
     expect(await input.innerText()).toBe(draft)
-    await page.getByLabel('选择图片文件').setInputFiles({
+    await page.getByLabel('选择附件文件').setInputFiles({
       name: '随附截图.png',
       mimeType: 'image/png',
       buffer: await page.screenshot(),
     })
-    await expect(button('预览图片 随附截图.png')).toBeInViewport()
-    await button('预览图片 随附截图.png').tap()
+    await expect(button('预览 随附截图.png')).toBeInViewport()
+    await button('预览 随附截图.png').tap()
     await expect(page.locator('.lightbox img')).toBeVisible()
     expect(await androidBack()).toBe(false)
     await expect(page.locator('.lightbox img')).toBeHidden()
     await expect(collapse).toBeVisible()
     await collapse.tap()
     await expect(input).toBeFocused()
-    await expect(button('预览图片 随附截图.png')).toBeInViewport()
+    await expect(button('预览 随附截图.png')).toBeInViewport()
     await page.keyboard.insertText('完')
     expect(await input.innerText()).toBe(draft + '完')
     await expand.tap()
@@ -2778,4 +2778,205 @@ test('长消息、Markdown/源码与 HTML 预览滚动到底部添加评论后�
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('输入框附件：大图自适应压缩、文档、音频与客户端压缩视频并排正方形展示，发送后排队显示正方形并支持预览批注', async ({
+  browser,
+}) => {
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1320, height: 860 } })
+  await page.goto('http://127.0.0.1:22310/')
+  await page.getByLabel('登录邮箱').fill('demo@example.com')
+  await page.getByLabel('一次性登录码').fill('fixture-attachments-mixed')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByLabel('消息正文')).toBeVisible()
+
+  const docBuffer = Buffer.from(
+    '# 附件能力验收单\n\n- 支持图片压缩、文档、音频与视频并排正方形展示\n- 视频与大图均先在客户端压缩再上传\n',
+    'utf8',
+  )
+
+  // Generate a 0.25s 8kHz 16-bit mono PCM WAV audio buffer in Node.
+  const wavSamples = 2000
+  const wavBuffer = Buffer.alloc(44 + wavSamples * 2)
+  wavBuffer.write('RIFF', 0)
+  wavBuffer.writeUInt32LE(36 + wavSamples * 2, 4)
+  wavBuffer.write('WAVEfmt ', 8)
+  wavBuffer.writeUInt32LE(16, 16)
+  wavBuffer.writeUInt16LE(1, 20)
+  wavBuffer.writeUInt16LE(1, 22)
+  wavBuffer.writeUInt32LE(8000, 24)
+  wavBuffer.writeUInt32LE(16000, 28)
+  wavBuffer.writeUInt16LE(2, 32)
+  wavBuffer.writeUInt16LE(16, 34)
+  wavBuffer.write('data', 36)
+  wavBuffer.writeUInt32LE(wavSamples * 2, 40)
+  for (let i = 0; i < wavSamples; i++) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / 8000) * 14000)
+    wavBuffer.writeInt16LE(sample, 44 + i * 2)
+  }
+
+  // Generate a real 3200x2400 high-resolution opaque PNG photo AND a 1600x900 video inside Chromium.
+  const { largePngBase64, sourceVideoBase64 } = await page.evaluate(async () => {
+    const imgCanvas = document.createElement('canvas')
+    imgCanvas.width = 3200
+    imgCanvas.height = 2400
+    const ictx = imgCanvas.getContext('2d')!
+    const grad = ictx.createLinearGradient(0, 0, 3200, 2400)
+    grad.addColorStop(0, '#1f2937')
+    grad.addColorStop(0.5, '#4338ca')
+    grad.addColorStop(1, '#f59e0b')
+    ictx.fillStyle = grad
+    ictx.fillRect(0, 0, 3200, 2400)
+    for (let i = 0; i < 180; i++) {
+      ictx.fillStyle = `hsl(${(i * 37) % 360} 75% 58%)`
+      ictx.fillRect((i * 173) % 3000, (i * 131) % 2200, 220, 160)
+    }
+    const pngDataUrl = imgCanvas.toDataURL('image/png')
+    const largePngBase64 = pngDataUrl.slice(pngDataUrl.indexOf(',') + 1)
+
+    const canvas = document.createElement('canvas')
+    canvas.width = 1600
+    canvas.height = 900
+    const ctx = canvas.getContext('2d')!
+    const stream = canvas.captureStream(24)
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+      ? 'video/webm;codecs=vp8'
+      : 'video/webm'
+    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 })
+    const chunks: BlobPart[] = []
+    rec.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data)
+    }
+    rec.start(60)
+    for (let frame = 0; frame < 10; frame++) {
+      ctx.fillStyle = frame % 2 === 0 ? '#312c45' : '#4a3f72'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.fillStyle = '#ffdc62'
+      ctx.fillRect(140 + frame * 80, 220, 420, 320)
+      await new Promise((r) => setTimeout(r, 45))
+    }
+    const blob = await new Promise<Blob>((resolve) => {
+      rec.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }))
+      rec.stop()
+    })
+    for (const tr of stream.getTracks()) tr.stop()
+    const buf = new Uint8Array(await blob.arrayBuffer())
+    let binary = ''
+    for (let i = 0; i < buf.length; i++) binary += String.fromCharCode(buf[i])
+    return { largePngBase64, sourceVideoBase64: btoa(binary) }
+  })
+  const rawLargePngBuf = Buffer.from(largePngBase64, 'base64')
+  const rawVideoBuf = Buffer.from(sourceVideoBase64, 'base64')
+
+  await page.getByLabel('选择附件文件').setInputFiles([
+    { name: '高清原图.png', mimeType: 'image/png', buffer: rawLargePngBuf },
+    { name: '附件验收单.md', mimeType: 'text/markdown', buffer: docBuffer },
+    { name: '语音备忘.wav', mimeType: 'audio/wav', buffer: wavBuffer },
+    { name: '高分录屏.webm', mimeType: 'video/webm', buffer: rawVideoBuf },
+  ])
+
+  const draftTiles = page.locator('.draftImages .draftThumb')
+  await expect(draftTiles).toHaveCount(4)
+
+  // Wait for client-side image & video compression to complete.
+  await expect(page.locator('.draftThumb .tileVideoProgress')).toHaveCount(0, { timeout: 15000 })
+  await expect(page.getByRole('button', { name: '预览 高清原图.jpg' })).toBeVisible({ timeout: 10000 })
+  await expect(page.locator('.draftThumb .tilePlayBadge')).toBeVisible()
+  await expect(page.locator('.draftThumb .tileVideoPoster')).toBeVisible()
+  await expect(page.locator('.draftThumb .tileDoc')).toContainText('MD')
+  await expect(page.locator('.draftThumb .tileAudio')).toContainText('WAV')
+  await expect(page.locator('.draftThumb .tileAudioName')).toHaveText('语音备忘.wav')
+
+  // Verify all 4 composer tiles are square 58x58 and aligned horizontally.
+  const draftBoxes = await draftTiles.evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect()
+      return { w: Math.round(r.width), h: Math.round(r.height), y: Math.round(r.y) }
+    }),
+  )
+  expect(draftBoxes).toEqual([
+    { w: 58, h: 58, y: draftBoxes[0].y },
+    { w: 58, h: 58, y: draftBoxes[0].y },
+    { w: 58, h: 58, y: draftBoxes[0].y },
+    { w: 58, h: 58, y: draftBoxes[0].y },
+  ])
+
+  // Draft document preview lightbox works before sending.
+  await page.getByRole('button', { name: '预览 附件验收单.md' }).click()
+  await expect(page.locator('dialog[open] .draftDocPreview')).toContainText('附件能力验收单')
+  await page.keyboard.press('Escape')
+
+  const composer = page.getByLabel('消息正文')
+  await composer.fill('请查收压缩图片、文档、音频和压缩录屏')
+  const postRespPromise = page.waitForResponse(
+    (res) => res.request().method() === 'POST' && res.url().endsWith('/messages'),
+  )
+  await composer.press('Enter')
+  const postResp = await postRespPromise
+  expect(postResp.status()).toBe(200)
+  const sentJson = await postResp.json()
+  expect(sentJson.images.map((x: { kind: string }) => x.kind)).toEqual([
+    'image',
+    'document',
+    'audio',
+    'video',
+  ])
+  expect(sentJson.images[0].name).toBe('高清原图.jpg')
+
+  const sentBubble = page
+    .locator('article.line.user')
+    .filter({ hasText: '请查收压缩图片、文档、音频和压缩录屏' })
+  const sentTiles = sentBubble.locator('.msgImages .attachThumb')
+  await expect(sentTiles).toHaveCount(4)
+
+  // Verify all 4 sent bubble tiles are 58x58 squares queued side-by-side in a row.
+  const sentBoxes = await sentTiles.evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect()
+      return { w: Math.round(r.width), h: Math.round(r.height), y: Math.round(r.y) }
+    }),
+  )
+  expect(sentBoxes).toEqual([
+    { w: 58, h: 58, y: sentBoxes[0].y },
+    { w: 58, h: 58, y: sentBoxes[0].y },
+    { w: 58, h: 58, y: sentBoxes[0].y },
+    { w: 58, h: 58, y: sentBoxes[0].y },
+  ])
+
+  // 1) Click compressed image tile -> confirms 3200x2400 PNG was downscaled to 2048x1536 JPG and shrank significantly!
+  await sentBubble.getByRole('button', { name: '查看图片 高清原图.jpg' }).click()
+  const viewer = page.locator('section.artifactPane.artifactViewer')
+  await expect(viewer).toBeVisible()
+  const fullImg = viewer.locator('.artifactImageWrap img')
+  await expect
+    .poll(() => fullImg.evaluate((el: HTMLImageElement) => el.naturalWidth))
+    .toBe(2048)
+  expect(await fullImg.evaluate((el: HTMLImageElement) => el.naturalHeight)).toBe(1536)
+
+  // 2) Click sent audio tile -> opens audio player in ArtifactViewer and supports timestamped audio comment!
+  await sentBubble.getByRole('button', { name: '查看 语音备忘.wav' }).click()
+  const audioEl = viewer.locator('audio.artifactAudio')
+  await expect(audioEl).toBeVisible()
+  await viewer.getByRole('button', { name: '评论', exact: true }).click()
+  await page.getByPlaceholder(/在当前时间点/).fill('这段音频开头很清晰')
+  await page.getByRole('button', { name: '添加评论' }).click()
+  await expect(page.locator('dialog[open]')).toContainText('这段音频开头很清晰')
+  await page.keyboard.press('Escape')
+  await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
+
+  // 3) Click sent Markdown document square tile -> opens rendered Markdown in ArtifactViewer!
+  await sentBubble.getByRole('button', { name: '查看 附件验收单.md' }).click()
+  await expect(viewer).toContainText('附件能力验收单')
+
+  // 4) Click sent compressed video square tile -> opens video in ArtifactViewer and confirms downscaled 1280x720 dimensions!
+  await sentBubble.getByRole('button', { name: /查看 高分录屏\.(mp4|webm)/ }).click()
+  const videoEl = viewer.locator('video.artifactVideo')
+  await expect(videoEl).toBeVisible()
+  await expect
+    .poll(() =>
+      videoEl.evaluate((v: HTMLVideoElement) => (v.readyState >= 1 ? v.videoWidth : 0)),
+    )
+    .toBe(1280)
+  expect(await videoEl.evaluate((v: HTMLVideoElement) => v.videoHeight)).toBe(720)
+  await page.close()
 })

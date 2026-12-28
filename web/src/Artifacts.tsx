@@ -25,6 +25,7 @@ import {
   FileText,
   Maximize2,
   Minimize2,
+  Music,
   RefreshCw,
 } from 'lucide-react'
 import {
@@ -506,6 +507,7 @@ export function ArtifactViewer({
     pointerId: number
   } | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const audioRef = useRef<HTMLAudioElement>(null)
   const artifactRef = useRef<Artifact | undefined>(undefined)
   artifactRef.current = artifact
   const navFetchSeq = useRef(0)
@@ -644,7 +646,7 @@ export function ArtifactViewer({
   ])
 
   useEffect(() => {
-    if (!artifact || artifact.kind !== 'video') return
+    if (!artifact || (artifact.kind !== 'video' && artifact.kind !== 'audio')) return
     let active = true
     let url = ''
     setVideoFailed(false)
@@ -1485,9 +1487,10 @@ export function ArtifactViewer({
     if (artifact.kind === 'image') {
       quote = t('artifact_whole_image')
       meta = JSON.stringify({ x: 0, y: 0, w: 1, h: 1 })
-    } else if (artifact.kind === 'video') {
-      const seconds = Math.round((videoRef.current?.currentTime || 0) * 1000) / 1000
-      videoRef.current?.pause()
+    } else if (artifact.kind === 'video' || artifact.kind === 'audio') {
+      const mediaEl = artifact.kind === 'audio' ? audioRef.current : videoRef.current
+      const seconds = Math.round((mediaEl?.currentTime || 0) * 1000) / 1000
+      mediaEl?.pause()
       quote = formatTimestamp(seconds)
       meta = JSON.stringify({ time: seconds })
     } else if (artifact.kind === 'url') {
@@ -1644,6 +1647,13 @@ export function ArtifactViewer({
       ? t('live_localhost_preview')
       : `${formatBytes(artifact.size)} · ${artifact.kind}`
     : undefined
+  const isUrlTarget =
+    artifact?.kind === 'url' || (!artifact && isLocalhostPreviewUrl(request.path))
+  const isUnresolvedMediaPlaceholder =
+    !artifact &&
+    (/^media\/[0-9]{4}-[0-9]{2}-[0-9]{2}\/[a-zA-Z0-9._-]+$/.test(displayAddress) ||
+      (Boolean(request.mediaId) && displayAddress === 'media/' + request.mediaId))
+  const hasCopyableAddress = isUrlTarget || !!artifact || !isUnresolvedMediaPlaceholder
   const menuItems: InspectorMenuItem[] =
     artifact?.kind === 'url'
       ? [
@@ -1694,7 +1704,15 @@ export function ArtifactViewer({
               onClick: () => void copyTextToClipboard(displayAddress),
             },
           ]
-        : []
+        : hasCopyableAddress
+          ? [
+              {
+                label: isUrlTarget ? t('artifact_copy_url') : t('artifact_copy_path'),
+                icon: <Copy size={15} aria-hidden="true" />,
+                onClick: () => void copyTextToClipboard(displayAddress),
+              },
+            ]
+          : []
 
   const canSelectRegion =
     !readonly &&
@@ -1712,8 +1730,15 @@ export function ArtifactViewer({
       ? t('comment_whole_image_placeholder')
       : artifact?.kind === 'url' || artifact?.kind === 'html'
         ? t('comment_whole_page_placeholder')
-        : artifact?.kind === 'video'
-          ? t('comment_video_time_placeholder', formatTimestamp(videoRef.current?.currentTime || 0))
+        : artifact?.kind === 'video' || artifact?.kind === 'audio'
+          ? t(
+              'comment_video_time_placeholder',
+              formatTimestamp(
+                (artifact?.kind === 'audio'
+                  ? audioRef.current?.currentTime
+                  : videoRef.current?.currentTime) || 0,
+              ),
+            )
           : t('comment_whole_file_placeholder')
 
   const body = (
@@ -1726,10 +1751,12 @@ export function ArtifactViewer({
             <FileText size={28} aria-hidden="true" />
             <h3>{t('artifact_load_failed')}</h3>
             <p>{loadError}</p>
-            <div className="artifactUnsupportedPath">
-              <code>{request.path}</code>
-              <CopyText text={request.path} />
-            </div>
+            {hasCopyableAddress && (
+              <div className="artifactUnsupportedPath">
+                <code>{displayAddress}</code>
+                <CopyText text={displayAddress} />
+              </div>
+            )}
           </div>
         ) : artifact || thumbSrc ? (
           <div
@@ -2114,6 +2141,33 @@ export function ArtifactViewer({
                   <p>{t('artifact_loading')}</p>
                 )}
               </div>
+            ) : artifact?.kind === 'audio' ? (
+              <div className="artifactStageAudio">
+                {videoFailed ? (
+                  <p role="alert">{t('artifact_load_failed')}</p>
+                ) : videoSrc ? (
+                  <div className="artifactAudioCard">
+                    <div className="artifactAudioHead">
+                      <span className="artifactAudioIcon" aria-hidden="true">
+                        <Music size={22} />
+                      </span>
+                      <div className="artifactAudioMeta">
+                        <strong>{artifact.name}</strong>
+                        <small>{infoMeta}</small>
+                      </div>
+                    </div>
+                    <audio
+                      ref={audioRef}
+                      className="artifactAudio"
+                      src={videoSrc}
+                      controls
+                      preload="metadata"
+                    />
+                  </div>
+                ) : (
+                  <p>{t('artifact_loading')}</p>
+                )}
+              </div>
             ) : null}
             <InspectorFloatDock
               canSelectRegion={canSelectRegion}
@@ -2123,6 +2177,7 @@ export function ArtifactViewer({
               commentCount={artifact?.comments.length || 0}
               onOpenComments={() => {
                 if (artifact?.kind === 'video') videoRef.current?.pause()
+                if (artifact?.kind === 'audio') audioRef.current?.pause()
                 setView([])
               }}
             />
@@ -2231,12 +2286,15 @@ export function ArtifactViewer({
     <InspectorHeader
       title={title}
       preferMiddle={!useHtmlPageTitle}
-      infoAddress={displayAddress}
+      infoAddress={hasCopyableAddress ? displayAddress : title}
       infoMeta={infoMeta}
+      infoEnabled={hasCopyableAddress}
       infoOpen={infoOpen}
       onToggleInfo={() => setInfoOpen((v) => !v)}
       onCloseInfo={() => setInfoOpen(false)}
       menuItems={menuItems}
+      reserveMenuSlot
+      menuEnabled={!loading}
       onBack={
         onBack
           ? () => {

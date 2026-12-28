@@ -1,5 +1,16 @@
 import { t } from './i18n'
-import { Picture, type DraftImage } from './Media'
+import {
+  classifySelectedFile,
+  FILE_INPUT_ACCEPT,
+  MAX_ATTACHMENTS,
+  MAX_AUDIO_BYTES,
+  MAX_DOC_BYTES,
+  MAX_IMAGE_SOURCE_BYTES,
+  Picture,
+  prepareImageAttachment,
+  prepareVideoAttachment,
+  type DraftImage,
+} from './Media'
 import {
   forwardRef,
   useEffect,
@@ -8,7 +19,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { ArrowUp, AtSign, ImagePlus, Maximize2, Minimize2, X } from 'lucide-react'
+import { ArrowUp, AtSign, Maximize2, Minimize2, Paperclip, X } from 'lucide-react'
 import {
   agentAliases,
   agents,
@@ -43,10 +54,6 @@ type Option = {
   subtitle: string
   keywords: string
 }
-
-const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const MAX_IMAGES = 9
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 function isMentionEl(n: Node | null): n is HTMLElement {
   return !!n && n.nodeType === Node.ELEMENT_NODE && !!(n as HTMLElement).dataset.mention
@@ -311,9 +318,21 @@ export const Composer = forwardRef<
   const [query, setQuery] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [expanded, setExpanded] = useState(false)
+  const compressJobsRef = useRef<Map<string, AbortController>>(new Map())
 
+  useEffect(() => {
+    return () => {
+      for (const ctrl of compressJobsRef.current.values()) ctrl.abort()
+      compressJobsRef.current.clear()
+    }
+  }, [])
+
+  const hasCompressing = images.some((x) => x.compressing)
   const canSend =
-    !posting && present.length > 0 && (hasContent || images.length > 0 || !!commentAttachment)
+    !posting &&
+    !hasCompressing &&
+    present.length > 0 &&
+    (hasContent || images.length > 0 || !!commentAttachment)
 
   const allOptions: Option[] = [
     ...(present.length > 1
@@ -417,27 +436,135 @@ export const Composer = forwardRef<
     }
   }, [backendId, room.id])
 
+  function cancelAllCompression() {
+    for (const ctrl of compressJobsRef.current.values()) ctrl.abort()
+    compressJobsRef.current.clear()
+  }
+
+  function removeDraftAttachment(id: string) {
+    const ctrl = compressJobsRef.current.get(id)
+    if (ctrl) {
+      ctrl.abort()
+      compressJobsRef.current.delete(id)
+    }
+    setImages((old) => old.filter((x) => x.id !== id))
+  }
+
   function addFiles(list: FileList | File[]) {
     const files = Array.from(list)
     if (!files.length) return
-    if (images.length + files.length > MAX_IMAGES) {
-      onError(t('photo_limit', MAX_IMAGES))
+    if (images.length + files.length > MAX_ATTACHMENTS) {
+      onError(t('attachment_limit', MAX_ATTACHMENTS))
       return
     }
     const added: DraftImage[] = []
+    const imageJobs: { id: string; file: File; controller: AbortController }[] = []
+    const videoJobs: { id: string; file: File; controller: AbortController }[] = []
     for (const f of files) {
-      if (!ALLOWED_TYPES.has(f.type)) {
-        onError(t('image_types'))
+      const kind = classifySelectedFile(f)
+      if (!kind) {
+        onError(t('attachment_types'))
         return
       }
-      if (f.size > MAX_IMAGE_BYTES) {
+      if (kind === 'image' && f.size > MAX_IMAGE_SOURCE_BYTES) {
         onError(t('image_size'))
         return
       }
-      added.push({ id: nonce(), name: f.name || 'image.png', preview: f })
+      if (kind === 'audio' && f.size > MAX_AUDIO_BYTES) {
+        onError(t('audio_size'))
+        return
+      }
+      if (kind === 'document' && f.size > MAX_DOC_BYTES) {
+        onError(t('doc_size'))
+        return
+      }
+      const id = nonce()
+      if (kind === 'video') {
+        const controller = new AbortController()
+        videoJobs.push({ id, file: f, controller })
+        added.push({
+          id,
+          name: f.name || 'video.mp4',
+          kind: 'video',
+          preview: f,
+          compressing: true,
+          progress: 0,
+        })
+      } else if (kind === 'image') {
+        const controller = new AbortController()
+        imageJobs.push({ id, file: f, controller })
+        added.push({
+          id,
+          name: f.name || 'image.jpg',
+          kind: 'image',
+          preview: f,
+          compressing: true,
+        })
+      } else {
+        added.push({
+          id,
+          name: f.name || (kind === 'audio' ? 'audio.mp3' : 'document.txt'),
+          kind,
+          preview: f,
+        })
+      }
     }
     onError('')
-    setImages((old) => [...old, ...added].slice(0, MAX_IMAGES))
+    setImages((old) => [...old, ...added].slice(0, MAX_ATTACHMENTS))
+    for (const job of imageJobs) {
+      compressJobsRef.current.set(job.id, job.controller)
+      void prepareImageAttachment(job.file, job.controller.signal)
+        .then((res) => {
+          compressJobsRef.current.delete(job.id)
+          setImages((old) =>
+            old.map((x) =>
+              x.id === job.id
+                ? {
+                    ...x,
+                    name: res.name,
+                    preview: res.file,
+                    compressing: false,
+                  }
+                : x,
+            ),
+          )
+        })
+        .catch((err) => {
+          compressJobsRef.current.delete(job.id)
+          if ((err as Error)?.name === 'AbortError') return
+          setImages((old) => old.filter((x) => x.id !== job.id))
+          onError((err as Error)?.message || t('image_size'))
+        })
+    }
+    for (const job of videoJobs) {
+      compressJobsRef.current.set(job.id, job.controller)
+      void prepareVideoAttachment(job.file, job.controller.signal, (patch) => {
+        setImages((old) => old.map((x) => (x.id === job.id ? { ...x, ...patch } : x)))
+      })
+        .then((res) => {
+          compressJobsRef.current.delete(job.id)
+          setImages((old) =>
+            old.map((x) =>
+              x.id === job.id
+                ? {
+                    ...x,
+                    name: res.name,
+                    preview: res.file,
+                    posterUrl: res.posterUrl ?? x.posterUrl,
+                    compressing: false,
+                    progress: 100,
+                  }
+                : x,
+            ),
+          )
+        })
+        .catch((err) => {
+          compressJobsRef.current.delete(job.id)
+          if ((err as Error)?.name === 'AbortError') return
+          setImages((old) => old.filter((x) => x.id !== job.id))
+          onError((err as Error)?.message || t('video_size'))
+        })
+    }
   }
 
   function syncFromDOM(checkMenu = true) {
@@ -554,6 +681,7 @@ export const Composer = forwardRef<
       el.innerHTML = ''
       closeMenu()
       setExpanded(false)
+      cancelAllCompression()
       setImages([])
       if (sticky) {
         const span = createMentionSpan(sticky)
@@ -597,7 +725,7 @@ export const Composer = forwardRef<
 
   function submitCurrent() {
     const el = editorRef.current
-    if (!el || posting || present.length === 0) return
+    if (!el || posting || hasCompressing || present.length === 0) return
     const { body, to, explicitSingle, hasMessageText } = extractDraft(el, present)
     if (!hasMessageText && images.length === 0 && !commentAttachment) return
     onSend(body, to, images, explicitSingle)
@@ -607,12 +735,12 @@ export const Composer = forwardRef<
     <button
       type="button"
       className="icon attachBtn"
-      aria-label={t('add_photo')}
-      title={t('upload_photo')}
-      disabled={posting || images.length >= MAX_IMAGES}
+      aria-label={t('add_attachment')}
+      title={t('upload_attachment')}
+      disabled={posting || images.length >= MAX_ATTACHMENTS}
       onClick={() => fileRef.current?.click()}
     >
-      <ImagePlus size={19} />
+      <Paperclip size={19} />
     </button>
   )
 
@@ -649,10 +777,10 @@ export const Composer = forwardRef<
       }}
       onDrop={(e) => {
         setDragging(false)
-        const imgFiles = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'))
-        if (imgFiles.length) {
+        const dropped = Array.from(e.dataTransfer.files)
+        if (dropped.length) {
           e.preventDefault()
-          void addFiles(imgFiles)
+          void addFiles(dropped)
         }
       }}
     >
@@ -669,8 +797,8 @@ export const Composer = forwardRef<
       <input
         ref={fileRef}
         type="file"
-        aria-label={t('choose_photos')}
-        accept="image/png,image/jpeg,image/webp,image/gif"
+        aria-label={t('choose_attachments')}
+        accept={FILE_INPUT_ACCEPT}
         multiple
         hidden
         onChange={(e) => {
@@ -718,18 +846,17 @@ export const Composer = forwardRef<
               <button
                 type="button"
                 className="previewThumb"
-                aria-label={t('preview_image', img.name)}
+                aria-label={t('preview_attachment', img.name)}
+                title={img.name}
                 onClick={() => onPreview(img)}
               >
                 <Picture image={img} />
               </button>
               <button
                 type="button"
-                aria-label={t('remove_image', img.name)}
+                aria-label={t('remove_attachment', img.name)}
                 className="removeThumb"
-                onClick={() => {
-                  setImages((old) => old.filter((x) => x.id !== img.id))
-                }}
+                onClick={() => removeDraftAttachment(img.id)}
               >
                 <X size={13} />
               </button>
@@ -761,13 +888,13 @@ export const Composer = forwardRef<
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') syncFromDOM(true)
           }}
           onPaste={(e) => {
-            const pastedImages = Array.from(e.clipboardData.items)
-              .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+            const pastedFiles = Array.from(e.clipboardData.items)
+              .filter((item) => item.kind === 'file')
               .map((item) => item.getAsFile())
               .filter((f): f is File => !!f)
-            if (pastedImages.length) {
+            if (pastedFiles.length) {
               e.preventDefault()
-              void addFiles(pastedImages)
+              void addFiles(pastedFiles)
               return
             }
             e.preventDefault()

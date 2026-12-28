@@ -413,6 +413,66 @@ iframe.artifactFrame {
   box-shadow: 0 8px 22px #15131b2e;
 }
 
+/* Audio artifacts */
+.artifactStageAudio {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 18px;
+  overflow: auto;
+  background: #f6f4ef;
+}
+.artifactAudioCard {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  box-shadow: 2.5px 3.5px 0 var(--ink);
+}
+.artifactAudioHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.artifactAudioIcon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #f3effe 0%, #e7defc 100%);
+  border: 1.2px solid #5b38c945;
+  color: #5b38c9;
+}
+.artifactAudioMeta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.artifactAudioMeta strong {
+  font-size: 14.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifactAudioMeta small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.artifactAudio {
+  width: 100%;
+}
+
 /* Comment selection bar and composer */
 .artifactPickBar {
   flex: none;

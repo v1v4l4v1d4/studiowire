@@ -1250,6 +1250,222 @@ h1 {
   color: var(--muted);
   background: #f3f1f7;
 }
+.attachThumb.attachVideo,
+.attachThumb.attachAudio,
+.attachThumb.attachDoc {
+  cursor: pointer;
+}
+.tileVisual {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  user-select: none;
+}
+.tileVideo {
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(145deg, #282436 0%, #17151f 100%);
+  color: #fff;
+}
+.tileVideoPoster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tileVideoScrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #14121b2e 0%, #14121b8c 100%);
+}
+.tilePlayBadge {
+  position: relative;
+  z-index: 1;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #ffffffeb;
+  color: #1c1926;
+  box-shadow: 0 2px 6px #00000045;
+  padding-left: 1.5px;
+}
+.tileVideoProgress {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  text-shadow: 0 1px 3px #000000a6;
+}
+.thumbSpinner.light {
+  width: 16px;
+  height: 16px;
+  border-color: #ffffff40;
+  border-top-color: #ffdc62;
+}
+.tileVideo .tileExtTag {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  z-index: 1;
+}
+.tileDoc {
+  padding: 5px 5px 4px;
+  background: #fffdf8;
+}
+.tileAudio {
+  padding: 5px 5px 4px;
+  background: linear-gradient(150deg, #f5f1ff 0%, #eae3fc 100%);
+}
+.tileAudioTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 2px;
+}
+.tileAudioIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffffd9;
+  color: #5b38c9;
+  box-shadow: 0 1px 2px #1c14381a;
+}
+.tileExtTag.tone-audio {
+  background: #5b38c9;
+}
+.tileAudioName {
+  color: #271f42;
+}
+.draftAudioPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(440px, 86vw);
+  padding: 18px;
+  border-radius: 14px;
+  background: #fffdf8;
+  color: var(--ink);
+}
+.draftLightboxAudio {
+  width: 100%;
+}
+.tileExtTag {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  color: #fff;
+  background: #514b61;
+}
+.tileExtTag.tone-video {
+  height: 13px;
+  font-size: 8px;
+  background: #14121bcc;
+  border: 1px solid #ffffff2e;
+}
+.tileExtTag.tone-pdf {
+  background: #c9402c;
+}
+.tileExtTag.tone-md {
+  background: #4f46ba;
+}
+.tileExtTag.tone-html {
+  background: #c76a12;
+}
+.tileExtTag.tone-data {
+  background: #0d8267;
+}
+.tileExtTag.tone-sheet {
+  background: #177e49;
+}
+.tileExtTag.tone-doc {
+  background: #2958b8;
+}
+.tileExtTag.tone-code {
+  background: #6445b8;
+}
+.tileExtTag.tone-txt {
+  background: #514b61;
+}
+.tileDocName {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  word-break: break-all;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.18;
+  color: var(--ink);
+}
+.draftLightboxVideo {
+  max-width: 100%;
+  max-height: calc(var(--view-height) * 0.72);
+  border-radius: 10px;
+  background: #111018;
+}
+.videoCompressNotice {
+  padding: 28px 18px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.draftDocPreview {
+  width: min(680px, 86vw);
+  text-align: left;
+  background: #fffdf8;
+  border: 1.4px solid #24222c26;
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.draftDocHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.draftDocHeader strong {
+  font-size: 14px;
+  word-break: break-all;
+}
+.draftDocHeader small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.draftDocSnippet {
+  margin: 12px 0 0;
+  padding: 12px;
+  max-height: calc(var(--view-height) * 0.54);
+  overflow: auto;
+  border-radius: 8px;
+  background: #f5f3f9;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .thumbSpinner {
   width: 18px;
   height: 18px;
@@ -1345,7 +1561,10 @@ h1 {
   display: block;
   width: 100%;
   height: 100%;
-  cursor: zoom-in;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   outline-offset: -3px;
 }
 .draftThumb img {
