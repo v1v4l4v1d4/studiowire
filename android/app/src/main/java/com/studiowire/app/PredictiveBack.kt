@@ -1,5 +1,6 @@
 package com.studiowire.app
 
+import android.view.WindowManager
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
@@ -81,9 +82,14 @@ internal fun FullscreenDialog(close: () -> Unit, enabled: Boolean = true, dark: 
         val back = rememberBackMotion(enabled, close)
         val lightBars = !dark || back.previewing
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
+        LaunchedEffect(window) {
             if (window != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 window.setDimAmount(0f)
+            }
+        }
+        LaunchedEffect(window, lightBars) {
+            if (window != null) {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = lightBars
                     isAppearanceLightNavigationBars = lightBars

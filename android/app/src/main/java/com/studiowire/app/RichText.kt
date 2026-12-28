@@ -11,6 +11,7 @@ import android.text.method.LinkMovementMethod
 import android.text.method.ArrowKeyMovementMethod
 import android.text.TextPaint
 import android.text.style.CharacterStyle
+import android.text.style.ClickableSpan
 import android.view.ActionMode
 import android.view.View
 import android.text.style.ForegroundColorSpan
@@ -19,7 +20,11 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.widget.PopupMenu
 import android.widget.TextView
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +41,8 @@ import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
 import io.noties.markwon.core.MarkwonTheme
+import io.noties.markwon.core.spans.CodeBlockSpan
+import io.noties.markwon.core.spans.CodeSpan
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
@@ -44,6 +51,17 @@ import java.util.concurrent.Executors
 
 private val mathExecutor = Executors.newFixedThreadPool(2)
 private const val PREVIEW_LINES = 12
+
+@OptIn(ExperimentalFoundationApi::class)
+internal val NoAutoBringIntoViewSpec = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun DisableFocusAutoScroll(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalBringIntoViewSpec provides NoAutoBringIntoViewSpec, content = content)
+}
 
 private class Highlight : CharacterStyle() {
     override fun updateDrawState(tp: TextPaint) {
@@ -109,6 +127,12 @@ internal class MessageTextView(context: Context) : TextView(context) {
 
     override fun canScrollVertically(direction: Int): Boolean =
         maxLines != PREVIEW_LINES && super.canScrollVertically(direction)
+
+    // Compose owns scrolling in Reader / Source / Markdown stages. Prevent AOSP
+    // TextView + ArrowKeyMovementMethod (which resets cursor offset to 0 on setText
+    // and requests rectangle (0,0) when a ModalBottomSheet closes) from yanking
+    // the parent scroll container back to the top.
+    override fun requestRectangleOnScreen(rectangle: android.graphics.Rect?, immediate: Boolean): Boolean = false
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
@@ -217,51 +241,105 @@ fun rememberMarkdown(fontSize: Int = 15): Markwon {
                 }
                 override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
                     builder.linkResolver { view, link ->
-                        val local = parseLocalArtifactHref(link)
-                        val handler = (view as? MessageTextView)?.onArtifactLink
-                        if (local != null && handler != null) {
-                            handler(local)
-                            return@linkResolver
-                        }
-                        val uri = Uri.parse(link)
-                        if (uri.scheme in listOf("https", "http", "mailto") && (!uri.host.isNullOrBlank() || uri.scheme == "mailto")) {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                        }
+                        openStudioLink(context, view, link)
                     }
                 }
             }).build()
     }
 }
 
+private fun openStudioLink(context: Context, view: View, link: String) {
+    val local = parseLocalArtifactHref(link)
+    val handler = (view as? MessageTextView)?.onArtifactLink
+    if (local != null && handler != null) {
+        handler(local)
+        return
+    }
+    val uri = Uri.parse(link)
+    if (uri.scheme in listOf("https", "http", "mailto") && (!uri.host.isNullOrBlank() || uri.scheme == "mailto")) {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+    }
+}
+
+private class BareHttpLinkSpan(
+    private val url: String,
+    private val linkColor: Int,
+) : ClickableSpan() {
+    override fun onClick(widget: View) {
+        openStudioLink(widget.context, widget, url)
+    }
+
+    override fun updateDrawState(ds: TextPaint) {
+        ds.color = linkColor
+        ds.isUnderlineText = true
+    }
+}
+
+private fun findVisibleQuoteRange(visibleText: String, rawQuote: String): IntRange? {
+    val needle = rawQuote.trim()
+    if (needle.isEmpty()) return null
+    val direct = visibleText.indexOf(needle)
+    if (direct >= 0) return direct until (direct + needle.length)
+    val parts = needle.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (parts.size <= 1) return null
+    val pattern = Regex(parts.joinToString("\\s+") { Regex.escape(it) })
+    return pattern.find(visibleText)?.range
+}
+
 @Composable
 internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modifier: Modifier = Modifier,
              fontSize: Int = 15, onDoubleTap: (() -> Unit)? = null,
+             onSingleTap: (() -> Unit)? = null,
              notes: List<Note> = emptyList(), onHighlight: ((List<Long>) -> Unit)? = null,
              onOpenLink: ((LocalArtifactLink) -> Unit)? = null,
              raw: Boolean = false, monospace: Boolean = false,
              selection: ReaderSelection? = null, writing: Passage? = null) {
     val open = rememberUpdatedState(onDoubleTap)
+    val singleTap = rememberUpdatedState(onSingleTap)
     val highlight = rememberUpdatedState(onHighlight)
     val linkHandler = rememberUpdatedState(onOpenLink)
     val parsed = remember(markdown, body, raw) {
         if (raw) return@remember SpannableStringBuilder(body)
         runCatching {
             SpannableStringBuilder(markdown.toMarkdown(markdownMath(body))).also { result ->
-                for (m in mention.findAll(result)) result.setSpan(ForegroundColorSpan(MentionBlue.toArgb()),
+                val linkColor = MentionBlue.toArgb()
+                for (m in mention.findAll(result)) result.setSpan(ForegroundColorSpan(linkColor),
                     m.range.first, m.range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                val fullText = result.toString()
+                for (hit in findBareHttpUrls(fullText)) {
+                    val hasExistingLink = result.getSpans(hit.start, hit.end, ClickableSpan::class.java).isNotEmpty()
+                    val inInlineCode = result.getSpans(hit.start, hit.end, CodeSpan::class.java).isNotEmpty()
+                    val inCodeBlock = result.getSpans(hit.start, hit.end, CodeBlockSpan::class.java).isNotEmpty()
+                    if (!hasExistingLink && !inInlineCode && !inCodeBlock) {
+                        result.setSpan(BareHttpLinkSpan(hit.url, linkColor), hit.start, hit.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
             }
         }.getOrElse { SpannableStringBuilder(body) }
     }
-    val mapping = remember(parsed, body) { SourceOffsets(body, parsed.toString()) }
-    val ranges = remember(mapping, notes) {
-        notes.mapNotNull { note -> mapping.visible(note.start, note.end)?.let { note.id to it } }
+    val visibleText = remember(parsed) { parsed.toString() }
+    val mapping = remember(visibleText, body) { SourceOffsets(body, visibleText) }
+    val ranges = remember(mapping, visibleText, notes) {
+        notes.mapNotNull { note ->
+            val mapped = if (note.end > note.start) {
+                mapping.visible(note.start, note.end)
+            } else if (note.start == 0 && note.end == 0 && !note.targetMeta.contains("\"mode\":\"whole\"")) {
+                findVisibleQuoteRange(visibleText, note.quote)
+            } else {
+                null
+            }
+            mapped?.let { note.id to it }
+        }
     }
     val current = rememberUpdatedState(ranges)
     val styled = remember(parsed, ranges, writing) {
         SpannableStringBuilder(parsed).apply {
             fun mark(range: IntRange) = setSpan(Highlight(), range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             ranges.forEach { mark(it.second) }
-            writing?.let { mapping.visible(it.start, it.end)?.let(::mark) }
+            writing?.let { w ->
+                val range = if (w.end > w.start) mapping.visible(w.start, w.end) else findVisibleQuoteRange(visibleText, w.quote)
+                range?.let(::mark)
+            }
         }
     }
     AndroidView(modifier = modifier, factory = { context ->
@@ -272,7 +350,7 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
             setTextIsSelectable(true)
             includeFontPadding = false
             // Selectable TextView handles touches before the surrounding Compose bubble.
-            if (onDoubleTap != null || onHighlight != null || selection != null) {
+            if (onDoubleTap != null || onSingleTap != null || onHighlight != null || selection != null) {
                 val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
                     override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                         if (hasSelection()) return false
@@ -282,14 +360,19 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
                             highlight.value?.invoke(ids)
                             return true
                         }
-                        if (reader != null && offset >= 0) {
-                            val span = (text as? Spanned)?.getSpans(offset, offset, android.text.style.ClickableSpan::class.java)?.firstOrNull()
-                            if (span != null) {
+                        val span = if (offset >= 0) {
+                            (text as? Spanned)?.getSpans(offset, offset, android.text.style.ClickableSpan::class.java)?.firstOrNull()
+                        } else null
+                        if (span != null) {
+                            if (reader != null) {
                                 span.onClick(this@apply)
                                 return true
                             }
+                            return false
                         }
-                        return false
+                        val tap = singleTap.value ?: return false
+                        tap.invoke()
+                        return true
                     }
                     override fun onDoubleTap(e: MotionEvent): Boolean {
                         if (open.value == null) return false
@@ -315,8 +398,12 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
             view.tag = styled
             view.offsets = mapping
             view.reader = selection
+            val wantedMethod = if (selection != null) ArrowKeyMovementMethod.getInstance() else LinkMovementMethod.getInstance()
+            if (view.movementMethod !== wantedMethod) {
+                view.movementMethod = wantedMethod
+            }
             markdown.setParsedMarkdown(view, styled)
-            view.movementMethod = if (selection != null) ArrowKeyMovementMethod.getInstance() else LinkMovementMethod.getInstance()
+            (view.text as? Spannable)?.let(Selection::removeSelection)
         }
     }
 }

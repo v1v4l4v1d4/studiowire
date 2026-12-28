@@ -38,7 +38,8 @@ data class Message(val id: Long, val time: Long, val from: String, val to: Strin
                    val photos: List<Attachment>, val receipt: Delivery, val deliveries: List<Delivery>,
                    val comments: List<Note>, val batch: List<Note>)
 data class ArtifactData(val path: String, val name: String, val kind: String, val size: Long,
-                        val mime: String, val content: String, val reason: String, val comments: List<Note>)
+                        val mime: String, val content: String, val reason: String, val comments: List<Note>,
+                        val previewPath: String = "")
 data class ArtifactRequest(val path: String, val sender: String, val messageId: Long,
                            val line: Int? = null, val endLine: Int? = null,
                            val mediaId: String? = null, val nameHint: String? = null)
@@ -77,7 +78,8 @@ private fun message(j: JSONObject) = Message(j.getLong("id"), j.getLong("time"),
     j.optJSONArray("comments").objects(::note), j.optJSONArray("comment_batch").objects(::note))
 private fun artifact(j: JSONObject) = ArtifactData(j.getString("path"), j.optString("name"),
     j.optString("kind", "unsupported"), j.optLong("size"), j.optString("mime"),
-    j.optString("content"), j.optString("reason"), j.optJSONArray("comments").objects(::note))
+    j.optString("content"), j.optString("reason"), j.optJSONArray("comments").objects(::note),
+    j.optString("preview_path"))
 
 // Every request, including work still in flight during a switch, belongs to one origin.
 class Hub(context: Context, val origin: String) {
@@ -171,9 +173,15 @@ class Hub(context: Context, val origin: String) {
     }
     suspend fun remove(node: String) { json("nodes/${Uri.encode(node)}/remove", JSONObject()) }
 
-    inner class Api(node: String, private val images: ImageCache) {
+    inner class Api(private val nodeId: String, private val images: ImageCache) {
         private var binaryUpload = false
-        private val base = "nodes/${Uri.encode(node)}/api/"
+        private val base = "nodes/${Uri.encode(nodeId)}/api/"
+
+        fun previewUrl(previewPath: String): String {
+            if (previewPath.isBlank()) return ""
+            val rest = previewPath.removePrefix("preview/")
+            return "$origin/hub/preview/${Uri.encode(nodeId)}/$rest"
+        }
         suspend fun answer(room: String, prompt: String, answers: List<String>, dismiss: Boolean) {
             val body = JSONObject().put("id", prompt)
             if (dismiss) body.put("dismiss", true) else body.put("answers", JSONArray(answers))
@@ -227,6 +235,10 @@ class Hub(context: Context, val origin: String) {
             val path = base + "media/" + id + if (full) "" else "?thumb=1"
             return images.load(path) { request(path) }
         }
+        fun peekImage(id: String, full: Boolean): ByteArray? {
+            val path = base + "media/" + id + if (full) "" else "?thumb=1"
+            return images.peek(path)
+        }
         suspend fun artifact(room: String, path: String, sender: String): ArtifactData {
             val url = roomPath(room) + "/artifact?path=" + Uri.encode(path) + "&sender=" + Uri.encode(sender)
             return artifact(json(url))
@@ -234,6 +246,10 @@ class Hub(context: Context, val origin: String) {
         suspend fun artifactRaw(room: String, path: String, sender: String, thumb: Boolean = false, cacheable: Boolean = true): ByteArray {
             val url = roomPath(room) + "/artifact?path=" + Uri.encode(path) + "&sender=" + Uri.encode(sender) + "&raw=1" + if (thumb) "&thumb=1" else ""
             return if (cacheable) images.load(url) { request(url) } else request(url)
+        }
+        fun peekArtifactRaw(room: String, path: String, sender: String, thumb: Boolean): ByteArray? {
+            val url = roomPath(room) + "/artifact?path=" + Uri.encode(path) + "&sender=" + Uri.encode(sender) + "&raw=1" + if (thumb) "&thumb=1" else ""
+            return images.peek(url)
         }
         suspend fun comment(room: String, message: Long, selection: Passage, text: String): Note =
             note(json(roomPath(room) + "/comments", JSONObject().put("message_id", message)
@@ -249,8 +265,15 @@ class Hub(context: Context, val origin: String) {
             return note(json(roomPath(room) + "/comments", payload))
         }
 
+        suspend fun updateComment(room: String, id: Long, text: String): Note =
+            note(json(roomPath(room) + "/comments/update", JSONObject().put("id", id).put("text", text.trim())))
+
         suspend fun deleteComment(room: String, id: Long) {
             json(roomPath(room) + "/comments/delete", JSONObject().put("id", id))
+        }
+
+        suspend fun revokePreview(room: String, targetUrl: String) {
+            json(roomPath(room) + "/preview/revoke", JSONObject().put("path", targetUrl))
         }
 
         suspend fun send(id: String, key: String, to: String, body: String, photos: List<Photo>, comments: List<Note>): Message {

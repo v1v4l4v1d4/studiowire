@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.PersistableBundle
 import android.widget.Toast
@@ -25,17 +26,21 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -84,14 +89,26 @@ fun WireIcon(@DrawableRes icon: Int, description: String? = null, size: Int = 20
 }
 
 @Composable
-fun Avatar(id: String, size: Int, modifier: Modifier = Modifier) {
+fun Avatar(
+    id: String,
+    size: Int,
+    modifier: Modifier = Modifier,
+    shape: Shape? = null,
+    borderWidth: Dp = 1.4.dp,
+) {
     val res = when (id) {
         "codex" -> R.drawable.avatar_codex
         "antigravity" -> R.drawable.avatar_antigravity
         "dsh" -> R.drawable.avatar_dsh
         else -> R.drawable.avatar_user
     }
-    Image(painterResource(res), label(id), modifier.size(size.dp))
+    val actualShape = shape ?: if (id == "user") CircleShape else RoundedCornerShape((size * 0.28f).dp)
+    Image(
+        painterResource(res),
+        label(id),
+        modifier.size(size.dp).clip(actualShape).border(borderWidth, Ink, actualShape).then(modifier),
+        contentScale = ContentScale.Crop,
+    )
 }
 
 @Composable
@@ -119,6 +136,8 @@ private fun BrandLine(title: String, end: @Composable () -> Unit) {
 fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -> Unit,
            refresh: () -> Unit, logout: () -> Unit, error: String) {
     val context = LocalContext.current
+    val isZh = LocalConfiguration.current.locales[0].language.startsWith("zh", ignoreCase = true)
+    val docsUrl = if (isZh) "https://sophist.dev/docs/?lang=zh" else "https://sophist.dev/docs/?lang=en"
     val prefs = remember { context.getSharedPreferences("studio", Context.MODE_PRIVATE) }
     val prefix = hub.origin + "/" + account.email + "/"
     var selected by rememberSaveable { mutableStateOf(prefs.getString(prefix + "node", "").orEmpty()) }
@@ -138,7 +157,6 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
     var editTarget by remember { mutableStateOf<Room?>(null) }
     var confirm by remember { mutableStateOf<Room?>(null) }
     var leaving by remember { mutableStateOf(false) }
-    var help by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val room = rooms?.list?.find { it.id == current }
     val read = remember(key) { mutableStateMapOf<String, Long>() }
@@ -252,20 +270,24 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
                 }
             }
             HorizontalDivider()
-            TextButton({ help = true }) {
-                WireIcon(R.drawable.ic_circle_help, size = 17)
-                Text(stringResource(R.string.guide), Modifier.padding(start = 6.dp))
-            }
-            Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                NodeSwitcher(account.nodes, node, ::select, openConsole = {
-                    drawer = false
-                    console = true
-                }, modifier = Modifier.weight(1f))
-                val sidecarTint = if (rooms?.sidecar == true) Green else Muted
-                Spacer(Modifier.width(10.dp))
-                WireIcon(R.drawable.ic_waypoints, if (rooms?.sidecar == true) stringResource(R.string.connected) else stringResource(R.string.disconnected), 16, sidecarTint)
-                Text("Sidecar", Modifier.padding(start = 4.dp), color = sidecarTint, fontSize = 12.sp)
-            }
+            NodeSwitcher(account.nodes, node, ::select, openConsole = {
+                drawer = false
+                console = true
+            }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+            Text(
+                text = stringResource(R.string.guide) + " ↗",
+                color = Muted,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 6.dp, bottom = 10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        drawer = false
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, docsUrl.toUri())) }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
         }
     }
     if (console) FullscreenDialog({ console = false }) {
@@ -278,9 +300,6 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
         open(saved.id)
         reload++
     }
-    if (help) AlertDialog({ help = false }, title = { Text(stringResource(R.string.guide)) },
-        text = { Text(stringResource(R.string.mobile_guide)) },
-        confirmButton = { TextButton({ help = false }) { Text(stringResource(R.string.got_it)) } })
     if (leaving) Confirm(stringResource(R.string.confirm_logout), account.email, stringResource(R.string.leave), { leaving = false }) { leaving = false; logout() }
     confirm?.let { r ->
         val action = if (r.archived) stringResource(R.string.delete_forever) else stringResource(R.string.archive)
@@ -493,6 +512,52 @@ private fun LazyListScope.roomRows(rooms: List<Room>, selected: String?, read: M
 }
 
 @Composable
+private fun GroupAvatar(ids: List<String>, homeCard: Boolean, haloColor: Color) {
+    val box = if (homeCard) 42 else 38
+    Box(Modifier.size(box.dp)) {
+        when {
+            ids.size <= 1 -> Avatar(
+                ids.firstOrNull() ?: "codex",
+                if (homeCard) 38 else 34,
+                Modifier.align(Alignment.Center),
+            )
+            ids.size == 2 -> {
+                val item = if (homeCard) 27 else 25
+                val corner = RoundedCornerShape((item * 0.32f).dp)
+                Avatar(ids[0], item, Modifier.align(Alignment.TopStart), shape = corner, borderWidth = 1.35.dp)
+                Box(
+                    Modifier.align(Alignment.BottomEnd)
+                        .background(haloColor, RoundedCornerShape((item * 0.32f + 1.5f).dp))
+                        .padding(1.4.dp)
+                ) {
+                    Avatar(ids[1], item, shape = corner, borderWidth = 1.35.dp)
+                }
+            }
+            else -> {
+                val item = if (homeCard) 24 else 22
+                val corner = RoundedCornerShape((item * 0.33f).dp)
+                val halo = RoundedCornerShape((item * 0.33f + 1.5f).dp)
+                Avatar(ids[0], item, Modifier.align(Alignment.TopCenter), shape = corner, borderWidth = 1.3.dp)
+                Box(
+                    Modifier.align(Alignment.BottomStart)
+                        .background(haloColor, halo)
+                        .padding(1.3.dp)
+                ) {
+                    Avatar(ids[1], item, shape = corner, borderWidth = 1.3.dp)
+                }
+                Box(
+                    Modifier.align(Alignment.BottomEnd)
+                        .background(haloColor, halo)
+                        .padding(1.3.dp)
+                ) {
+                    Avatar(ids[2], item, shape = corner, borderWidth = 1.3.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RoomRow(r: Room, selected: String?, unread: Boolean, open: (String) -> Unit) {
     val sub = r.members.values.map { it.project }.filter { it.isNotBlank() }.distinct().joinToString(" × ")
     val style = when {
@@ -503,11 +568,13 @@ private fun RoomRow(r: Room, selected: String?, unread: Boolean, open: (String) 
     Row(Modifier.fillMaxWidth().padding(bottom = if (selected == null) 8.dp else 4.dp).then(style)
         .clickable { open(r.id) }.heightIn(min = if (selected == null) 59.dp else 48.dp)
         .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        val size = when (r.members.size) { 1 -> 31; 2 -> 24; else -> 20 }
-        Box(Modifier.width(50.dp), contentAlignment = Alignment.CenterStart) {
-            Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) { r.members.keys.forEach { Avatar(it, size) } }
-        }
-        Column(Modifier.weight(1f).padding(start = 5.dp)) {
+        GroupAvatar(
+            r.members.keys.toList(),
+            homeCard = selected == null,
+            haloColor = if (r.id == selected || selected == null) Color.White else Rail,
+        )
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
             Text(r.name, fontSize = if (selected == null) 16.sp else 14.sp, lineHeight = 19.sp,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (sub.isNotBlank() && !sub.equals(r.name, true)) Text(sub, fontSize = 11.sp, lineHeight = 15.sp,

@@ -47,6 +47,16 @@ val round = RoundedCornerShape(16.dp)
 fun Modifier.screen(background: Color) =
     fillMaxSize().background(background).safeDrawingPadding().imePadding()
 
+// Reader / Artifact dialogs render NoteWriter inside a separate ModalBottomSheet window
+// that handles its own IME insets; ignoring IME on the underlying reader avoids resizing
+// or reflowing scrolled content, WebViews, and zoomed images when the keyboard opens.
+fun Modifier.readerScreen(background: Color, applyIme: Boolean = false) =
+    fillMaxSize()
+        .background(background)
+        .systemBarsPadding()
+        .displayCutoutPadding()
+        .then(if (applyIme) Modifier.imePadding() else Modifier)
+
 fun Throwable.notice(context: Context): String {
     if (this is CancellationException) throw this
     return if (this is HubError) message.orEmpty() else context.getString(R.string.network)

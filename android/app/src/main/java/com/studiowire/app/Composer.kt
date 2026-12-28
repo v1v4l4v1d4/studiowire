@@ -91,7 +91,13 @@ class Draft(initial: String) {
     }
 
     fun attach(note: Note) {
-        if (!sending && comments.none { it.id == note.id }) comments = comments + note
+        if (!sending) {
+            comments = if (comments.any { it.id == note.id }) {
+                comments.map { if (it.id == note.id) note else it }
+            } else {
+                comments + note
+            }
+        }
     }
 
     fun detach(note: Note) {

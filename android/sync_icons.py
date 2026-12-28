@@ -13,7 +13,7 @@ main = android / "app/src/main"
 icons = """
 Menu ListFilter Ellipsis Check X RefreshCw Search ChevronDown ChevronUp ChevronRight
 AtSign ImagePlus Maximize2 Minimize2 ArrowUp Plus Settings Trash2 CircleHelp Waypoints MessageSquareText
-ArrowRight ArrowDown CheckCheck Clock3 TriangleAlert
+ArrowRight ArrowDown ArrowLeft Copy Pencil Info SquareDashedMousePointer Code2 Eye ExternalLink
 """.split()
 
 render = """
@@ -33,6 +33,31 @@ def path_data(element):
     if tag == "circle":
         x, y, r = (float(element.attrib[k]) for k in ("cx", "cy", "r"))
         return f"M{x-r:g},{y:g}a{r:g},{r:g} 0 1,0 {2*r:g},0a{r:g},{r:g} 0 1,0 {-2*r:g},0Z"
+    if tag == "line":
+        x1, y1, x2, y2 = (float(element.attrib[k]) for k in ("x1", "y1", "x2", "y2"))
+        return f"M{x1:g},{y1:g}L{x2:g},{y2:g}"
+    if tag == "rect":
+        x = float(element.attrib.get("x", 0))
+        y = float(element.attrib.get("y", 0))
+        w = float(element.attrib["width"])
+        h = float(element.attrib["height"])
+        rx = float(element.attrib.get("rx", element.attrib.get("ry", 0)))
+        ry = float(element.attrib.get("ry", rx))
+        if rx <= 0 and ry <= 0:
+            return f"M{x:g},{y:g}h{w:g}v{h:g}h{-w:g}Z"
+        return (
+            f"M{x+rx:g},{y:g}h{w-2*rx:g}a{rx:g},{ry:g} 0 0,1 {rx:g},{ry:g}"
+            f"v{h-2*ry:g}a{rx:g},{ry:g} 0 0,1 {-rx:g},{ry:g}"
+            f"h{-(w-2*rx):g}a{rx:g},{ry:g} 0 0,1 {-rx:g},{-ry:g}"
+            f"v{-(h-2*ry):g}a{rx:g},{ry:g} 0 0,1 {rx:g},{-ry:g}Z"
+        )
+    if tag in ("polyline", "polygon"):
+        pts = element.attrib["points"].strip().split()
+        coords = [p.replace(",", " ") for p in pts]
+        if len(coords) >= 2 and " " not in coords[0]:
+            coords = [f"{pts[i]},{pts[i+1]}" for i in range(0, len(pts), 2)]
+        d = "M" + "L".join(coords)
+        return d + ("Z" if tag == "polygon" else "")
     raise ValueError(f"Unsupported SVG element: {tag}")
 
 

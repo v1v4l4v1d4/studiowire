@@ -112,7 +112,9 @@ fun Questions(room: Room, api: Hub.Api, hidden: Boolean, refresh: () -> Unit) {
                 Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(34.dp).background(Color.White, CircleShape)
                         .border(2.dp, if (form.blocking) Color(0xFFE59400) else Violet, CircleShape),
-                        contentAlignment = Alignment.Center) { Avatar("codex", 23) }
+                        contentAlignment = Alignment.Center) {
+                        Avatar("codex", 24, shape = CircleShape, borderWidth = 1.2.dp)
+                    }
                     Column(Modifier.weight(1f).padding(start = 10.dp)) {
                         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text(stringResource(when {

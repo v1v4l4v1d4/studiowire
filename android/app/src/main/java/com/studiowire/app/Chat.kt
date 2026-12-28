@@ -19,10 +19,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -33,6 +37,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +69,88 @@ private fun status(code: String) = when (code) {
     else -> code
 }
 
+private fun isDeliveredStatus(s: String) = s == "queued" || s == "accepted" || s == "posted"
+
+private fun effectiveDeliveries(m: Message): List<Delivery> {
+    if (m.deliveries.isNotEmpty()) return m.deliveries
+    if (m.to in agents) return listOf(Delivery(m.to, m.receipt.status, m.receipt.detail))
+    return emptyList()
+}
+
+@Composable
+private fun DeliveryStatusBadge(deliveries: List<Delivery>, onClick: () -> Unit) {
+    val sentList = deliveries.filter { isDeliveredStatus(it.status) }
+    val unsentList = deliveries.filterNot { isDeliveredStatus(it.status) }
+    val sendingCount = deliveries.count { it.status == "sending" }
+    val allDone = unsentList.isEmpty() && sentList.isNotEmpty()
+    val allFailed = sentList.isEmpty() && sendingCount == 0
+    val total = deliveries.size.coerceAtLeast(1)
+    val ratio = if (sentList.isNotEmpty()) sentList.size.toFloat() / total else 0.22f
+    val description = stringResource(R.string.delivery)
+    Box(
+        Modifier.size(24.dp).clip(CircleShape)
+            .clickable(onClickLabel = description, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(18.dp)) {
+            val unit = size.minDimension / 20f
+            val green = Color(0xFF00A67E)
+            val red = Color(0xFFD9482B)
+            val center = Offset(10f * unit, 10f * unit)
+            when {
+                allDone -> {
+                    drawCircle(green, radius = 8f * unit, center = center, style = Stroke(width = 1.75.dp.toPx()))
+                    val check = Path().apply {
+                        moveTo(6.3f * unit, 10.2f * unit)
+                        lineTo(8.7f * unit, 12.6f * unit)
+                        lineTo(13.7f * unit, 7.5f * unit)
+                    }
+                    drawPath(check, green, style = Stroke(width = 1.85.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+                allFailed -> {
+                    drawCircle(red, radius = 8f * unit, center = center, style = Stroke(width = 1.75.dp.toPx()))
+                    drawLine(red, Offset(10f * unit, 6.2f * unit), Offset(10f * unit, 10.8f * unit),
+                        strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
+                    drawCircle(red, radius = 0.95f * unit, center = Offset(10f * unit, 13.8f * unit))
+                }
+                else -> {
+                    drawCircle(green, radius = 8f * unit, center = center, style = Stroke(width = 1.75.dp.toPx()))
+                    val radius = 5.4f * unit
+                    drawArc(
+                        color = green,
+                        startAngle = -90f,
+                        sweepAngle = ratio.coerceIn(0.08f, 0.95f) * 360f,
+                        useCenter = true,
+                        topLeft = Offset(center.x - radius, center.y - radius),
+                        size = Size(radius * 2f, radius * 2f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeliveryDetailColumn(title: String, items: List<Delivery>, sent: Boolean, modifier: Modifier = Modifier) {
+    Column(modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(items.size.toString(), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(title, Modifier.padding(start = 4.dp, bottom = 1.dp), fontSize = 12.sp, color = Muted)
+        }
+        for (d in items) Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Top) {
+            Avatar(d.to, 24)
+            Column(Modifier.weight(1f).padding(start = 6.dp)) {
+                Text(label(d.to), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val detail = if (sent) status(d.status) else d.detail.ifBlank { status(d.status) }
+                Text(detail, fontSize = 11.sp, lineHeight = 15.sp,
+                    color = if (!sent && (d.status == "failed" || d.status == "unknown")) Red else Muted,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
 private class Timeline {
     var messages by mutableStateOf(listOf<Message>())
     var more by mutableStateOf(false)
@@ -75,6 +162,11 @@ private class Timeline {
     fun merge(page: List<Message>) {
         messages = (page + messages).distinctBy { it.id }.sortedByDescending { it.id }
     }
+}
+
+private sealed interface InspectorEntry {
+    data class MessageDetail(val id: Long, val focusedNotes: List<Long>? = null) : InspectorEntry
+    data class Artifact(val request: ArtifactRequest) : InspectorEntry
 }
 
 @Composable
@@ -94,10 +186,9 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val markdown = rememberMarkdown()
-    var reading by remember { mutableStateOf<Long?>(null) }
-    var focusedNotes by remember { mutableStateOf<List<Long>?>(null) }
+    var inspectorStack by remember { mutableStateOf(listOf<InspectorEntry>()) }
     var batch by remember { mutableStateOf<List<Note>?>(null) }
-    var artifactReq by remember { mutableStateOf<ArtifactRequest?>(null) }
+    var activeToolsId by remember { mutableStateOf<Long?>(null) }
     val atBottom by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset < 36 } }
     val latest by rememberUpdatedState(atBottom)
     LaunchedEffect(feed, room.revision, feed.retry) {
@@ -152,21 +243,21 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                                 }
                             }
                             Bubble(m, room.id, api, markdown, !room.archived && m.from in room.members,
+                                showTools = activeToolsId == m.id,
+                                onToggleTools = { activeToolsId = if (activeToolsId == m.id) null else m.id },
                                 inspect = { batch = m.batch }, highlight = {
                                     focus.clearFocus()
                                     keyboard?.hide()
-                                    focusedNotes = it
-                                    reading = m.id
+                                    inspectorStack = listOf(InspectorEntry.MessageDetail(m.id, it))
                                 }, openArtifact = { req ->
                                     focus.clearFocus()
                                     keyboard?.hide()
-                                    artifactReq = req
+                                    inspectorStack = listOf(InspectorEntry.Artifact(req))
                                 }, open = {
-                                focus.clearFocus()
-                                keyboard?.hide()
-                                focusedNotes = null
-                                reading = m.id
-                            }) {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    inspectorStack = listOf(InspectorEntry.MessageDetail(m.id, null))
+                                }) {
                                 draft.insert(m.from)
                                 keyboard?.show()
                             }
@@ -205,25 +296,32 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             }
         }
     }
-    feed.messages.firstOrNull { it.id == reading }?.let { message ->
-        MessageReader(message, api, room, draft, focusedNotes, { batch = message.batch }, { req ->
-            reading = null
-            artifactReq = req
-        }, { notes ->
-            feed.merge(listOf(message.copy(comments = notes)))
-            refresh()
-        }) { reading = null }
-    }
-    artifactReq?.let { req ->
-        ArtifactViewer(
-            request = req,
-            api = api,
-            room = room,
-            draft = draft,
-            onNavigate = { next -> artifactReq = next },
-            onChanged = { feed.retry++; refresh() },
-            close = { artifactReq = null }
-        )
+    val topEntry = inspectorStack.lastOrNull()
+    val goBack: (() -> Unit)? = if (inspectorStack.size > 1) {
+        { inspectorStack = inspectorStack.dropLast(1) }
+    } else null
+    val closeAll: () -> Unit = { inspectorStack = emptyList() }
+    if (topEntry != null) key(inspectorStack.size, topEntry) {
+        when (topEntry) {
+            is InspectorEntry.MessageDetail -> feed.messages.firstOrNull { it.id == topEntry.id }?.let { message ->
+                MessageReader(message, api, room, draft, topEntry.focusedNotes, { batch = message.batch }, { req ->
+                    inspectorStack = inspectorStack + InspectorEntry.Artifact(req)
+                }, { notes ->
+                    feed.merge(listOf(message.copy(comments = notes)))
+                    refresh()
+                }, close = closeAll, onBack = goBack)
+            }
+            is InspectorEntry.Artifact -> ArtifactViewer(
+                request = topEntry.request,
+                api = api,
+                room = room,
+                draft = draft,
+                onNavigate = { next -> inspectorStack = inspectorStack + InspectorEntry.Artifact(next) },
+                onChanged = { feed.retry++; refresh() },
+                close = closeAll,
+                onBack = goBack,
+            )
+        }
     }
     batch?.let { NoteList(stringResource(R.string.sent_comments), it) { batch = null } }
 }
@@ -262,7 +360,7 @@ private fun AgentStatusOrb(agent: String, state: String, detail: String, onPick:
             ),
         contentAlignment = Alignment.Center
     ) {
-        Avatar(agent, 18, Modifier.clip(CircleShape))
+        Avatar(agent, 20, shape = CircleShape, borderWidth = 1.15.dp)
         Canvas(Modifier.fillMaxSize().padding(1.8.dp)) {
             when (state) {
                 "waiting" -> drawCircle(Color(0xFFE59400), style = Stroke(width = 2.3.dp.toPx()))
@@ -371,6 +469,7 @@ private fun Header(room: Room, waitingElsewhere: Boolean, mine: Boolean, filter:
 
 @Composable
 private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, canMention: Boolean,
+                   showTools: Boolean, onToggleTools: () -> Unit,
                    inspect: () -> Unit, highlight: (List<Long>) -> Unit,
                    openArtifact: (ArtifactRequest) -> Unit,
                    open: () -> Unit, choose: () -> Unit) {
@@ -388,10 +487,12 @@ private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, 
     val long = m.body.length > 700 || m.body.count { it == '\n' } >= 12
     val messageNotes = remember(m.comments) { m.comments.filter { it.targetPath.isBlank() } }
     val inlineImages = remember(m.body) { extractLocalMarkdownImages(m.body) }
+    val deliveries = effectiveDeliveries(m)
+    val hasDelivery = user || (m.receipt.status != "posted" && deliveries.isNotEmpty())
     Row(Modifier.fillMaxWidth().padding(top = 7.dp, start = if (user) 38.dp else 0.dp),
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
         if (!user) {
-            Avatar(m.from, 32, Modifier.clip(round).clickable(enabled = canMention, onClick = choose))
+            Avatar(m.from, 32, Modifier.clickable(enabled = canMention, onClick = choose))
             Spacer(Modifier.width(7.dp))
         }
         Column(Modifier.weight(1f), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
@@ -401,86 +502,107 @@ private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, 
                 WireIcon(R.drawable.ic_arrow_right, size = 13, tint = Muted)
                 Text("  ${label(m.to)}   ${localTime(m.time).format(timeFormat)}", fontSize = 12.sp, color = Muted)
             }
-            Column(Modifier.clip(round).background(bg).border(1.dp, Ink, round)
-                .semantics { onClick(readerLabel) { open(); true } }
-                .pointerInput(open) { detectTapGestures(onDoubleTap = { open() }) }
-                .padding(12.dp, 10.dp)) {
-                if (m.photos.isNotEmpty()) {
-                    val columns = if (m.photos.size > 4) 3 else 2
-                    for (row in m.photos.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        val width = when {
-                            columns == 3 -> 75.dp
-                            row.size == 1 -> 185.dp
-                            else -> 116.dp
-                        }
-                        for (photo in row) key(photo.id) {
-                            Thumbnail(photo.id, photo.name, Modifier.width(width)
-                                .padding(bottom = 5.dp).aspectRatio(1.25f), onDoubleTap = open,
-                                onOpen = if (m.id > 0L) ({
-                                    openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
-                                }) else null) { full -> api.image(photo.id, full) }
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (user && hasDelivery) DeliveryStatusBadge(deliveries) { details = true }
+                Column(Modifier.weight(1f, fill = false).clip(round).background(bg).border(1.dp, Ink, round)
+                    .semantics { onClick(readerLabel) { open(); true } }
+                    .pointerInput(open, onToggleTools) {
+                        detectTapGestures(onTap = { onToggleTools() }, onDoubleTap = { open() })
+                    }
+                    .padding(12.dp, 10.dp)) {
+                    if (m.batch.isNotEmpty()) {
+                        val hasBelow = m.photos.isNotEmpty() || inlineImages.isNotEmpty() || m.body.isNotBlank()
+                        NoteChip(
+                            m.batch.size,
+                            modifier = if (hasBelow) Modifier.padding(bottom = 7.dp) else Modifier,
+                            open = inspect,
+                        )
+                    }
+                    if (m.photos.isNotEmpty()) {
+                        val hasBelow = inlineImages.isNotEmpty() || m.body.isNotBlank()
+                        FlowRow(
+                            modifier = if (hasBelow) Modifier.padding(bottom = 8.dp) else Modifier,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for (photo in m.photos) key(photo.id) {
+                                Thumbnail(photo.id, photo.name, Modifier.size(60.dp), onDoubleTap = open,
+                                    onOpen = if (m.id > 0L) ({
+                                        openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
+                                    }) else null) { full -> api.image(photo.id, full) }
+                            }
                         }
                     }
-                }
-                if (inlineImages.isNotEmpty()) {
-                    for (img in inlineImages) key(img.path) {
-                        Thumbnail("inline:${m.id}:${img.path}", img.alt, Modifier.width(185.dp)
-                            .padding(bottom = 5.dp).aspectRatio(1.35f), onDoubleTap = open,
-                            onOpen = { openArtifact(ArtifactRequest(img.path, m.from, m.id, nameHint = img.alt)) }) { full ->
-                            api.artifactRaw(roomId, img.path, m.from, thumb = !full)
+                    if (inlineImages.isNotEmpty()) {
+                        for (img in inlineImages) key(img.path) {
+                            Thumbnail("inline:${m.id}:${img.path}", img.alt, Modifier.width(185.dp)
+                                .padding(bottom = 5.dp).aspectRatio(1.35f), onDoubleTap = open,
+                                onOpen = { openArtifact(ArtifactRequest(img.path, m.from, m.id, nameHint = img.alt)) }) { full ->
+                                api.artifactRaw(roomId, img.path, m.from, thumb = !full)
+                            }
                         }
                     }
+                    if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand, onDoubleTap = open,
+                        onSingleTap = onToggleTools, notes = messageNotes, onHighlight = highlight,
+                        onOpenLink = { link -> openArtifact(ArtifactRequest(link.path, m.from, m.id, link.line, link.endLine)) })
+                    if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (expand) stringResource(R.string.collapse) else stringResource(R.string.expand_full), color = MentionBlue, fontSize = 13.sp)
+                        WireIcon(if (expand) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down,
+                            size = 15, tint = MentionBlue)
+                    }
                 }
-                if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand, onDoubleTap = open,
-                    notes = messageNotes, onHighlight = highlight,
-                    onOpenLink = { link -> openArtifact(ArtifactRequest(link.path, m.from, m.id, link.line, link.endLine)) })
-                if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
-                if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (expand) stringResource(R.string.collapse) else stringResource(R.string.expand_full), color = MentionBlue, fontSize = 13.sp)
-                    WireIcon(if (expand) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down,
-                        size = 15, tint = MentionBlue)
-                }
+                if (!user && hasDelivery) DeliveryStatusBadge(deliveries) { details = true }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val code = m.receipt.status
-                val bad = code in listOf("failed", "unknown", "not_sent")
-                if (user || code != "posted") Row(Modifier.clip(round).clickable { details = true }
-                    .padding(vertical = 7.dp, horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val icon = when {
-                        bad -> R.drawable.ic_triangle_alert
-                        code == "sending" -> R.drawable.ic_clock3
-                        else -> R.drawable.ic_check_check
-                    }
-                    val color = if (bad) Red else if (user) Green else Muted
-                    WireIcon(icon, size = 15, tint = color)
-                    Text(status(code), Modifier.padding(start = 4.dp), color = color, fontSize = 12.sp)
+            if (showTools) Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (m.body.isNotBlank()) Row(Modifier.clip(round).clickable { context.copy(m.body) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    WireIcon(R.drawable.ic_copy, size = 14, tint = Muted)
+                    Text(stringResource(R.string.copy), Modifier.padding(start = 4.dp), fontSize = 12.sp, color = Muted)
                 }
-                if (m.body.isNotBlank()) Text(stringResource(R.string.copy), Modifier.clip(round).clickable { context.copy(m.body) }
-                    .padding(horizontal = 9.dp, vertical = 7.dp), fontSize = 12.sp, color = Muted)
-                if (messageNotes.isNotEmpty()) Text(pluralStringResource(R.plurals.comment_count, messageNotes.size, messageNotes.size),
-                    Modifier.clip(round).clickable { highlight(emptyList()) }.padding(6.dp), fontSize = 12.sp, color = Muted)
+                Row(Modifier.clip(round).clickable { open() }.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.details), fontSize = 12.sp, color = Muted)
+                    if (messageNotes.isNotEmpty()) Text(" · " + pluralStringResource(R.plurals.comment_count, messageNotes.size, messageNotes.size),
+                        fontSize = 12.sp, color = Muted)
+                }
             }
         }
     }
-    if (details) AlertDialog({ details = false }, title = { Text(stringResource(R.string.delivery)) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            for (d in m.deliveries.ifEmpty { listOf(m.receipt) }) {
-                Text(label(d.to) + "    " + status(d.status), Modifier.padding(vertical = 6.dp), fontWeight = FontWeight.Bold)
-                if (d.detail.isNotBlank()) Text(d.detail)
+    if (details) AlertDialog(
+        { details = false },
+        title = { Text(stringResource(R.string.delivery)) },
+        text = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                DeliveryDetailColumn(
+                    title = stringResource(R.string.sent),
+                    items = deliveries.filter { isDeliveredStatus(it.status) },
+                    sent = true,
+                    modifier = Modifier.weight(1f),
+                )
+                DeliveryDetailColumn(
+                    title = stringResource(R.string.unsent),
+                    items = deliveries.filterNot { isDeliveredStatus(it.status) },
+                    sent = false,
+                    modifier = Modifier.weight(1f),
+                )
             }
-        } }, confirmButton = { TextButton({ details = false }) { Text(stringResource(R.string.dismiss)) } })
+        },
+        confirmButton = { TextButton({ details = false }) { Text(stringResource(R.string.dismiss)) } }
+    )
 }
 
 @Composable
 private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, initial: List<Long>?,
                           inspect: () -> Unit, openArtifact: (ArtifactRequest) -> Unit,
-                          update: (List<Note>) -> Unit, close: () -> Unit) {
+                          update: (List<Note>) -> Unit, close: () -> Unit, onBack: (() -> Unit)? = null) {
     val context = LocalContext.current
     val switchHint = stringResource(R.string.switch_source)
     var writing by remember { mutableStateOf<Passage?>(null) }
+    var editing by remember { mutableStateOf<Note?>(null) }
     var selected by remember { mutableStateOf(initial) }
     var raw by remember { mutableStateOf(false) }
+    var infoOpen by remember { mutableStateOf(false) }
     val editable = !room.archived && !draft.sending
     val selection = remember(m.id) { ReaderSelection() }
     val selecting = editable && selection.active
@@ -489,49 +611,75 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
     var textOrigin by remember { mutableStateOf(IntOffset.Zero) }
     val messageNotes = remember(m.comments) { m.comments.filter { it.targetPath.isBlank() } }
     val inlineImages = remember(m.body) { extractLocalMarkdownImages(m.body) }
-    FullscreenDialog(close, enabled = !selecting) {
+    val routeTitle = "${label(m.from)} → ${label(m.to)}"
+    val viewRenderedLabel = stringResource(R.string.view_rendered_message)
+    val viewRawLabel = stringResource(R.string.view_raw_message)
+    val copyFullLabel = stringResource(R.string.copy_full_message)
+    val readerMenu = if (m.body.isBlank()) emptyList() else listOf(
+        InspectorMenuAction(
+            icon = if (raw) R.drawable.ic_eye else R.drawable.ic_code2,
+            label = if (raw) viewRenderedLabel else viewRawLabel,
+            enabled = writing == null,
+        ) {
+            selection.clear()
+            raw = !raw
+        },
+        InspectorMenuAction(R.drawable.ic_copy, copyFullLabel) {
+            context.copy(m.body)
+        },
+    )
+    FullscreenDialog(onBack ?: close, enabled = !selecting) {
         BackHandler(enabled = selecting, onBack = selection::clear)
-        Column(Modifier.screen(Color.White)) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Avatar(m.from, 32)
-                Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
-                    Text("${label(m.from)} → ${label(m.to)}", fontWeight = FontWeight.Bold, fontSize = 14.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(localTime(m.time).format(readerTime), color = Muted, fontSize = 12.sp)
-                }
-                if (selecting) {
-                    TextButton(selection::clear) { Text(stringResource(R.string.clear_selection)) }
-                } else if (m.body.isNotBlank()) {
-                    TextButton({ raw = !raw }) { Text(if (raw) stringResource(R.string.preview) else stringResource(R.string.source)) }
-                    TextButton({ context.copy(m.body) }) { Text(stringResource(R.string.copy)) }
-                }
-                IconButton(close) { WireIcon(R.drawable.ic_x, stringResource(R.string.close_reader)) }
-            }
+        Column(Modifier.readerScreen(Color.White)) {
+            InspectorHeader(
+                title = routeTitle,
+                preferMiddle = false,
+                infoAddress = "$routeTitle · #${m.id}",
+                infoCopyValue = m.body.ifBlank { routeTitle },
+                infoMeta = localTime(m.time).format(readerTime),
+                infoOpen = infoOpen,
+                onToggleInfo = { infoOpen = !infoOpen },
+                onCloseInfo = { infoOpen = false },
+                menuItems = readerMenu,
+                onBack = onBack,
+                closeDescription = stringResource(R.string.close_reader),
+                onClose = close,
+            )
             HorizontalDivider(color = Ink.copy(alpha = .12f))
             Box(Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
                 viewportOrigin = it.positionInRoot().round()
             }) {
-                Column(Modifier.fillMaxSize().verticalScroll(scroll)
-                    .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (photo in m.photos) key(photo.id) {
-                        Thumbnail(photo.id, photo.name, Modifier.fillMaxWidth(), fit = true,
-                            onOpen = if (m.id > 0L) ({
-                                openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
-                            }) else null) { full -> api.image(photo.id, full) }
-                    }
-                    for (img in inlineImages) key(img.path) {
-                        Thumbnail("reader-inline:${m.id}:${img.path}", img.alt, Modifier.fillMaxWidth(), fit = true,
-                            onOpen = { openArtifact(ArtifactRequest(img.path, m.from, m.id, nameHint = img.alt)) }) { full ->
-                            api.artifactRaw(room.id, img.path, m.from, thumb = !full)
+                DisableFocusAutoScroll {
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll)
+                        .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (m.batch.isNotEmpty()) {
+                            NoteChip(m.batch.size, modifier = Modifier, open = inspect)
                         }
+                        if (m.photos.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for (photo in m.photos) key(photo.id) {
+                                    Thumbnail(photo.id, photo.name, Modifier.size(60.dp),
+                                        onOpen = if (m.id > 0L) ({
+                                            openArtifact(ArtifactRequest(photo.path.ifBlank { "media/${photo.id}" }, m.from, m.id, mediaId = photo.id, nameHint = photo.name))
+                                        }) else null) { full -> api.image(photo.id, full) }
+                                }
+                            }
+                        }
+                        for (img in inlineImages) key(img.path) {
+                            Thumbnail("reader-inline:${m.id}:${img.path}", img.alt, Modifier.fillMaxWidth(), fit = true,
+                                onOpen = { openArtifact(ArtifactRequest(img.path, m.from, m.id, nameHint = img.alt)) }) { full ->
+                                api.artifactRaw(room.id, img.path, m.from, thumb = !full)
+                            }
+                        }
+                        if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
+                            modifier = Modifier.fillMaxWidth().onGloballyPositioned { textOrigin = it.positionInRoot().round() },
+                            fontSize = readerFontSize, raw = raw, notes = messageNotes, onHighlight = { selected = it },
+                            onOpenLink = { link -> openArtifact(ArtifactRequest(link.path, m.from, m.id, link.line, link.endLine)) },
+                            writing = writing, selection = selection.takeIf { editable })
                     }
-                    if (m.body.isNotBlank()) RichText(rememberMarkdown(readerFontSize), m.body, collapsed = false,
-                        modifier = Modifier.fillMaxWidth().onGloballyPositioned { textOrigin = it.positionInRoot().round() },
-                        fontSize = readerFontSize, raw = raw, notes = messageNotes, onHighlight = { selected = it },
-                        onOpenLink = { link -> openArtifact(ArtifactRequest(link.path, m.from, m.id, link.line, link.endLine)) },
-                        writing = writing, selection = selection.takeIf { editable })
-                    if (m.batch.isNotEmpty()) NoteChip(m.batch.size, open = inspect)
                 }
                 if (selecting && !selection.hidden && !scroll.isScrollInProgress && writing == null && selected == null) {
                     selection.bounds?.let { bounds ->
@@ -542,12 +690,16 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                         }
                     }
                 }
-            }
-            if (messageNotes.isNotEmpty()) Box(Modifier.align(Alignment.End).padding(end = 8.dp)) {
-                NoteChip(messageNotes.size) {
-                    selection.clear()
-                    selected = emptyList()
-                }
+                InspectorFloatDock(
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 18.dp),
+                    showComment = messageNotes.isNotEmpty(),
+                    commentCount = messageNotes.size,
+                    onOpenComments = {
+                        infoOpen = false
+                        selection.clear()
+                        selected = emptyList()
+                    },
+                )
             }
         }
         writing?.let { passage ->
@@ -557,9 +709,18 @@ private fun MessageReader(m: Message, api: Hub.Api, room: Room, draft: Draft, in
                 draft.attach(note)
             }
         }
+        editing?.let { target ->
+            NoteWriter(Passage(target.start, target.end, target.quote), { editing = null }, initialText = target.text) { text ->
+                val updated = api.updateComment(room.id, target.id, text)
+                update(m.comments.map { if (it.id == updated.id) updated else it })
+                draft.attach(updated)
+            }
+        }
         selected?.let { ids ->
             NoteList(stringResource(R.string.message_comments), messageNotes.filter { ids.isEmpty() || it.id in ids },
-                draft = draft, remove = if (!editable) null else { note ->
+                draft = draft,
+                edit = if (!editable) null else { note -> editing = note },
+                remove = if (!editable) null else { note ->
                     api.deleteComment(room.id, note.id)
                     update(m.comments.filterNot { it.id == note.id })
                     draft.detach(note)

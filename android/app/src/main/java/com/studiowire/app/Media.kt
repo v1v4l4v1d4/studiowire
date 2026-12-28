@@ -6,6 +6,12 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -47,6 +53,8 @@ class ImageCache {
             entries.get(path) ?: fetch().also { entries.put(path, it) }
         }
     }
+
+    fun peek(path: String): ByteArray? = entries.get(path)
 }
 
 suspend fun readPhoto(context: Context, uri: Uri): Photo = withContext(Dispatchers.IO) {
@@ -123,7 +131,16 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
     val bitmap = image
     val frame = if (fit) modifier.aspectRatio(bitmap?.let { (it.width.toFloat() / it.height).coerceIn(.6f, 3f) } ?: 1.5f)
         else modifier
-    Box(frame.clip(RoundedCornerShape(10.dp)).background(Ink.copy(alpha = .06f))
+    val backgroundAlpha = if (bitmap == null && !failed) {
+        val loadingPulse by rememberInfiniteTransition(label = "thumbnail-loading").animateFloat(
+            initialValue = 0.05f,
+            targetValue = 0.13f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+            label = "thumbnail-pulse",
+        )
+        loadingPulse
+    } else 0.06f
+    Box(frame.clip(RoundedCornerShape(10.dp)).background(Ink.copy(alpha = backgroundAlpha))
         .combinedClickable(onDoubleClick = onDoubleTap, onClick = {
             if (failed && onOpen == null) retry++
             else if (onOpen != null) onOpen()
@@ -134,7 +151,7 @@ fun Thumbnail(id: String, name: String, modifier: Modifier, draft: Boolean = fal
             bitmap != null -> Image(bitmap.asImageBitmap(), name, Modifier.fillMaxSize(),
                 contentScale = if (fit) ContentScale.Fit else ContentScale.Crop)
             failed -> Text(stringResource(R.string.retry))
-            else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            else -> CircularProgressIndicator(Modifier.size(18.dp), color = Ink.copy(alpha = .55f), strokeWidth = 1.8.dp)
         }
     }
     if (preview) FullscreenDialog({ preview = false }, dark = true) {

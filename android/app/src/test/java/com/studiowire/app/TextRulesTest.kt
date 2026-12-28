@@ -67,6 +67,10 @@ class TextRulesTest {
             parseLocalArtifactHref("file:///Users/demo/my%20doc.md:12:4")
         )
         assertEquals(
+            LocalArtifactLink("/Users/demo/中文 目录/图 1.png", 5, null),
+            parseLocalArtifactHref("file:///Users/demo/中文 目录/图 1.png#L5")
+        )
+        assertEquals(
             LocalArtifactLink("~/notes/plan.md", 3, null),
             parseLocalArtifactHref("~/notes/plan.md#L3")
         )
@@ -75,14 +79,28 @@ class TextRulesTest {
             parseLocalArtifactHref("internal/studio/artifacts.go:10")
         )
         assertEquals(LocalArtifactLink("Makefile"), parseLocalArtifactHref("Makefile"))
+        assertEquals(
+            LocalArtifactLink("http://localhost:5173/app?tab=1#hash"),
+            parseLocalArtifactHref("http://localhost:5173/app?tab=1#hash")
+        )
+        assertEquals(
+            LocalArtifactLink("http://127.0.0.1:8080/"),
+            parseLocalArtifactHref("http://127.0.0.1:8080")
+        )
         assertEquals("/work/docs/spec.md", resolveSiblingPath("/work/docs/plan.md", "spec.md"))
-        for (web in listOf("https://console.sophist.dev/docs", "http://127.0.0.1:12307/", "mailto:a@b.com", "#section", "github.com/org/repo")) {
+        assertEquals("http://localhost:5173/demo", resolveSiblingPath("/work/docs/plan.md", "http://localhost:5173/demo"))
+        for (web in listOf("https://console.sophist.dev/docs", "http://127.0.0.1:12307/", "https://localhost:5173/", "http://localhost:80/", "mailto:a@b.com", "#section", "github.com/org/repo")) {
             assertNull(web, parseLocalArtifactHref(web))
         }
-        val imgs = extractLocalMarkdownImages("示意图：\n![架构](file:///tmp/arch.svg)\n![远端](https://example.com/a.png)\n![本地](/tmp/shot.png)")
+        val imgs = extractLocalMarkdownImages("示意图：\n![架构](file:///tmp/arch.svg)\n![远端](https://example.com/a.png)\n![预览](http://localhost:5173/logo.png)\n![本地](/tmp/shot.png)")
         assertEquals(
             listOf(LocalMarkdownImage("架构", "/tmp/arch.svg"), LocalMarkdownImage("本地", "/tmp/shot.png")),
             imgs
+        )
+        val bareHits = findBareHttpUrls("请打开http://localhost:18765/app看看，文档见 (https://sophist.dev/docs)。")
+        assertEquals(
+            listOf("http://localhost:18765/app", "https://sophist.dev/docs"),
+            bareHits.map { it.url },
         )
     }
 }

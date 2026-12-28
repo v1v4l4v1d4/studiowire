@@ -22,8 +22,10 @@ android {
         applicationId = "com.studiowire.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.6.2"
+        versionCode = 29
+        versionName = "1.7.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["usesCleartext"] = providers.gradleProperty("testCleartext").getOrElse("false")
         buildConfigField("String", "GIT_COMMIT", "\"" + commit + (if (modified) "-dirty" else "") + "\"")
         buildConfigField("String", "HUB", "\"" + providers.gradleProperty("studioHub").getOrElse("https://console.sophist.dev") + "\"")
     }
@@ -44,4 +46,6 @@ dependencies {
         implementation("io.noties.markwon:$module:4.6.2")
     }
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.10.0")
 }

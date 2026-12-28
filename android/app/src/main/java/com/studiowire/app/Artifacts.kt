@@ -13,7 +13,9 @@ import android.view.ActionMode
 import android.view.View
 import android.view.ViewConfiguration
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.MediaController
@@ -22,6 +24,11 @@ import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -33,12 +40,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -54,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -63,6 +74,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -77,6 +90,27 @@ private data class ArtifactDraft(
 )
 
 private data class NormalizedRegion(val x: Float, val y: Float, val w: Float, val h: Float)
+
+@Composable
+private fun CornerLoading(modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(28.dp).background(Color.White.copy(alpha = .9f), CircleShape)
+            .border(1.dp, Ink.copy(alpha = .12f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator(Modifier.size(18.dp), color = Ink.copy(alpha = .65f), strokeWidth = 1.8.dp)
+    }
+}
+
+@Composable
+private fun ArtifactLoadingPlaceholder(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            CircularProgressIndicator(Modifier.size(28.dp))
+            Text(stringResource(R.string.artifact_loading), color = Muted, fontSize = 13.sp)
+        }
+    }
+}
 
 private fun formatBytes(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
@@ -104,6 +138,22 @@ private fun parseRegionMeta(raw: String): NormalizedRegion? {
     }.getOrNull()
 }
 
+private val htmlTitleRegex = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+
+private fun extractHtmlTitle(raw: String): String {
+    if (raw.isBlank()) return ""
+    val m = htmlTitleRegex.find(raw) ?: return ""
+    return m.groupValues[1]
+        .replace("&lt;", "<", ignoreCase = true)
+        .replace("&gt;", ">", ignoreCase = true)
+        .replace("&amp;", "&", ignoreCase = true)
+        .replace("&quot;", "\"", ignoreCase = true)
+        .replace("&#39;", "'", ignoreCase = true)
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(200)
+}
+
 @Composable
 internal fun ArtifactViewer(
     request: ArtifactRequest,
@@ -113,28 +163,60 @@ internal fun ArtifactViewer(
     onNavigate: (ArtifactRequest) -> Unit,
     onChanged: () -> Unit,
     close: () -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val switchHint = stringResource(R.string.switch_source)
+    val wholeImageQuote = stringResource(R.string.artifact_whole_image)
     val editable = !room.archived && !draft.sending && request.messageId > 0L
     var artifact by remember(request) { mutableStateOf<ArtifactData?>(null) }
     var loading by remember(request) { mutableStateOf(true) }
+    var previewThumb by remember(request) { mutableStateOf<Bitmap?>(null) }
     var loadError by remember(request) { mutableStateOf("") }
     var mode by remember(request) { mutableStateOf("preview") }
     var regionMode by remember(request) { mutableStateOf(false) }
     var htmlSelecting by remember(request) { mutableStateOf(false) }
+    var htmlVisualReady by remember(request) { mutableStateOf(false) }
+    var urlReloadTick by remember(request) { mutableIntStateOf(0) }
+    var urlSubNavigated by remember(request) { mutableStateOf(false) }
+    var urlNavSeq by remember(request) { mutableIntStateOf(0) }
+    var pageTitle by remember(request) { mutableStateOf("") }
+    var infoOpen by remember(request) { mutableStateOf(false) }
+    var videoTimeSec by remember(request) { mutableDoubleStateOf(0.0) }
+    var videoReader by remember(request) { mutableStateOf<(() -> Double)?>(null) }
     var writing by remember(request) { mutableStateOf<ArtifactDraft?>(null) }
+    var editingNote by remember(request) { mutableStateOf<Note?>(null) }
     var selectedNotes by remember(request) { mutableStateOf<List<Long>?>(null) }
     val selection = remember(request, mode) { ReaderSelection() }
+    val scope = rememberCoroutineScope()
     val selecting = editable && (selection.active || htmlSelecting)
 
     LaunchedEffect(request) {
         loading = true
         loadError = ""
         artifact = null
+        previewThumb = null
+        pageTitle = ""
+        htmlVisualReady = false
+        infoOpen = false
+        val mediaId = request.mediaId
+        if (mediaId != null) launch {
+            try {
+                val cached = api.peekImage(mediaId, full = false)
+                val bytes = cached ?: api.image(mediaId, full = false)
+                val decoded = withContext(Dispatchers.Default) { decodeBitmap(bytes, 768) }
+                if (decoded != null) previewThumb = decoded
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
         try {
             val loaded = api.artifact(room.id, request.path, request.sender)
             artifact = loaded
+            if (loaded.kind == "html") {
+                pageTitle = extractHtmlTitle(loaded.content)
+            }
             mode = when {
                 request.line != null && loaded.kind in setOf("text", "markdown", "html") -> "source"
                 loaded.kind == "text" -> "source"
@@ -149,78 +231,129 @@ internal fun ArtifactViewer(
     }
 
     val current = artifact
-    val displayTitle = request.nameHint?.takeIf { it.isNotBlank() }
+    val fallbackTitle = if (isLocalhostPreviewUrl(request.path)) {
+        request.path.removePrefix("http://").removePrefix("https://").trimEnd('/')
+    } else {
+        request.path.substringAfterLast('/').ifBlank { request.path }
+    }
+    val rawFallbackTitle = (if (urlSubNavigated && current?.kind == "url") null else request.nameHint?.takeIf { it.isNotBlank() })
         ?: current?.name?.takeIf { it.isNotBlank() }
-        ?: request.path.substringAfterLast('/').ifBlank { request.path }
+        ?: fallbackTitle
+    val useHtmlPageTitle = pageTitle.isNotBlank() && (current?.kind == "url" || (current?.kind == "html" && mode == "preview"))
+    val displayTitle = if (useHtmlPageTitle) pageTitle else rawFallbackTitle
     val displayPath = current?.path ?: request.path
+    val livePreviewUrl = if (current?.kind == "url") api.previewUrl(current.previewPath) else null
     val isSourceView = current != null && (current.kind == "text" || (current.kind in setOf("markdown", "html") && mode == "source"))
 
-    FullscreenDialog(close, enabled = !selecting) {
-        BackHandler(enabled = selecting, onBack = selection::clear)
-        Column(Modifier.screen(Color.White)) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(displayTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (current != null) Text(formatBytes(current.size), color = Muted, fontSize = 11.sp)
-                }
-                if (selecting) {
-                    TextButton(selection::clear) { Text(stringResource(R.string.clear_selection)) }
-                } else if (current != null && current.kind in setOf("markdown", "html")) {
-                    Row(Modifier.panel(Paper, 10, false).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ModeChip(stringResource(R.string.preview), mode == "preview") {
-                            selection.clear(); regionMode = false; mode = "preview"
-                        }
-                        ModeChip(stringResource(R.string.artifact_code), mode == "source") {
-                            selection.clear(); regionMode = false; mode = "source"
-                        }
-                    }
-                }
-                IconButton(close) { WireIcon(R.drawable.ic_x, stringResource(R.string.dismiss)) }
-            }
+    val infoMeta = when {
+        current == null -> ""
+        current.kind == "url" -> stringResource(R.string.live_localhost_preview)
+        else -> "${formatBytes(current.size)} · ${current.kind}"
+    }
 
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).background(Paper)
-                        .clickable { context.copy(displayPath) }.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(displayPath, Modifier.weight(1f), color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(stringResource(R.string.copy), Modifier.padding(start = 8.dp), color = MentionBlue,
-                        fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-                if (current?.kind == "html" && mode == "preview" && editable) {
-                    Row(
-                        Modifier.panel(if (regionMode) Lilac else Color.White, 10, regionMode)
-                            .clickable { regionMode = !regionMode }.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(stringResource(R.string.artifact_select_region), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                if (current != null && current.comments.isNotEmpty()) {
-                    NoteChip(current.comments.size) {
-                        selection.clear()
-                        selectedNotes = emptyList()
-                    }
-                }
+    val refreshLabel = stringResource(R.string.artifact_refresh)
+    val openTabLabel = stringResource(R.string.artifact_open_tab)
+    val copyUrlLabel = stringResource(R.string.artifact_copy_url)
+    val copyPathLabel = stringResource(R.string.artifact_copy_path)
+    val viewSourceLabel = stringResource(R.string.artifact_view_source)
+    val viewPreviewLabel = stringResource(R.string.artifact_view_preview)
+
+    val menuItems = when {
+        current?.kind == "url" -> buildList {
+            add(InspectorMenuAction(R.drawable.ic_refresh_cw, refreshLabel) {
+                selection.clear()
+                urlReloadTick++
+            })
+            if (!livePreviewUrl.isNullOrBlank()) {
+                add(InspectorMenuAction(R.drawable.ic_external_link, openTabLabel) {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(livePreviewUrl))) }
+                })
             }
+            add(InspectorMenuAction(R.drawable.ic_copy, copyUrlLabel) {
+                context.copy(displayPath)
+            })
+        }
+        current != null && current.kind in setOf("markdown", "html") -> buildList {
+            if (current.kind == "html") {
+                add(InspectorMenuAction(R.drawable.ic_refresh_cw, refreshLabel) {
+                    selection.clear()
+                    val targetPath = current.path
+                    val seq = ++urlNavSeq
+                    scope.launch {
+                        try {
+                            val fresh = api.artifact(room.id, targetPath, request.sender)
+                            if (urlNavSeq == seq && artifact?.path == targetPath) {
+                                artifact = fresh
+                                pageTitle = extractHtmlTitle(fresh.content)
+                                urlReloadTick++
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Toast.makeText(context, e.notice(context), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                })
+            }
+            add(
+                InspectorMenuAction(
+                    icon = if (mode == "source") R.drawable.ic_eye else R.drawable.ic_code2,
+                    label = if (mode == "source") viewPreviewLabel else viewSourceLabel,
+                ) {
+                    selection.clear()
+                    regionMode = false
+                    mode = if (mode == "source") "preview" else "source"
+                },
+            )
+            add(InspectorMenuAction(R.drawable.ic_copy, copyPathLabel) {
+                context.copy(displayPath)
+            })
+        }
+        else -> emptyList()
+    }
+
+    val canSelectRegion = editable && ((current?.kind == "html" && mode == "preview") || current?.kind == "url" || current?.kind == "image")
+    val showCommentOrb = current != null && current.kind != "unsupported" && (editable || current.comments.isNotEmpty())
+    val directPlaceholder = when (current?.kind) {
+        "image" -> stringResource(R.string.comment_whole_image_placeholder)
+        "url", "html" -> stringResource(R.string.comment_whole_page_placeholder)
+        "video" -> stringResource(R.string.comment_video_time_placeholder, formatTimestamp(videoTimeSec))
+        else -> stringResource(R.string.comment_whole_file_placeholder)
+    }
+
+    val isUrlTarget = current?.kind == "url" || (current == null && isLocalhostPreviewUrl(request.path))
+    val allowInteractiveIme = isUrlTarget && writing == null && editingNote == null && selectedNotes == null
+    FullscreenDialog(onBack ?: close, enabled = !selecting) {
+        BackHandler(enabled = selecting, onBack = selection::clear)
+        Column(Modifier.readerScreen(Color.White, applyIme = allowInteractiveIme)) {
+            InspectorHeader(
+                title = displayTitle,
+                preferMiddle = !useHtmlPageTitle,
+                infoAddress = displayPath,
+                infoMeta = infoMeta,
+                infoOpen = infoOpen,
+                onToggleInfo = { infoOpen = !infoOpen },
+                onCloseInfo = { infoOpen = false },
+                menuItems = menuItems,
+                onBack = onBack,
+                onClose = close,
+            )
             HorizontalDivider(color = Ink.copy(alpha = .12f))
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when {
-                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(Modifier.size(28.dp))
-                            Text(stringResource(R.string.artifact_loading), color = Muted, fontSize = 13.sp)
-                        }
+                    loading -> {
+                        val preview = previewThumb
+                        if (request.mediaId != null && preview != null) {
+                            val ratio = (preview.width.toFloat() / preview.height).coerceIn(.35f, 3.2f)
+                            Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(10.dp)).background(Color.White)) {
+                                    Image(preview.asImageBitmap(), request.nameHint ?: request.path,
+                                        Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                    CornerLoading(Modifier.align(Alignment.TopEnd).padding(8.dp))
+                                }
+                            }
+                        } else ArtifactLoadingPlaceholder()
                     }
                     loadError.isNotEmpty() -> ArtifactNotice(stringResource(R.string.artifact_load_failed), loadError, displayPath)
                     current == null -> Unit
@@ -249,6 +382,8 @@ internal fun ArtifactViewer(
                         editable = editable,
                         selection = selection,
                         selecting = selecting && writing == null && selectedNotes == null,
+                        writingPassage = writing?.let { Passage(it.start, it.end, it.quote, it.key) },
+                        onOpenNotes = { selectedNotes = it },
                         onNavigate = { link ->
                             onNavigate(ArtifactRequest(
                                 path = resolveSiblingPath(current.path, link.path),
@@ -261,24 +396,73 @@ internal fun ArtifactViewer(
                         onComment = {
                             val p = selection.takePassage()
                             if (p == null) Toast.makeText(context, switchHint, Toast.LENGTH_SHORT).show()
-                            else writing = ArtifactDraft("markdown", 0, 0, p.quote, """{"mode":"preview"}""", p.key)
+                            else writing = ArtifactDraft("markdown", p.start, p.end, p.quote, """{"mode":"preview"}""", p.key)
                         }
                     )
-                    current.kind == "html" -> ArtifactHtmlStage(
+                    current.kind == "html" || current.kind == "url" -> ArtifactHtmlStage(
                         artifact = current,
+                        livePreviewUrl = livePreviewUrl,
+                        reloadTick = urlReloadTick,
                         regionMode = regionMode,
                         editable = editable,
                         writingOpen = writing != null || selectedNotes != null,
                         onSelectingChange = { htmlSelecting = it },
+                        onVisualReadyChange = { htmlVisualReady = it },
                         onPick = { draftPick -> if (editable) writing = draftPick },
-                        onOpenNotes = { ids -> selectedNotes = ids }
+                        onOpenNotes = { ids -> selectedNotes = ids },
+                        onPageTitle = { nextTitle -> pageTitle = nextTitle.trim() },
+                        onSubNavigate = if (current.kind != "url") null else { nextUrl, nextSuffix ->
+                            val active = artifact
+                            if (active != null && active.kind == "url" && nextUrl != active.path) {
+                                val curUri = runCatching { Uri.parse(active.path) }.getOrNull()
+                                val nextUri = runCatching { Uri.parse(nextUrl) }.getOrNull()
+                                val sameOrigin = curUri != null && nextUri != null
+                                    && curUri.scheme == nextUri.scheme && curUri.authority == nextUri.authority
+                                val tok = active.previewPath.removePrefix("preview/").substringBefore('/')
+                                if (sameOrigin && tok.length == 48 && nextSuffix.startsWith("/")) {
+                                    val sessionPreviewPath = "preview/$tok$nextSuffix"
+                                    selection.clear()
+                                    writing = null
+                                    editingNote = null
+                                    selectedNotes = null
+                                    urlSubNavigated = true
+                                    val nextName = nextUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')
+                                    artifact = active.copy(
+                                        path = nextUrl,
+                                        name = nextName,
+                                        previewPath = sessionPreviewPath,
+                                        comments = emptyList(),
+                                    )
+                                    val seq = ++urlNavSeq
+                                    scope.launch {
+                                        try {
+                                            val fresh = api.artifact(room.id, nextUrl, request.sender)
+                                            if (urlNavSeq == seq && artifact?.path == nextUrl) {
+                                                // Keep the active preview session token so comment metadata sync
+                                                // never changes stableContentKey or reloads the live WebView.
+                                                artifact = artifact?.copy(
+                                                    name = fresh.name.ifBlank { nextName },
+                                                    previewPath = sessionPreviewPath,
+                                                    comments = fresh.comments,
+                                                )
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     )
                     current.kind == "image" -> ArtifactImageStage(
                         artifact = current,
                         request = request,
                         api = api,
                         roomId = room.id,
+                        regionMode = regionMode,
                         editable = editable,
+                        infoOpen = infoOpen,
                         onOpenNotes = { ids -> selectedNotes = ids },
                         onCommentRegion = { draftPick -> writing = draftPick }
                     )
@@ -287,8 +471,31 @@ internal fun ArtifactViewer(
                         request = request,
                         api = api,
                         roomId = room.id,
-                        editable = editable,
-                        onCommentTime = { draftPick -> writing = draftPick }
+                        onBindTimeReader = { reader -> videoReader = reader },
+                    )
+                }
+                val hideHtmlFloatUntilPainted =
+                    current != null && (current.kind == "html" || current.kind == "url") && !isSourceView && !htmlVisualReady
+                if (!loading && loadError.isEmpty() && !hideHtmlFloatUntilPainted) {
+                    InspectorFloatDock(
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 18.dp),
+                        canSelectRegion = canSelectRegion,
+                        regionActive = regionMode,
+                        onToggleRegion = {
+                            infoOpen = false
+                            selection.clear()
+                            regionMode = !regionMode
+                        },
+                        showComment = showCommentOrb,
+                        commentCount = current?.comments?.size ?: 0,
+                        onOpenComments = {
+                            infoOpen = false
+                            selection.clear()
+                            if (current?.kind == "video") {
+                                videoTimeSec = videoReader?.invoke() ?: 0.0
+                            }
+                            selectedNotes = emptyList()
+                        },
                     )
                 }
             }
@@ -315,6 +522,20 @@ internal fun ArtifactViewer(
             }
         }
 
+        editingNote?.let { targetNote ->
+            NoteWriter(
+                selection = Passage(targetNote.start, targetNote.end, targetNote.quote),
+                close = { editingNote = null },
+                initialText = targetNote.text,
+            ) { text ->
+                val target = artifact ?: return@NoteWriter
+                val updated = api.updateComment(room.id, targetNote.id, text)
+                artifact = target.copy(comments = target.comments.map { if (it.id == updated.id) updated else it })
+                draft.attach(updated)
+                onChanged()
+            }
+        }
+
         selectedNotes?.let { ids ->
             val target = artifact
             if (target != null) {
@@ -322,28 +543,46 @@ internal fun ArtifactViewer(
                     title = stringResource(R.string.artifact_comments),
                     notes = target.comments.filter { ids.isEmpty() || it.id in ids },
                     draft = draft,
+                    edit = if (!editable) null else { note -> editingNote = note },
                     remove = if (!editable) null else { note ->
                         api.deleteComment(room.id, note.id)
                         artifact = target.copy(comments = target.comments.filterNot { it.id == note.id })
                         draft.detach(note)
                         onChanged()
-                    }
+                    },
+                    directPlaceholder = if (editable) directPlaceholder else null,
+                    onAddDirect = if (!editable) null else { text ->
+                        val activeTarget = artifact ?: return@NoteList
+                        val fileNameFallback = activeTarget.path.removePrefix("http://").removePrefix("https://").trimEnd('/').substringAfterLast('/').ifBlank { activeTarget.path }
+                        val (quote, meta) = when (activeTarget.kind) {
+                            "image" -> wholeImageQuote to """{"x":0,"y":0,"w":1,"h":1}"""
+                            "video" -> {
+                                val sec = videoReader?.invoke() ?: videoTimeSec
+                                videoTimeSec = sec
+                                formatTimestamp(sec) to JSONObject().put("time", sec).toString()
+                            }
+                            "url" -> displayTitle.ifBlank { fileNameFallback } to """{"mode":"whole"}"""
+                            else -> fileNameFallback to """{"mode":"whole"}"""
+                        }
+                        val note = api.artifactComment(
+                            room = room.id,
+                            message = request.messageId,
+                            targetPath = activeTarget.path,
+                            targetKind = activeTarget.kind,
+                            targetMeta = meta,
+                            start = 0,
+                            end = 0,
+                            quote = quote,
+                            text = text,
+                            key = UUID.randomUUID().toString(),
+                        )
+                        artifact = activeTarget.copy(comments = activeTarget.comments.filterNot { it.id == note.id } + note)
+                        draft.attach(note)
+                        onChanged()
+                    },
                 ) { selectedNotes = null }
             }
         }
-    }
-}
-
-@Composable
-private fun ModeChip(text: String, active: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(8.dp))
-            .background(if (active) Ink else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(text, color = if (active) Color.White else Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -388,8 +627,11 @@ private fun ArtifactSourceStage(
         artifact.comments.filter { it.targetKind == artifact.kind && it.end > it.start }
     }
 
+    var didInitialJump by remember(artifact.path, targetLine) { mutableStateOf(false) }
+
     LaunchedEffect(targetLine, lines.size) {
-        if (targetLine != null && targetLine > 1) {
+        if (!didInitialJump && targetLine != null && targetLine > 1 && lines.size > 1) {
+            didInitialJump = true
             val approxLinePx = with(density) { 19.dp.toPx() }
             val targetPx = ((targetLine - 3).coerceAtLeast(0) * approxLinePx).roundToInt()
             vScroll.scrollTo(targetPx)
@@ -402,40 +644,42 @@ private fun ArtifactSourceStage(
                 viewportOrigin = it.positionInRoot().round()
             }
         ) {
-            Row(Modifier.fillMaxSize().verticalScroll(vScroll).padding(vertical = 8.dp)) {
-                Column(Modifier.width(46.dp).background(Color(0xFFF3F1EB)).padding(end = 8.dp)) {
-                    for (i in 1..lines.size) {
-                        val isTarget = targetLine != null && i in targetLine..(lastTarget ?: targetLine)
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .background(if (isTarget) Color(0xFFFFEDAA) else Color.Transparent)
-                                .padding(start = 4.dp),
-                            contentAlignment = Alignment.CenterEnd
-                        ) {
-                            Text(
-                                i.toString(),
-                                fontSize = 13.sp,
-                                lineHeight = (13 * 1.18).sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (isTarget) Color(0xFF6E4A00) else Color(0xFF9D97A6),
-                            )
+            DisableFocusAutoScroll {
+                Row(Modifier.fillMaxSize().verticalScroll(vScroll).padding(vertical = 8.dp)) {
+                    Column(Modifier.width(46.dp).background(Color(0xFFF3F1EB)).padding(end = 8.dp)) {
+                        for (i in 1..lines.size) {
+                            val isTarget = targetLine != null && i in targetLine..(lastTarget ?: targetLine)
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .background(if (isTarget) Color(0xFFFFEDAA) else Color.Transparent)
+                                    .padding(start = 4.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Text(
+                                    i.toString(),
+                                    fontSize = 13.sp,
+                                    lineHeight = (13 * 1.18).sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (isTarget) Color(0xFF6E4A00) else Color(0xFF9D97A6),
+                                )
+                            }
                         }
                     }
-                }
-                Box(Modifier.weight(1f).horizontalScroll(hScroll).padding(horizontal = 10.dp)) {
-                    RichText(
-                        markdown = rememberMarkdown(13),
-                        body = artifact.content,
-                        collapsed = false,
-                        modifier = Modifier.onGloballyPositioned { textOrigin = it.positionInRoot().round() },
-                        fontSize = 13,
-                        raw = true,
-                        monospace = true,
-                        notes = sourceNotes,
-                        onHighlight = onOpenNotes,
-                        selection = selection.takeIf { editable },
-                        writing = writingPassage,
-                    )
+                    Box(Modifier.weight(1f).horizontalScroll(hScroll).padding(horizontal = 10.dp)) {
+                        RichText(
+                            markdown = rememberMarkdown(13),
+                            body = artifact.content,
+                            collapsed = false,
+                            modifier = Modifier.onGloballyPositioned { textOrigin = it.positionInRoot().round() },
+                            fontSize = 13,
+                            raw = true,
+                            monospace = true,
+                            notes = sourceNotes,
+                            onHighlight = onOpenNotes,
+                            selection = selection.takeIf { editable },
+                            writing = writingPassage,
+                        )
+                    }
                 }
             }
             if (selecting && !selection.hidden && !vScroll.isScrollInProgress && !hScroll.isScrollInProgress) {
@@ -443,11 +687,6 @@ private fun ArtifactSourceStage(
                     ReaderToolbar(selection, bounds.translate(textOrigin - viewportOrigin), onComment)
                 }
             }
-        }
-        if (editable) {
-            Text(stringResource(R.string.artifact_text_hint),
-                Modifier.fillMaxWidth().background(Paper).padding(horizontal = 14.dp, vertical = 7.dp),
-                color = Muted, fontSize = 11.sp)
         }
     }
 }
@@ -458,27 +697,37 @@ private fun ArtifactMarkdownStage(
     editable: Boolean,
     selection: ReaderSelection,
     selecting: Boolean,
+    writingPassage: Passage?,
+    onOpenNotes: (List<Long>) -> Unit,
     onNavigate: (LocalArtifactLink) -> Unit,
     onComment: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     var viewportOrigin by remember { mutableStateOf(IntOffset.Zero) }
     var textOrigin by remember { mutableStateOf(IntOffset.Zero) }
+    val markdownNotes = remember(artifact.comments) {
+        artifact.comments.filter { it.targetKind == "markdown" && !it.targetMeta.contains("\"mode\":\"whole\"") }
+    }
     Box(
         Modifier.fillMaxWidth().fillMaxHeight().onGloballyPositioned {
             viewportOrigin = it.positionInRoot().round()
         }
     ) {
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp)) {
-            RichText(
-                markdown = rememberMarkdown(16),
-                body = artifact.content,
-                collapsed = false,
-                modifier = Modifier.fillMaxWidth().onGloballyPositioned { textOrigin = it.positionInRoot().round() },
-                fontSize = 16,
-                onOpenLink = onNavigate,
-                selection = selection.takeIf { editable },
-            )
+        DisableFocusAutoScroll {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp)) {
+                RichText(
+                    markdown = rememberMarkdown(16),
+                    body = artifact.content,
+                    collapsed = false,
+                    modifier = Modifier.fillMaxWidth().onGloballyPositioned { textOrigin = it.positionInRoot().round() },
+                    fontSize = 16,
+                    notes = markdownNotes,
+                    onHighlight = onOpenNotes,
+                    onOpenLink = onNavigate,
+                    selection = selection.takeIf { editable },
+                    writing = writingPassage,
+                )
+            }
         }
         if (selecting && !selection.hidden && !scroll.isScrollInProgress) {
             selection.bounds?.let { bounds ->
@@ -498,11 +747,17 @@ private data class HtmlSelectionPick(
 // Intercepts Chromium WebView's floating text-selection ActionMode so ROM menus
 // (copy/translate/assistant) never cover the HTML preview, while keeping native
 // teardrop drag handles and magnification alive.
-private class ArtifactWebView(context: Context) : WebView(context) {
+internal class ArtifactWebView(context: Context) : WebView(context) {
     var onActionHidden: ((Boolean) -> Unit)? = null
     var onNativeRect: ((IntRect) -> Unit)? = null
     var onActionFinished: (() -> Unit)? = null
+    var loadedKey: String? = null
+    var loadedTick: Int = Int.MIN_VALUE
+    var navGen: Long = 0L
+    var loadCount: Int = 0
     private var activeMode: WebReaderMode? = null
+
+    override fun requestRectangleOnScreen(rect: Rect?, immediate: Boolean): Boolean = false
 
     override fun startActionMode(callback: ActionMode.Callback?): ActionMode? =
         startActionMode(callback, ActionMode.TYPE_FLOATING)
@@ -603,26 +858,62 @@ private class ArtifactWebView(context: Context) : WebView(context) {
     }
 }
 
+private data class PreviewScope(val scheme: String, val authority: String, val basePath: String) {
+    fun matches(uri: Uri?): Boolean {
+        if (uri == null) return false
+        if (!uri.scheme.equals(scheme, ignoreCase = true) || !uri.encodedAuthority.equals(authority, ignoreCase = true)) {
+            return false
+        }
+        val p = uri.encodedPath ?: return false
+        return p == basePath || p.startsWith("$basePath/")
+    }
+}
+
+private fun parsePreviewScope(liveUrl: String?): PreviewScope? {
+    if (liveUrl.isNullOrBlank()) return null
+    val uri = runCatching { Uri.parse(liveUrl) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    val authority = uri.encodedAuthority ?: return null
+    val path = uri.encodedPath ?: return null
+    val parts = path.split('/')
+    if (parts.size < 5 || parts[1] != "hub" || parts[2] != "preview" || parts[3].isBlank() || parts[4].length != 48) {
+        return null
+    }
+    return PreviewScope(scheme, authority, "/hub/preview/${parts[3]}/${parts[4]}")
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun ArtifactHtmlStage(
     artifact: ArtifactData,
+    livePreviewUrl: String? = null,
+    reloadTick: Int = 0,
     regionMode: Boolean,
     editable: Boolean,
     writingOpen: Boolean,
     onSelectingChange: (Boolean) -> Unit,
+    onVisualReadyChange: (Boolean) -> Unit = {},
     onPick: (ArtifactDraft) -> Unit,
     onOpenNotes: (List<Long>) -> Unit,
+    onPageTitle: ((String) -> Unit)? = null,
+    onSubNavigate: ((String, String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val onOpenLatest by rememberUpdatedState(onOpenNotes)
+    val onPageTitleLatest by rememberUpdatedState(onPageTitle)
+    val onSubNavigateLatest by rememberUpdatedState(onSubNavigate)
+    val onVisualReadyLatest by rememberUpdatedState(onVisualReadyChange)
+    val allowedScope = remember(livePreviewUrl) { parsePreviewScope(livePreviewUrl) }
+    val allowedScopeLatest by rememberUpdatedState(allowedScope)
     var webViewRef by remember { mutableStateOf<ArtifactWebView?>(null) }
     var ready by remember { mutableStateOf(false) }
-    var loadedHtml by remember { mutableStateOf<String?>(null) }
-    var pick by remember(artifact.path) { mutableStateOf<HtmlSelectionPick?>(null) }
-    var nativeRect by remember(artifact.path) { mutableStateOf<IntRect?>(null) }
-    var actionHidden by remember(artifact.path) { mutableStateOf(false) }
+    var visualReady by remember { mutableStateOf(false) }
+    var activeNavGen by remember { mutableLongStateOf(1L) }
+    var committedNavGen by remember { mutableLongStateOf(0L) }
+    var pick by remember { mutableStateOf<HtmlSelectionPick?>(null) }
+    var nativeRect by remember { mutableStateOf<IntRect?>(null) }
+    var actionHidden by remember { mutableStateOf(false) }
 
     fun clearHtmlPick() {
         pick = null
@@ -632,11 +923,17 @@ private fun ArtifactHtmlStage(
         webViewRef?.evaluateJavascript("window.__swClearPick && window.__swClearPick();", null)
     }
 
+    LaunchedEffect(visualReady) {
+        onVisualReadyLatest(visualReady)
+    }
     LaunchedEffect(pick != null) {
         onSelectingChange(pick != null)
     }
     DisposableEffect(Unit) {
-        onDispose { onSelectingChange(false) }
+        onDispose {
+            onSelectingChange(false)
+            onVisualReadyLatest(false)
+        }
     }
     LaunchedEffect(regionMode) {
         clearHtmlPick()
@@ -652,28 +949,84 @@ private fun ArtifactHtmlStage(
         }
         arr.toString()
     }
+    val marksJsonLatest by rememberUpdatedState(marksJson)
+    val regionActiveLatest by rememberUpdatedState(regionMode && editable)
 
     fun syncOverlayState(view: WebView) {
         val payload = JSONObject()
-            .put("regionMode", regionMode && editable)
-            .put("marks", JSONArray(marksJson))
+            .put("regionMode", regionActiveLatest)
+            .put("marks", JSONArray(marksJsonLatest))
             .toString()
         view.evaluateJavascript("window.__swSync && window.__swSync($payload);", null)
     }
 
-    LaunchedEffect(webViewRef, artifact.content) {
+    fun revealWhenPainted(view: ArtifactWebView?, gen: Long) {
+        val target = view ?: return
+        if (gen <= 0L || target.navGen != gen || visualReady) return
+        target.postVisualStateCallback(gen, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (target.navGen == requestId) {
+                    visualReady = true
+                }
+            }
+        })
+    }
+
+    val stableContentKey = remember(allowedScope, livePreviewUrl, artifact.content) {
+        if (allowedScope != null) "scope:${allowedScope.scheme}://${allowedScope.authority}${allowedScope.basePath}"
+        else livePreviewUrl ?: ("html:" + artifact.content)
+    }
+
+    // Single unified navigation effect so concurrent content + reloadTick updates (e.g. manual
+    // HTML refresh when file content also changed on disk) never load the document twice.
+    LaunchedEffect(webViewRef, stableContentKey, reloadTick) {
         val view = webViewRef ?: return@LaunchedEffect
-        if (loadedHtml != artifact.content) {
-            loadedHtml = artifact.content
+        val keyChanged = view.loadedKey != stableContentKey
+        val tickChanged = view.loadedTick != reloadTick
+        if (keyChanged || tickChanged) {
+            val gen = ++view.navGen
+            view.loadedKey = stableContentKey
+            view.loadedTick = reloadTick
+            view.loadCount++
+            activeNavGen = gen
+            committedNavGen = 0L
             ready = false
+            visualReady = false
             clearHtmlPick()
-            view.loadDataWithBaseURL(
-                ANDROID_ARTIFACT_BASE_URL,
-                composeAndroidArtifactHtml(artifact.content),
-                "text/html",
-                "UTF-8",
-                null,
-            )
+            if (livePreviewUrl != null) {
+                if (!keyChanged && tickChanged) view.reload() else view.loadUrl(livePreviewUrl)
+            } else {
+                view.loadDataWithBaseURL(
+                    ANDROID_ARTIFACT_BASE_URL,
+                    composeAndroidArtifactHtml(artifact.content),
+                    "text/html",
+                    "UTF-8",
+                    ANDROID_ARTIFACT_BASE_URL,
+                )
+            }
+        }
+    }
+
+    // Safety fallback for live URLs where CSP or non-HTML responses omit StudioWireBridge
+    // and streaming resources delay onPageFinished after Chromium has already committed pixels.
+    LaunchedEffect(activeNavGen, committedNavGen, visualReady) {
+        if (!visualReady && activeNavGen > 0L && committedNavGen == activeNavGen) {
+            delay(450)
+            if (!visualReady && webViewRef?.navGen == activeNavGen) {
+                revealWhenPainted(webViewRef, activeNavGen)
+                delay(450)
+                if (!visualReady && webViewRef?.navGen == activeNavGen) {
+                    visualReady = true
+                }
+            }
+        }
+    }
+    LaunchedEffect(activeNavGen, visualReady) {
+        if (!visualReady && activeNavGen > 0L) {
+            delay(6000)
+            if (!visualReady && webViewRef?.navGen == activeNavGen) {
+                visualReady = true
+            }
         }
     }
 
@@ -700,6 +1053,7 @@ private fun ArtifactHtmlStage(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     ArtifactWebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.WHITE)
                         settings.javaScriptEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
@@ -710,16 +1064,62 @@ private fun ArtifactHtmlStage(
                         onActionHidden = { hidden -> mainHandler.post { actionHidden = hidden } }
                         onNativeRect = { rect -> mainHandler.post { nativeRect = rect } }
                         addJavascriptInterface(object {
-                            @JavascriptInterface
-                            fun onReady() {
-                                mainHandler.post { ready = true }
+                            private fun trustedMainFrame(): Boolean {
+                                val currentUrl = webViewRef?.url ?: return false
+                                val uri = runCatching { Uri.parse(currentUrl) }.getOrNull() ?: return false
+                                val scopeObj = allowedScopeLatest
+                                return if (scopeObj != null) scopeObj.matches(uri)
+                                else uri.host == ANDROID_ARTIFACT_HOST
                             }
                             @JavascriptInterface
-                            fun onSelectText(quote: String, selector: String, l: Double, t: Double, r: Double, b: Double) {
+                            fun onReady() {
+                                mainHandler.post {
+                                    val view = webViewRef ?: return@post
+                                    if (trustedMainFrame()) {
+                                        ready = true
+                                        syncOverlayState(view)
+                                        revealWhenPainted(view, view.navGen)
+                                    }
+                                }
+                            }
+                            @JavascriptInterface
+                            fun onTitle(title: String) {
+                                mainHandler.post {
+                                    if (trustedMainFrame()) onPageTitleLatest?.invoke(title)
+                                }
+                            }
+                            @JavascriptInterface
+                            fun onNavigate(pageUrl: String, suffix: String) {
+                                mainHandler.post {
+                                    val view = webViewRef ?: return@post
+                                    if (!trustedMainFrame()) return@post
+                                    val scopeObj = allowedScopeLatest
+                                    if (scopeObj != null && suffix.startsWith("/") && !suffix.startsWith("//")) {
+                                        val activeViewUri = runCatching { Uri.parse(view.url.orEmpty()) }.getOrNull()
+                                        if (scopeObj.matches(activeViewUri)) {
+                                            pick = null
+                                            nativeRect = null
+                                            actionHidden = false
+                                            view.finishSelectionMode()
+                                            ready = true
+                                            revealWhenPainted(view, view.navGen)
+                                            onSubNavigateLatest?.invoke(pageUrl, suffix)
+                                        }
+                                    } else {
+                                        ready = true
+                                        revealWhenPainted(view, view.navGen)
+                                    }
+                                }
+                            }
+                            @JavascriptInterface
+                            fun onSelectText(quote: String, selector: String, tag: String, l: Double, t: Double, r: Double, b: Double) {
                                 val clean = quote.trim()
                                 if (clean.isEmpty()) return
-                                val meta = JSONObject().put("mode", "text").put("selector", selector.take(240)).toString()
+                                val metaObj = JSONObject().put("mode", "text").put("selector", selector.take(240))
+                                if (tag.isNotBlank()) metaObj.put("tag", tag.take(180))
+                                val meta = metaObj.toString()
                                 mainHandler.post {
+                                    if (!trustedMainFrame()) return@post
                                     pick = HtmlSelectionPick(
                                         mode = "text",
                                         quote = clean.take(2000),
@@ -741,6 +1141,7 @@ private fun ArtifactHtmlStage(
                             fun onSelectRegion(quote: String, metaRaw: String, l: Double, t: Double, r: Double, b: Double) {
                                 val clean = quote.trim().ifEmpty { "region" }
                                 mainHandler.post {
+                                    if (!trustedMainFrame()) return@post
                                     nativeRect = null
                                     actionHidden = false
                                     pick = HtmlSelectionPick(
@@ -754,21 +1155,63 @@ private fun ArtifactHtmlStage(
                             @JavascriptInterface
                             fun onUpdateRect(l: Double, t: Double, r: Double, b: Double) {
                                 mainHandler.post {
+                                    if (!trustedMainFrame()) return@post
                                     val current = pick ?: return@post
                                     pick = current.copy(jsRect = ratioRect(webViewRef, l, t, r, b))
                                 }
                             }
                             @JavascriptInterface
                             fun onOpenPin(id: Long) {
-                                mainHandler.post { onOpenLatest(listOf(id)) }
+                                mainHandler.post { if (trustedMainFrame()) onOpenLatest(listOf(id)) }
                             }
                         }, "StudioWireBridge")
                         webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
+                                val url = req?.url ?: return null
+                                if (allowedScopeLatest == null && !req.isForMainFrame && url.host.equals(ANDROID_ARTIFACT_HOST, ignoreCase = true)) {
+                                    return WebResourceResponse("text/plain", "UTF-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                }
+                                return super.shouldInterceptRequest(view, req)
+                            }
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                super.onPageCommitVisible(view, url)
+                                val wv = view as? ArtifactWebView ?: return
+                                if (!url.isNullOrBlank() && url != "about:blank") {
+                                    committedNavGen = wv.navGen
+                                }
+                            }
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                val wv = view as? ArtifactWebView ?: return
+                                if (!url.isNullOrBlank() && url != "about:blank") {
+                                    revealWhenPainted(wv, wv.navGen)
+                                }
+                            }
+                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                super.onReceivedError(view, request, error)
+                                if (request?.isForMainFrame == true) {
+                                    val wv = view as? ArtifactWebView ?: return
+                                    revealWhenPainted(wv, wv.navGen)
+                                }
+                            }
+                            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                super.onReceivedHttpError(view, request, errorResponse)
+                                if (request?.isForMainFrame == true) {
+                                    val wv = view as? ArtifactWebView ?: return
+                                    revealWhenPainted(wv, wv.navGen)
+                                }
+                            }
                             override fun shouldOverrideUrlLoading(view: WebView?, req: WebResourceRequest?): Boolean {
                                 val url = req?.url ?: return true
                                 val scheme = url.scheme?.lowercase().orEmpty()
+                                val scopeObj = allowedScopeLatest
                                 if (!req.isForMainFrame) {
-                                    return scheme !in listOf("http", "https", "about", "data", "blob")
+                                    if (scheme in listOf("about", "data", "blob")) return false
+                                    return if (scopeObj != null) !scopeObj.matches(url)
+                                    else scheme !in listOf("http", "https")
+                                }
+                                if (scopeObj != null && scopeObj.matches(url)) {
+                                    return false
                                 }
                                 if (url.host == ANDROID_ARTIFACT_HOST && !url.fragment.isNullOrEmpty()) {
                                     return false
@@ -779,19 +1222,28 @@ private fun ArtifactHtmlStage(
                                 return true
                             }
                         }
-                        loadedHtml = artifact.content
-                        ready = false
+                        navGen = 1L
+                        loadedKey = stableContentKey
+                        loadedTick = reloadTick
+                        loadCount = 1
                         webViewRef = this
-                        loadDataWithBaseURL(
-                            ANDROID_ARTIFACT_BASE_URL,
-                            composeAndroidArtifactHtml(artifact.content),
-                            "text/html",
-                            "UTF-8",
-                            null,
-                        )
+                        if (livePreviewUrl != null) {
+                            loadUrl(livePreviewUrl)
+                        } else {
+                            loadDataWithBaseURL(
+                                ANDROID_ARTIFACT_BASE_URL,
+                                composeAndroidArtifactHtml(artifact.content),
+                                "text/html",
+                                "UTF-8",
+                                ANDROID_ARTIFACT_BASE_URL,
+                            )
+                        }
                     }
                 }
             )
+            if (!visualReady) {
+                ArtifactLoadingPlaceholder()
+            }
             val activePick = pick
             val bounds = if (activePick?.mode == "text") (nativeRect ?: activePick.jsRect) else activePick?.jsRect
             if (editable && activePick != null && bounds != null && !actionHidden && !writingOpen) {
@@ -808,7 +1260,7 @@ private fun ArtifactHtmlStage(
                             clearHtmlPick()
                         },
                         comment = {
-                            val draft = ArtifactDraft("html", 0, 0, activePick.quote, activePick.meta)
+                            val draft = ArtifactDraft(artifact.kind, 0, 0, activePick.quote, activePick.meta)
                             clearHtmlPick()
                             onPick(draft)
                         }
@@ -818,7 +1270,7 @@ private fun ArtifactHtmlStage(
                         bounds = bounds,
                         cancel = ::clearHtmlPick,
                         comment = {
-                            val draft = ArtifactDraft("html", 0, 0, activePick.quote, activePick.meta)
+                            val draft = ArtifactDraft(artifact.kind, 0, 0, activePick.quote, activePick.meta)
                             clearHtmlPick()
                             onPick(draft)
                         }
@@ -826,12 +1278,18 @@ private fun ArtifactHtmlStage(
                 }
             }
         }
-        if (editable) {
-            Text(stringResource(R.string.artifact_html_hint),
-                Modifier.fillMaxWidth().background(Paper).padding(horizontal = 14.dp, vertical = 7.dp),
-                color = Muted, fontSize = 11.sp)
-        }
     }
+}
+
+private fun clampImagePanOffset(zoom: Float, raw: Offset, boxSize: IntSize, stageSize: IntSize): Offset {
+    if (zoom <= 1.001f || boxSize.width <= 0 || boxSize.height <= 0) return Offset.Zero
+    val baseW = boxSize.width.toFloat()
+    val baseH = boxSize.height.toFloat()
+    val viewW = if (stageSize.width > 0) stageSize.width.toFloat() else baseW
+    val viewH = if (stageSize.height > 0) stageSize.height.toFloat() else baseH
+    val maxX = max(0f, (baseW * zoom - min(baseW, viewW)) / 2f)
+    val maxY = max(0f, (baseH * zoom - min(baseH, viewH)) / 2f)
+    return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
 }
 
 @Composable
@@ -840,20 +1298,49 @@ private fun ArtifactImageStage(
     request: ArtifactRequest,
     api: Hub.Api,
     roomId: String,
+    regionMode: Boolean,
     editable: Boolean,
+    infoOpen: Boolean,
     onOpenNotes: (List<Long>) -> Unit,
     onCommentRegion: (ArtifactDraft) -> Unit,
 ) {
     val wholeLabel = stringResource(R.string.artifact_whole_image)
     var rawBytes by remember(artifact.path, request.mediaId) { mutableStateOf<ByteArray?>(null) }
     var bitmap by remember(artifact.path, request.mediaId) { mutableStateOf<Bitmap?>(null) }
+    var thumbBitmap by remember(artifact.path, request.mediaId) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(artifact.path, request.mediaId) { mutableStateOf(false) }
     var region by remember(artifact.path) { mutableStateOf<NormalizedRegion?>(null) }
+    var draggingRegion by remember { mutableStateOf(false) }
+    var zoom by remember(artifact.path) { mutableFloatStateOf(1f) }
+    var pan by remember(artifact.path) { mutableStateOf(Offset.Zero) }
+    var stageSize by remember { mutableStateOf(IntSize.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var boxOriginInStage by remember { mutableStateOf(Offset.Zero) }
     val isSvg = artifact.mime.contains("svg", ignoreCase = true) || artifact.path.endsWith(".svg", ignoreCase = true)
+
+    LaunchedEffect(regionMode) {
+        if (!regionMode) {
+            region = null
+            draggingRegion = false
+        }
+    }
 
     LaunchedEffect(artifact.path, request.mediaId) {
         failed = false
+        if (!isSvg) launch {
+            try {
+                val cached = if (request.mediaId != null) api.peekImage(request.mediaId, full = false)
+                else api.peekArtifactRaw(roomId, artifact.path, request.sender, thumb = true)
+                val thumbBytes = if (cached != null) cached
+                else if (request.mediaId != null) api.image(request.mediaId, full = false)
+                else api.artifactRaw(roomId, artifact.path, request.sender, thumb = true)
+                val decodedThumb = withContext(Dispatchers.Default) { decodeBitmap(thumbBytes, 768) }
+                if (decodedThumb != null) thumbBitmap = decodedThumb
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
         try {
             val bytes = if (request.mediaId != null) api.image(request.mediaId, full = true)
             else api.artifactRaw(roomId, artifact.path, request.sender, thumb = false)
@@ -868,6 +1355,7 @@ private fun ArtifactImageStage(
             failed = true
         }
     }
+    val displayable = bitmap != null || thumbBitmap != null || (isSvg && rawBytes != null)
 
     val marks = remember(artifact.comments) {
         artifact.comments.mapIndexedNotNull { index, note ->
@@ -875,62 +1363,127 @@ private fun ArtifactImageStage(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Paper)) {
-        if (editable && (bitmap != null || (isSvg && rawBytes != null))) {
-            val r = region ?: NormalizedRegion(0f, 0f, 1f, 1f)
-            val whole = r.x == 0f && r.y == 0f && r.w >= 0.999f && r.h >= 0.999f
-            val quoteText = if (whole) wholeLabel else stringResource(
-                R.string.artifact_image_region,
-                (r.x * 100).roundToInt(), (r.y * 100).roundToInt(),
-                (r.w * 100).roundToInt(), (r.h * 100).roundToInt()
-            )
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Row(
-                    Modifier.panel(Sun, 10).clickable {
-                        val meta = JSONObject()
-                            .put("x", round5(r.x)).put("y", round5(r.y))
-                            .put("w", round5(r.w)).put("h", round5(r.h))
-                            .toString()
-                        onCommentRegion(ArtifactDraft("image", 0, 0, quoteText, meta))
-                        region = null
-                    }.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    WireIcon(R.drawable.ic_message_square_text, size = 15)
-                    Text(stringResource(R.string.artifact_comment_image), Modifier.padding(start = 6.dp),
-                        fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
+    BackHandler(enabled = region != null) { region = null }
 
-        Box(Modifier.fillMaxWidth().weight(1f).padding(12.dp), contentAlignment = Alignment.Center) {
-            when {
-                failed -> Text(stringResource(R.string.artifact_load_failed), color = Red)
-                bitmap == null && (!isSvg || rawBytes == null) -> CircularProgressIndicator(Modifier.size(28.dp))
-                else -> {
-                    val ratio = bitmap?.let { (it.width.toFloat() / it.height.toFloat()).coerceIn(0.35f, 3.2f) } ?: 1.35f
-                    Box(
-                        Modifier.fillMaxWidth().aspectRatio(ratio, matchHeightConstraintsFirst = false)
-                            .clip(RoundedCornerShape(10.dp)).background(Color.White)
-                            .onSizeChanged { boxSize = it }
-                            .then(if (!editable) Modifier else Modifier
-                                .pointerInput(Unit) {
-                                    detectTapGestures { offset ->
-                                        if (boxSize.width > 0 && boxSize.height > 0) {
-                                            val s = 0.08f
-                                            val x = (offset.x / boxSize.width - s / 2f).coerceIn(0f, 1f - s)
-                                            val y = (offset.y / boxSize.height - s / 2f).coerceIn(0f, 1f - s)
-                                            region = NormalizedRegion(x, y, s, s)
-                                        }
+    val zoomMoved = zoom > 1.01f || pan.getDistance() > 2f
+    Column(
+        Modifier.fillMaxSize().background(Paper).clickable(
+            enabled = region != null,
+            interactionSource = null,
+            indication = null,
+        ) { region = null }
+    ) {
+        Box(
+            Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(0.dp)).padding(12.dp)
+                .onGloballyPositioned {
+                    stageSize = it.size
+                }
+                .then(
+                    if (regionMode && editable) Modifier
+                    else Modifier
+                        .pointerInput(regionMode, editable) {
+                            detectTapGestures(
+                                onDoubleTap = { tapOffset ->
+                                    if (zoom > 1.05f) {
+                                        zoom = 1f
+                                        pan = Offset.Zero
+                                    } else {
+                                        val nextZoom = 2.2f
+                                        val cx = stageSize.width / 2f
+                                        val cy = stageSize.height / 2f
+                                        val dx = tapOffset.x - cx
+                                        val dy = tapOffset.y - cy
+                                        zoom = nextZoom
+                                        pan = clampImagePanOffset(
+                                            nextZoom,
+                                            Offset(dx * (1f - nextZoom), dy * (1f - nextZoom)),
+                                            boxSize,
+                                            stageSize,
+                                        )
                                     }
                                 }
-                                .pointerInput(Unit) {
+                            )
+                        }
+                        .pointerInput(regionMode, editable) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                var gestureLocked = false
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount >= 2) {
+                                        val zChange = event.calculateZoom()
+                                        val pChange = event.calculatePan()
+                                        val centroid = event.calculateCentroid(useCurrent = false)
+                                        if (abs(zChange - 1f) > 0.004f || pChange.getDistance() > 0.5f) {
+                                            val prevZoom = zoom
+                                            val nextZoom = (prevZoom * zChange).coerceIn(1f, 6f)
+                                            if (nextZoom <= 1.001f) {
+                                                zoom = 1f
+                                                pan = Offset.Zero
+                                            } else {
+                                                val cx = stageSize.width / 2f
+                                                val cy = stageSize.height / 2f
+                                                val dx = if (centroid.isSpecified) centroid.x - cx else 0f
+                                                val dy = if (centroid.isSpecified) centroid.y - cy else 0f
+                                                val ratio = nextZoom / prevZoom
+                                                val nextPan = Offset(
+                                                    dx - (dx - pan.x) * ratio + pChange.x,
+                                                    dy - (dy - pan.y) * ratio + pChange.y,
+                                                )
+                                                zoom = nextZoom
+                                                pan = clampImagePanOffset(nextZoom, nextPan, boxSize, stageSize)
+                                            }
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+                                    } else if (pressedCount == 1 && zoom > 1.001f) {
+                                        val pChange = event.calculatePan()
+                                        if (!gestureLocked && pChange.getDistance() > touchSlop * 0.45f) {
+                                            gestureLocked = true
+                                        }
+                                        if (gestureLocked && pChange != Offset.Zero) {
+                                            pan = clampImagePanOffset(zoom, pan + pChange, boxSize, stageSize)
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                failed -> Text(stringResource(R.string.artifact_load_failed), color = Red)
+                !displayable -> CircularProgressIndicator(Modifier.size(28.dp))
+                else -> {
+                    val shown = bitmap ?: thumbBitmap
+                    val ratio = shown?.let { (it.width.toFloat() / it.height.toFloat()).coerceIn(0.35f, 3.2f) } ?: 1.35f
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(ratio, matchHeightConstraintsFirst = false)
+                            .onGloballyPositioned {
+                                boxSize = it.size
+                                boxOriginInStage = it.positionInParent()
+                            }
+                            .graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                                translationX = pan.x
+                                translationY = pan.y
+                            }
+                            .clip(RoundedCornerShape(10.dp)).background(Color.White)
+                            .then(if (!editable || !regionMode) Modifier else Modifier
+                                .pointerInput(regionMode, editable) {
+                                    detectTapGestures {
+                                        if (region != null) region = null
+                                    }
+                                }
+                                .pointerInput(regionMode, editable) {
                                     var start = Offset.Zero
                                     detectDragGestures(
-                                        onDragStart = { start = it },
+                                        onDragStart = { start = it; draggingRegion = true },
+                                        onDragEnd = { draggingRegion = false },
+                                        onDragCancel = { draggingRegion = false },
                                         onDrag = { change, _ ->
                                             change.consume()
                                             if (boxSize.width > 0 && boxSize.height > 0) {
@@ -938,7 +1491,7 @@ private fun ArtifactImageStage(
                                                 val ay = (min(start.y, change.position.y) / boxSize.height).coerceIn(0f, 1f)
                                                 val bx = (max(start.x, change.position.x) / boxSize.width).coerceIn(0f, 1f)
                                                 val by = (max(start.y, change.position.y) / boxSize.height).coerceIn(0f, 1f)
-                                                region = NormalizedRegion(ax, ay, max(0.02f, bx - ax), max(0.02f, by - ay))
+                                                region = NormalizedRegion(ax, ay, max(0.015f, bx - ax), max(0.015f, by - ay))
                                             }
                                         }
                                     )
@@ -946,43 +1499,51 @@ private fun ArtifactImageStage(
                             )
                     ) {
                         val bmp = bitmap
-                        if (bmp != null) {
-                            Image(bmp.asImageBitmap(), artifact.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                        } else if (isSvg && rawBytes != null) {
-                            val b64 = remember(rawBytes) { Base64.encodeToString(rawBytes, Base64.NO_WRAP) }
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        settings.allowFileAccess = false
-                                        settings.allowContentAccess = false
-                                        isVerticalScrollBarEnabled = false
-                                        isHorizontalScrollBarEnabled = false
-                                        setOnTouchListener { _, _ -> true }
-                                        loadDataWithBaseURL(
-                                            "about:blank",
-                                            """<!doctype html><style>html,body{margin:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#fff}img{max-width:100%;max-height:100%;object-fit:contain}</style><img src="data:image/svg+xml;base64,$b64">""",
-                                            "text/html", "UTF-8", null
-                                        )
+                        val thumb = thumbBitmap
+                        when {
+                            bmp != null -> Image(bmp.asImageBitmap(), artifact.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            thumb != null -> Image(thumb.asImageBitmap(), artifact.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            isSvg && rawBytes != null -> {
+                                val b64 = remember(rawBytes) { Base64.encodeToString(rawBytes, Base64.NO_WRAP) }
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { ctx ->
+                                        WebView(ctx).apply {
+                                            settings.allowFileAccess = false
+                                            settings.allowContentAccess = false
+                                            isVerticalScrollBarEnabled = false
+                                            isHorizontalScrollBarEnabled = false
+                                            setOnTouchListener { _, _ -> true }
+                                            loadDataWithBaseURL(
+                                                "about:blank",
+                                                """<!doctype html><style>html,body{margin:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#fff}img{max-width:100%;max-height:100%;object-fit:contain}</style><img src="data:image/svg+xml;base64,$b64">""",
+                                                "text/html", "UTF-8", null
+                                            )
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
+                        }
+                        if (bitmap == null && !isSvg) {
+                            CornerLoading(Modifier.align(Alignment.TopEnd).padding(8.dp))
                         }
                         val density = LocalDensity.current
+                        val invZoom = (1f / zoom).coerceIn(0.16f, 1f)
                         for ((num, note, m) in marks) {
                             if (boxSize.width > 0 && boxSize.height > 0) {
                                 val leftDp = with(density) { (m.x * boxSize.width).toDp() }
                                 val topDp = with(density) { (m.y * boxSize.height).toDp() }
-                                val wDp = with(density) { (m.w.coerceAtMost(1f - m.x) * boxSize.width).coerceAtLeast(16f).toDp() }
-                                val hDp = with(density) { (m.h.coerceAtMost(1f - m.y) * boxSize.height).coerceAtLeast(16f).toDp() }
+                                val wDp = with(density) { (m.w.coerceAtMost(1f - m.x) * boxSize.width).coerceAtLeast(16f * invZoom).toDp() }
+                                val hDp = with(density) { (m.h.coerceAtMost(1f - m.y) * boxSize.height).coerceAtLeast(16f * invZoom).toDp() }
                                 Box(
                                     Modifier.offset(leftDp, topDp).size(wDp, hDp)
-                                        .background(Color(0x3DFFDC62), RoundedCornerShape(4.dp))
-                                        .border(2.dp, Color(0xFFE59400), RoundedCornerShape(4.dp))
+                                        .background(Color(0x3DFFDC62), RoundedCornerShape((4f * invZoom).dp))
+                                        .border((2f * invZoom).dp, Color(0xFFE59400), RoundedCornerShape((4f * invZoom).dp))
                                         .clickable { onOpenNotes(listOf(note.id)) }
                                 )
                                 Box(
                                     Modifier.offset((leftDp - 9.dp).coerceAtLeast(0.dp), (topDp - 10.dp).coerceAtLeast(0.dp))
+                                        .graphicsLayer { scaleX = invZoom; scaleY = invZoom }
                                         .size(22.dp).clip(CircleShape).background(Sun).border(1.5.dp, Ink, CircleShape)
                                         .clickable { onOpenNotes(listOf(note.id)) },
                                     contentAlignment = Alignment.Center
@@ -999,19 +1560,76 @@ private fun ArtifactImageStage(
                                 val hDp = with(density) { (r.h * boxSize.height).toDp() }
                                 Box(
                                     Modifier.offset(leftDp, topDp).size(wDp, hDp)
-                                        .background(Color(0x33FFDC62), RoundedCornerShape(4.dp))
-                                        .border(2.dp, Color(0xFFD18C00), RoundedCornerShape(4.dp))
+                                        .background(Color(0x33FFDC62), RoundedCornerShape((4f * invZoom).dp))
+                                        .border((2f * invZoom).dp, Color(0xFFD18C00), RoundedCornerShape((4f * invZoom).dp))
                                 )
                             }
                         }
                     }
+                    val selectedRegion = region
+                    if (editable && regionMode && !draggingRegion && selectedRegion != null && boxSize.width > 0 && boxSize.height > 0) {
+                        val bw = boxSize.width.toFloat()
+                        val bh = boxSize.height.toFloat()
+                        val cx = bw / 2f
+                        val cy = bh / 2f
+                        fun mapX(nx: Float) = (boxOriginInStage.x + cx + (nx * bw - cx) * zoom + pan.x).roundToInt()
+                        fun mapY(ny: Float) = (boxOriginInStage.y + cy + (ny * bh - cy) * zoom + pan.y).roundToInt()
+                        val bounds = IntRect(
+                            mapX(selectedRegion.x),
+                            mapY(selectedRegion.y),
+                            mapX(selectedRegion.x + selectedRegion.w),
+                            mapY(selectedRegion.y + selectedRegion.h),
+                        )
+                        val whole = selectedRegion.x == 0f && selectedRegion.y == 0f
+                            && selectedRegion.w >= 0.999f && selectedRegion.h >= 0.999f
+                        val quoteText = if (whole) wholeLabel else stringResource(
+                            R.string.artifact_image_region,
+                            (selectedRegion.x * 100).roundToInt(), (selectedRegion.y * 100).roundToInt(),
+                            (selectedRegion.w * 100).roundToInt(), (selectedRegion.h * 100).roundToInt()
+                        )
+                        FloatingActions(
+                            bounds = bounds,
+                            cancel = { region = null },
+                            comment = {
+                                val meta = JSONObject()
+                                    .put("x", round5(selectedRegion.x)).put("y", round5(selectedRegion.y))
+                                    .put("w", round5(selectedRegion.w)).put("h", round5(selectedRegion.h))
+                                    .toString()
+                                onCommentRegion(ArtifactDraft("image", 0, 0, quoteText, meta))
+                                region = null
+                            },
+                            handle = 6.dp,
+                        )
+                    }
+                    if (zoomMoved && !infoOpen) {
+                        Box(
+                            Modifier.align(Alignment.TopCenter)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xB818161F))
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            zoom = 1f
+                                            pan = Offset.Zero
+                                        },
+                                    )
+                                }
+                                .padding(horizontal = 13.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "${(zoom * 100).roundToInt()}%",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
-        }
-        if (editable) {
-            Text(stringResource(R.string.artifact_image_hint),
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-                color = Muted, fontSize = 11.sp, textAlign = TextAlign.Center)
         }
     }
 }
@@ -1022,13 +1640,20 @@ private fun ArtifactVideoStage(
     request: ArtifactRequest,
     api: Hub.Api,
     roomId: String,
-    editable: Boolean,
-    onCommentTime: (ArtifactDraft) -> Unit,
+    onBindTimeReader: (() -> Double) -> Unit,
 ) {
     val context = LocalContext.current
     var tempFile by remember(artifact.path) { mutableStateOf<File?>(null) }
     var failed by remember(artifact.path) { mutableStateOf(false) }
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+
+    LaunchedEffect(videoViewRef) {
+        onBindTimeReader {
+            val view = videoViewRef
+            view?.pause()
+            ((view?.currentPosition ?: 0) / 1000.0 * 1000.0).roundToInt() / 1000.0
+        }
+    }
 
     DisposableEffect(artifact.path) {
         onDispose { tempFile?.delete() }
@@ -1049,48 +1674,24 @@ private fun ArtifactVideoStage(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Paper)) {
-        if (editable && tempFile != null) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End) {
-                Row(
-                    Modifier.panel(Sun, 10).clickable {
-                        val sec = ((videoViewRef?.currentPosition ?: 0) / 1000.0 * 1000.0).roundToInt() / 1000.0
-                        videoViewRef?.pause()
-                        val quote = formatTimestamp(sec)
-                        onCommentTime(ArtifactDraft("video", 0, 0, quote, JSONObject().put("time", sec).toString()))
-                    }.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    WireIcon(R.drawable.ic_message_square_text, size = 15)
-                    Text(stringResource(R.string.artifact_comment_time), Modifier.padding(start = 6.dp),
-                        fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-        Box(Modifier.fillMaxWidth().weight(1f).padding(12.dp), contentAlignment = Alignment.Center) {
-            val file = tempFile
-            when {
-                failed -> Text(stringResource(R.string.artifact_load_failed), color = Red)
-                file == null -> CircularProgressIndicator(Modifier.size(28.dp))
-                else -> AndroidView(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            val controller = MediaController(ctx)
-                            controller.setAnchorView(this)
-                            setMediaController(controller)
-                            setVideoPath(file.absolutePath)
-                            videoViewRef = this
-                            seekTo(1)
-                        }
+    Box(Modifier.fillMaxSize().background(Paper).padding(12.dp), contentAlignment = Alignment.Center) {
+        val file = tempFile
+        when {
+            failed -> Text(stringResource(R.string.artifact_load_failed), color = Red)
+            file == null -> CircularProgressIndicator(Modifier.size(28.dp))
+            else -> AndroidView(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val controller = MediaController(ctx)
+                        controller.setAnchorView(this)
+                        setMediaController(controller)
+                        setVideoPath(file.absolutePath)
+                        videoViewRef = this
+                        seekTo(1)
                     }
-                )
-            }
-        }
-        if (editable) {
-            Text(stringResource(R.string.artifact_video_hint),
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-                color = Muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+                }
+            )
         }
     }
 }
@@ -1153,23 +1754,29 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
 .sw-pin{position:absolute;display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;border:1.5px solid #2a2533;border-radius:999px;background:#ffdc62;color:#24222c;box-shadow:1px 2px 0 #24222c;font:700 11px/1 system-ui,sans-serif;pointer-events:auto}
 </style><script id="sw-harness">
 (function(){
-  var bridge=window.StudioWireBridge;
+  var bridge=(window===window.top)?window.StudioWireBridge:null;
   try{delete window.StudioWireBridge;}catch(_){}
-  try{
-    if(!window.localStorage){
-      var _mem=Object.create(null);
-      var _store={
-        getItem:function(k){return Object.prototype.hasOwnProperty.call(_mem,k)?_mem[k]:null;},
-        setItem:function(k,v){_mem[k]=String(v);},
-        removeItem:function(k){delete _mem[k];},
-        clear:function(){_mem=Object.create(null);},
-        key:function(i){return Object.keys(_mem)[i]||null;},
-        get length(){return Object.keys(_mem).length;}
-      };
-      Object.defineProperty(window,'localStorage',{value:_store,configurable:true});
-      Object.defineProperty(window,'sessionStorage',{value:_store,configurable:true});
+  (function(){
+    var ok=false;
+    try{ok=!!window.localStorage;if(ok)window.localStorage.getItem('__sw');}catch(_){ok=false;}
+    if(!ok){
+      function makeStore(){
+        var _mem=Object.create(null);
+        return {
+          getItem:function(k){return Object.prototype.hasOwnProperty.call(_mem,k)?_mem[k]:null;},
+          setItem:function(k,v){_mem[k]=String(v);},
+          removeItem:function(k){delete _mem[k];},
+          clear:function(){_mem=Object.create(null);},
+          key:function(i){return Object.keys(_mem)[i]||null;},
+          get length(){return Object.keys(_mem).length;}
+        };
+      }
+      try{
+        Object.defineProperty(window,'localStorage',{value:makeStore(),configurable:true});
+        Object.defineProperty(window,'sessionStorage',{value:makeStore(),configurable:true});
+      }catch(_){}
     }
-  }catch(_){}
+  })();
   var state={regionMode:false,marks:[],drag:null,draftDoc:null};
   function root(){
     var r=document.getElementById('sw-ov');
@@ -1207,8 +1814,19 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     }
     return parts.join(' > ')||'body';
   }
+  function tagFor(el){
+    if(!el||el.nodeType!==1||el===document.body||el===document.documentElement)return '';
+    try{
+      var c=el.cloneNode(false);
+      if(c.classList){
+        Array.prototype.slice.call(c.classList).forEach(function(k){if(k.indexOf('sw-')===0)c.classList.remove(k);});
+        if(!c.className)c.removeAttribute('class');
+      }
+      return String(c.outerHTML||'').replace(/<\/[^>]+>\s*$/,'').replace(/\s+/g,' ').trim().slice(0,180);
+    }catch(_){return '<'+String(el.tagName||'').toLowerCase()+'>';}
+  }
   function quoteFor(el){
-    var t=String((el&&(el.innerText||el.textContent))||'').replace(/\s+/g,' ').trim();
+    var t=String((el&&(el.innerText||el.textContent||el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('title')||el.getAttribute('placeholder')))||'').replace(/\s+/g,' ').trim();
     return t.slice(0,180)||selFor(el);
   }
   function locateQuote(quote){
@@ -1231,6 +1849,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     return null;
   }
   function renderMarks(){
+    var savedX=window.scrollX,savedY=window.scrollY;
     var r=root();
     if(!r)return;
     var s=docSize();
@@ -1269,6 +1888,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       d.style.width=Math.max(6,state.draftDoc.w)+'px';d.style.height=Math.max(6,state.draftDoc.h)+'px';
       r.appendChild(d);
     }
+    if(window.scrollX!==savedX||window.scrollY!==savedY)window.scrollTo(savedX,savedY);
   }
   function emitActiveRect(){
     if(state.draftDoc){
@@ -1340,7 +1960,9 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       state.draftDoc={x:left+scrollX,y:top+scrollY,w:w,h:h};
       renderMarks();
       var startEl=document.elementFromPoint(d.x,d.y)||document.body;
+      var st=tagFor(startEl);
       var meta={mode:'region',x:Math.max(0,(left+scrollX)/s.w),y:Math.max(0,(top+scrollY)/s.h),w:Math.min(1,w/s.w),h:Math.min(1,h/s.h),selector:selFor(startEl)};
+      if(st)meta.tag=st;
       var rr=toRatios(left,top,left+w,top+h);
       bridge&&bridge.onSelectRegion(quoteFor(startEl),JSON.stringify(meta),rr[0],rr[1],rr[2],rr[3]);
     }else{
@@ -1348,7 +1970,9 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
       var r=el.getBoundingClientRect();
       state.draftDoc={x:r.left+scrollX,y:r.top+scrollY,w:r.width,h:r.height};
       renderMarks();
+      var et=tagFor(el);
       var metaEl={mode:'region',x:Math.max(0,(r.left+scrollX)/s.w),y:Math.max(0,(r.top+scrollY)/s.h),w:Math.min(1,r.width/s.w),h:Math.min(1,r.height/s.h),selector:selFor(el),element:true};
+      if(et)metaEl.tag=et;
       var er=toRatios(r.left,r.top,r.right,r.bottom);
       bridge&&bridge.onSelectRegion(quoteFor(el),JSON.stringify(metaEl),er[0],er[1],er[2],er[3]);
     }
@@ -1375,7 +1999,7 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     var rect=range.getBoundingClientRect();
     var a=range.commonAncestorContainer;if(a&&a.nodeType!==1)a=a.parentElement;
     var rr=toRatios(rect.left,rect.top,rect.right,rect.bottom);
-    bridge&&bridge.onSelectText(q,selFor(a),rr[0],rr[1],rr[2],rr[3]);
+    bridge&&bridge.onSelectText(q,selFor(a),tagFor(a),rr[0],rr[1],rr[2],rr[3]);
   });
   window.addEventListener('scroll',emitActiveRect,{passive:true});
   window.addEventListener('resize',function(){renderMarks();emitActiveRect();});
@@ -1383,13 +2007,21 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
     window.visualViewport.addEventListener('resize',emitActiveRect);
     window.visualViewport.addEventListener('scroll',emitActiveRect);
   }
+  function reportTitle(){
+    var t=String(document.title||'').replace(/\s+/g,' ').trim().slice(0,200);
+    if(t!==state.lastTitle){state.lastTitle=t;bridge&&bridge.onTitle&&bridge.onTitle(t);}
+  }
   function boot(){
     try{
       if(window.ResizeObserver&&document.body){
         new ResizeObserver(function(){renderMarks();emitActiveRect();}).observe(document.body);
       }
+      if(window.MutationObserver&&document.head){
+        new MutationObserver(reportTitle).observe(document.head,{subtree:true,childList:true,characterData:true});
+      }
     }catch(_){}
     renderMarks();
+    reportTitle();
     bridge&&bridge.onReady();
   }
   if(document.readyState==='loading'){
@@ -1397,6 +2029,6 @@ html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:n
   }else{
     setTimeout(boot,0);
   }
-  window.addEventListener('load',function(){renderMarks();emitActiveRect();});
+  window.addEventListener('load',function(){renderMarks();emitActiveRect();reportTitle();});
 })();
 </script>"""
