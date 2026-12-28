@@ -84,7 +84,7 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 			s.SetSelfPort(p)
 		}
 	}
-	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(25*1024*1024), server.WithDisablePreParseMultipartForm(true), server.WithWriteTimeout(45*time.Second))
+	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(32*1024*1024), server.WithDisablePreParseMultipartForm(true), server.WithWriteTimeout(75*time.Second))
 	h.Use(func(ctx context.Context, c *app.RequestContext) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("Content-Security-Policy", "default-src 'self'; connect-src http: https:; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' http: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -372,6 +372,9 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		if err != nil {
 			reply(c, nil, err)
 			return
+		}
+		if mimeType == "application/octet-stream" {
+			c.Header("Content-Disposition", "attachment")
 		}
 		c.Data(200, mimeType, data)
 	})

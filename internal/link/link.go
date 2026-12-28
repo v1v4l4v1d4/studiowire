@@ -17,7 +17,7 @@ import (
 	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 )
 
-const MaxBody = 25 << 20
+const MaxBody = 32 << 20
 const MaxFrame = MaxBody + 4096
 
 type Packet struct {
@@ -32,7 +32,7 @@ type Packet struct {
 	Body     []byte        `json:"-"`
 }
 
-var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/(messages|artifact)|media/[0-9-]+/[a-zA-Z0-9-]+\.(png|jpe?g|webp|gif))$`)
+var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/(messages|artifact)|media/[0-9-]+/[a-zA-Z0-9-]+\.[a-z0-9]{1,12})$`)
 var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|members|messages|answers|comments(/(delete|update))?|name|preview/revoke))?$`)
 var previewPath = regexp.MustCompile(`^/api/preview/[a-f0-9]{48}(?:/.*)?$`)
 

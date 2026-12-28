@@ -2,11 +2,9 @@ package studio
 
 import (
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -155,6 +153,7 @@ type Image struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Path string `json:"path"`
+	Kind string `json:"kind,omitempty"`
 }
 
 type Message struct {
@@ -210,7 +209,7 @@ var (
 	ErrReuse       = errors.New("同一个请求 ID 已用于其他消息")
 	keyPattern     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
 	dayPattern     = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	filePattern    = regexp.MustCompile(`^[a-f0-9-]{36}\.(png|jpg|gif|webp)$`)
+	filePattern    = regexp.MustCompile(`^[a-f0-9-]{36}\.[a-z0-9]{1,12}$`)
 )
 
 const schemaSQL = `
@@ -1159,6 +1158,11 @@ func readMessage(row scanner) (Message, error) {
 	}
 	if rawImages != "" && rawImages != "[]" {
 		_ = json.Unmarshal([]byte(rawImages), &m.Images)
+		for i := range m.Images {
+			if m.Images[i].Kind == "" {
+				m.Images[i].Kind = AttachmentKindForName(m.Images[i].ID, m.Images[i].Name)
+			}
+		}
 	}
 	return m, nil
 }
@@ -1258,13 +1262,10 @@ func (s *Service) MediaPath(day, file string) (string, string, error) {
 	if !dayPattern.MatchString(day) || !filePattern.MatchString(file) {
 		return "", "", ErrMissing
 	}
-	ext := filepath.Ext(file)
-	mimeType := map[string]string{
-		".png":  "image/png",
-		".jpg":  "image/jpeg",
-		".gif":  "image/gif",
-		".webp": "image/webp",
-	}[ext]
+	mimeType, ok := mediaMIMEType(filepath.Ext(file))
+	if !ok {
+		return "", "", ErrMissing
+	}
 	full := filepath.Join(s.mediaDir, day, file)
 	if _, err := os.Stat(full); err != nil {
 		return "", "", ErrMissing
@@ -1272,98 +1273,79 @@ func (s *Service) MediaPath(day, file string) (string, string, error) {
 	return full, mimeType, nil
 }
 
-type decodedImage struct {
-	name string
-	ext  string
-	raw  []byte
-}
-
-const MaxImagesPerMessage = 9
-const MaxImageBytes = 10 << 20
-
-func decodeUploads(uploads []ImageUpload) ([]decodedImage, error) {
-	if len(uploads) > MaxImagesPerMessage {
-		return nil, fmt.Errorf("单条消息最多附加 %d 张图片", MaxImagesPerMessage)
-	}
-	out := make([]decodedImage, 0, len(uploads))
-	for _, u := range uploads {
-		raw := u.Raw
-		if raw == nil {
-			payload := strings.TrimSpace(u.Data)
-			if idx := strings.Index(payload, ";base64,"); idx >= 0 && strings.HasPrefix(payload, "data:") {
-				payload = payload[idx+8:]
-			}
-			var err error
-			raw, err = base64.StdEncoding.DecodeString(payload)
-			if err != nil {
-				return nil, errors.New("图片数据格式不正确")
-			}
-		}
-		if len(raw) == 0 {
-			return nil, errors.New("图片数据格式不正确")
-		}
-		if len(raw) > MaxImageBytes {
-			return nil, errors.New("单张图片大小不能超过 10MB")
-		}
-		ext := map[string]string{
-			"image/png":  ".png",
-			"image/jpeg": ".jpg",
-			"image/gif":  ".gif",
-			"image/webp": ".webp",
-		}[http.DetectContentType(raw)]
-		if ext == "" {
-			return nil, errors.New("仅支持 PNG、JPG、WEBP 或 GIF 图片")
-		}
-		clean := filepath.Base(strings.TrimSpace(u.Name))
-		if clean == "" || clean == "." || clean == "/" {
-			clean = "image" + ext
-		}
-		if r := []rune(clean); len(r) > 80 {
-			clean = string(r[:80])
-		}
-		out = append(out, decodedImage{name: clean, ext: ext, raw: raw})
-	}
-	return out, nil
-}
-
-func (s *Service) persistImages(decoded []decodedImage) ([]Image, error) {
+func (s *Service) persistImages(decoded []decodedAttachment) ([]Image, error) {
 	if len(decoded) == 0 {
 		return nil, nil
 	}
 	day := time.Now().Format("2006-01-02")
 	dir := filepath.Join(s.mediaDir, day)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, errors.New("无法创建图片目录")
+		return nil, errors.New("无法创建附件目录")
 	}
 	saved := make([]Image, 0, len(decoded))
 	for _, item := range decoded {
 		fname := uuid.NewString() + item.ext
 		full := filepath.Join(dir, fname)
 		if err := os.WriteFile(full, item.raw, 0600); err != nil {
-			return nil, errors.New("无法保存图片文件")
+			return nil, errors.New("无法保存附件文件")
 		}
 		saved = append(saved, Image{
 			ID:   day + "/" + fname,
 			Name: item.name,
 			Path: full,
+			Kind: item.kind,
 		})
 	}
 	return saved, nil
+}
+
+func formatDeliveryItem(img Image) string {
+	if img.Kind == "" || img.Kind == AttachmentImage {
+		return img.Path
+	}
+	name := strings.TrimSpace(img.Name)
+	if name == "" || name == filepath.Base(img.Path) {
+		return img.Path
+	}
+	return img.Path + " (" + name + ")"
 }
 
 func (s *Service) formatDeliveryBody(body string, images []Image) string {
 	if len(images) == 0 {
 		return body
 	}
+	imgCount, vidCount, audCount, docCount := 0, 0, 0, 0
+	for _, item := range images {
+		switch item.Kind {
+		case "", AttachmentImage:
+			imgCount++
+		case AttachmentVideo:
+			vidCount++
+		case AttachmentAudio:
+			audCount++
+		default:
+			docCount++
+		}
+	}
+	header := "附带附件已保存在本机，可直接读取查看："
+	switch {
+	case imgCount == len(images):
+		header = "附带图片已保存在本机，可直接读取查看："
+	case vidCount == len(images):
+		header = "附带视频已保存在本机，可直接读取查看："
+	case audCount == len(images):
+		header = "附带音频已保存在本机，可直接读取查看："
+	case docCount == len(images):
+		header = "附带文档已保存在本机，可直接读取查看："
+	}
 	var b strings.Builder
+	b.WriteString(s.lang.Text(header))
 	if len(images) == 1 {
-		b.WriteString(s.lang.Text("附带图片已保存在本机，可直接读取查看："))
-		b.WriteString(images[0].Path)
+		b.WriteString(formatDeliveryItem(images[0]))
 	} else {
-		b.WriteString(s.lang.Text("附带图片已保存在本机，可直接读取查看："))
 		for _, img := range images {
 			b.WriteString("\n- ")
-			b.WriteString(img.Path)
+			b.WriteString(formatDeliveryItem(img))
 		}
 	}
 	if strings.TrimSpace(body) != "" {
@@ -1508,7 +1490,7 @@ func (s *Service) dispatch(room Room, from, to string, targets []string, key, bo
 	if !keyPattern.MatchString(key) || (strings.TrimSpace(body) == "" && len(uploads) == 0 && len(ids) == 0) || utf8.RuneCountInString(body) > 12000 || strings.ContainsRune(body, 0) {
 		return Message{}, ErrBody
 	}
-	decoded, err := decodeUploads(uploads)
+	decoded, err := decodeUploads(uploads, from != User)
 	if err != nil {
 		return Message{}, err
 	}

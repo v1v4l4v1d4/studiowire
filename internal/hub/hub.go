@@ -415,7 +415,8 @@ func (h *Hub) proxy(w http.ResponseWriter, r *http.Request, email string) {
 			kind, _, _ := mime.ParseMediaType(res.Type)
 			switch kind {
 			case "image/jpeg", "image/png", "image/gif", "image/webp", "image/svg+xml",
-				"video/mp4", "video/webm", "video/quicktime":
+				"video/mp4", "video/webm", "video/quicktime",
+				"application/pdf", "text/plain", "application/octet-stream":
 			default:
 				kind = "application/json"
 			}

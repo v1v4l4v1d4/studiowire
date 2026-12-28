@@ -58,17 +58,18 @@ func messageBody(c *app.RequestContext) (messageRequest, error) {
 			}
 			seen = true
 		case "images":
-			if len(q.Images) >= studio.MaxImagesPerMessage {
-				return q, fmt.Errorf("单条消息最多附加 %d 张图片", studio.MaxImagesPerMessage)
+			if len(q.Images) >= studio.MaxAttachmentsPerMessage {
+				return q, fmt.Errorf("单条消息最多附加 %d 个附件", studio.MaxAttachmentsPerMessage)
 			}
-			data, err := io.ReadAll(io.LimitReader(part, studio.MaxImageBytes+1))
+			fileName := part.FileName()
+			data, err := io.ReadAll(io.LimitReader(part, studio.MaxUploadPartBytes+1))
 			if err != nil {
 				return q, invalid
 			}
-			if len(data) > studio.MaxImageBytes {
-				return q, errors.New("单张图片大小不能超过 10MB")
+			if len(data) > studio.MaxUploadPartBytes {
+				return q, studio.OversizeUploadError(data, fileName)
 			}
-			q.Images = append(q.Images, studio.ImageUpload{Name: part.FileName(), Raw: data})
+			q.Images = append(q.Images, studio.ImageUpload{Name: fileName, Raw: data})
 		default:
 			return q, invalid
 		}

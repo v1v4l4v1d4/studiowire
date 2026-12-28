@@ -19,6 +19,7 @@ const (
 	MaxArtifactTextBytes       = 2 << 20
 	MaxArtifactImageBytes      = 15 << 20
 	MaxArtifactVideoBytes      = 20 << 20
+	MaxArtifactAudioBytes      = 20 << 20
 	defaultArtifactReadTimeout = 3 * time.Second
 )
 
@@ -99,6 +100,22 @@ func artifactMIME(ext string) string {
 		return "video/webm"
 	case ".mov":
 		return "video/quicktime"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".m4a":
+		return "audio/mp4"
+	case ".aac":
+		return "audio/aac"
+	case ".wav":
+		return "audio/wav"
+	case ".ogg", ".oga", ".opus":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	case ".amr":
+		return "audio/amr"
+	case ".weba":
+		return "audio/webm"
 	default:
 		return "text/plain; charset=utf-8"
 	}
@@ -418,6 +435,8 @@ func artifactKind(ext string, info os.FileInfo) string {
 		return "image"
 	case ".mp4", ".webm", ".mov":
 		return "video"
+	case ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".amr", ".weba":
+		return "audio"
 	}
 	if artifactBinaryExtension(ext) {
 		return "unsupported"
@@ -435,7 +454,7 @@ func artifactBinaryExtension(ext string) bool {
 		".exe", ".dll", ".dylib", ".so", ".o", ".a", ".bin", ".class", ".jar", ".war", ".wasm",
 		".dmg", ".iso", ".pkg", ".apk", ".ipa", ".deb", ".rpm",
 		".db", ".sqlite", ".sqlite3", ".ttf", ".otf", ".woff", ".woff2", ".eot",
-		".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".oga", ".opus",
+		".wma", ".aiff", ".aif",
 		".ico", ".icns", ".psd", ".ai", ".sketch", ".heic", ".tiff", ".tif",
 		".bmp", ".avif":
 		return true
@@ -479,6 +498,8 @@ func (s *Service) Artifact(roomID, rawPath, sender string) (Artifact, error) {
 		class = "image"
 	case ".mp4", ".webm", ".mov":
 		class = "video"
+	case ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".amr", ".weba":
+		class = "audio"
 	default:
 		if artifactBinaryExtension(ext) {
 			return unsupported(errArtifactFormat)
@@ -507,6 +528,10 @@ func (s *Service) Artifact(roomID, rawPath, sender string) (Artifact, error) {
 		}
 	case "video":
 		if info.Size() > MaxArtifactVideoBytes {
+			return unsupported(errArtifactTooLarge)
+		}
+	case "audio":
+		if info.Size() > MaxArtifactAudioBytes {
 			return unsupported(errArtifactTooLarge)
 		}
 	}
@@ -543,6 +568,10 @@ func (s *Service) ArtifactRaw(roomID, rawPath, sender string, thumb bool) ([]byt
 		}
 	case "video":
 		if info.Size() > MaxArtifactVideoBytes {
+			return nil, "", errArtifactTooLarge
+		}
+	case "audio":
+		if info.Size() > MaxArtifactAudioBytes {
 			return nil, "", errArtifactTooLarge
 		}
 	default:

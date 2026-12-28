@@ -336,7 +336,7 @@ func TestWebAPI(t *testing.T) {
 		}
 		return call("POST", path, fmt.Sprintf(`{"key":"photos","to":"codex","images":%s}`, data), status)
 	}
-	check(sendImages(10, 400), "最多附加 9 张图片")
+	check(sendImages(10, 400), "最多附加 9 个附件")
 	var album studio.Message
 	if err := json.Unmarshal([]byte(sendImages(9, 200)), &album); err != nil || len(album.Images) != 9 || len(d.sent) != 6 {
 		t.Fatalf("unexpected album: %+v, deliveries: %d, err: %v", album, len(d.sent), err)
@@ -730,7 +730,7 @@ func TestBrowserFixture(t *testing.T) {
 	if err = center.Allow(email); err != nil {
 		t.Fatal(err)
 	}
-	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale", "fixture-enroll-login", "fixture-artifacts", "fixture-localhost-preview", "fixture-scroll-preserve"} {
+	for _, login := range []string{"fixture-login", "fixture-mobile-login", "fixture-comments", "fixture-locale", "fixture-enroll-login", "fixture-artifacts", "fixture-localhost-preview", "fixture-scroll-preserve", "fixture-attachments-mixed"} {
 		sum := sha256.Sum256([]byte(login))
 		if _, err = center.DB.Exec("INSERT INTO codes VALUES (?,?, 'login',unixepoch()+600)", base64.RawURLEncoding.EncodeToString(sum[:]), email); err != nil {
 			t.Fatal(err)

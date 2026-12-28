@@ -20,6 +20,10 @@ func (s *Service) thumbPath(day, file string) string {
 // Media keeps originals immutable. Generate previews lazily for both old and new
 // messages, serializing decodes to bound peak memory and coordinate deletion.
 func (s *Service) Media(day, file string, thumb bool) ([]byte, string, error) {
+	isImage := attachmentKindByExt(filepath.Ext(file)) == AttachmentImage
+	if thumb && !isImage {
+		return nil, "", ErrMissing
+	}
 	if thumb {
 		s.thumbMu.Lock()
 		defer s.thumbMu.Unlock()

@@ -210,7 +210,7 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 
 func validArtifactKind(kind string) bool {
 	switch kind {
-	case "text", "markdown", "html", "image", "video", "url":
+	case "text", "markdown", "html", "image", "video", "audio", "url":
 		return true
 	}
 	return false
