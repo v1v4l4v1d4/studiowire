@@ -25,21 +25,45 @@ type Packet struct {
 	ID       uint64        `json:"id"`
 	Method   string        `json:"method,omitempty"`
 	Path     string        `json:"path,omitempty"`
+	Base     string        `json:"base,omitempty"`
+	Location string        `json:"loc,omitempty"`
 	Status   int           `json:"status,omitempty"`
 	Type     string        `json:"type,omitempty"`
 	Body     []byte        `json:"-"`
 }
 
 var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/(messages|artifact)|media/[0-9-]+/[a-zA-Z0-9-]+\.(png|jpe?g|webp|gif))$`)
-var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|members|messages|answers|comments(/delete)?|name))?$`)
+var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|members|messages|answers|comments(/(delete|update))?|name|preview/revoke))?$`)
+var previewPath = regexp.MustCompile(`^/api/preview/[a-f0-9]{48}(?:/.*)?$`)
+
+func IsPreviewPath(path string) bool {
+	return previewPath.MatchString(path)
+}
 
 // No arbitrary URLs, request headers, methods, or local administration endpoints.
 func Allowed(method, path string) bool {
+	if IsPreviewPath(path) {
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			return true
+		}
+		return false
+	}
 	return (method == http.MethodGet && readPath.MatchString(path)) || (method == http.MethodPost && writePath.MatchString(path))
 }
 
-// Only forward the multipart boundary, and only on message uploads.
+// Only forward the multipart boundary on message uploads, or safe media types on sandboxed localhost previews.
 func UploadType(method, path, contentType string) string {
+	if IsPreviewPath(path) {
+		if contentType == "" || len(contentType) > 256 {
+			return ""
+		}
+		kind, params, err := mime.ParseMediaType(contentType)
+		if err != nil || kind == "" {
+			return ""
+		}
+		return mime.FormatMediaType(kind, params)
+	}
 	if method == http.MethodPost && strings.HasSuffix(path, "/messages") {
 		kind, params, err := mime.ParseMediaType(contentType)
 		if b := params["boundary"]; err == nil && kind == "multipart/form-data" && len(b) > 0 && len(b) <= 70 {

@@ -82,7 +82,7 @@ func TestArtifactCommentsAndPromptFormatting(t *testing.T) {
 	}
 	// HTML region without matching literal stays at line 0 and keeps metadata.
 	htmlRegionNote, err := s.AddComment(room.ID, "html-region", Selection{
-		MessageID: msg.ID, Quote: "Region section#hero", Text: "这块留白太多", TargetPath: "page.html", TargetKind: "html", TargetMeta: `{"x":0.1,"y":0.2,"w":0.3,"h":0.4,"selector":"section#hero"}`,
+		MessageID: msg.ID, Quote: "span#status-dot", Text: "这块留白太多", TargetPath: "page.html", TargetKind: "html", TargetMeta: `{"x":0.1,"y":0.2,"w":0.3,"h":0.4,"selector":"span#status-dot","tag":"<span class=\"dot\" id=\"status-dot\">","element":true}`,
 	})
 	if err != nil || htmlRegionNote.Line != 0 || htmlRegionNote.LastLine != 0 {
 		t.Fatalf("html region comment: %+v %v", htmlRegionNote, err)
@@ -129,7 +129,7 @@ func TestArtifactCommentsAndPromptFormatting(t *testing.T) {
 	}
 	// Chinese prompt formatting for mixed message/file comments.
 	d.delivered = nil
-	ids := []int64{textNote.ID, imageNote.ID, videoNote.ID, htmlSourceNote.ID}
+	ids := []int64{textNote.ID, imageNote.ID, videoNote.ID, htmlSourceNote.ID, htmlTextNote.ID, htmlRegionNote.ID}
 	if _, err := s.WithLanguage(i18n.Chinese).FromUserWithComments(room.ID, Codex, "bundle-zh", "", nil, ids); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestArtifactCommentsAndPromptFormatting(t *testing.T) {
 	}
 	zh := d.delivered[0]
 	for _, want := range []string{
-		"用户对工作室消息的 4 条评论：",
+		"用户对工作室消息的 6 条评论：",
 		"文件 " + canonicalRoot(goPath) + "，第 3–4 行（关联消息 #1 · 评论 #" + itoa(textNote.ID) + "）",
 		"选中内容：",
 		"上下文：",
@@ -149,6 +149,8 @@ func TestArtifactCommentsAndPromptFormatting(t *testing.T) {
 		"文件 " + canonicalRoot(filepath.Join(project, "clip.mp4")) + " [video]（关联消息 #1 · 评论 #" + itoa(videoNote.ID) + "）",
 		"评论：画面在这里闪了一下",
 		"文件 " + canonicalRoot(htmlPath) + "，第 3 行（关联消息 #1 · 评论 #" + itoa(htmlSourceNote.ID) + "）",
+		"节点：#hero h2",
+		"节点：span#status-dot (<span class=\"dot\" id=\"status-dot\">) · 区域：x 10.0%, y 20.0%, w 30.0%, h 40.0%",
 	} {
 		if !strings.Contains(zh, want) {
 			t.Fatalf("zh snapshot missing %q:\n%s", want, zh)
@@ -161,7 +163,7 @@ func TestArtifactCommentsAndPromptFormatting(t *testing.T) {
 	}
 	en := d.delivered[0]
 	for _, want := range []string{
-		"User comments (4)",
+		"User comments (6)",
 		"File " + canonicalRoot(goPath) + ", line 3–4 (from message #1 · comment #" + itoa(textNote.ID) + ")",
 		"Selected text:",
 		"Context:",
@@ -170,6 +172,8 @@ func TestArtifactCommentsAndPromptFormatting(t *testing.T) {
 		"Target:",
 		"File " + canonicalRoot(filepath.Join(project, "clip.mp4")) + " [video] (from message #1 · comment #" + itoa(videoNote.ID) + ")",
 		"Comment: 画面在这里闪了一下",
+		"Element: #hero h2",
+		"Element: span#status-dot (<span class=\"dot\" id=\"status-dot\">) · Region: x 10.0%, y 20.0%, w 30.0%, h 40.0%",
 	} {
 		if !strings.Contains(en, want) {
 			t.Fatalf("en snapshot missing %q:\n%s", want, en)

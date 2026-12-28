@@ -145,6 +145,10 @@ func (h *Hub) Handler() http.Handler {
 	m.HandleFunc("POST /hub/nodes/{id}/remove", h.user(h.remove))
 	m.HandleFunc("GET /hub/nodes/{id}/api/{rest...}", h.user(h.proxy))
 	m.HandleFunc("POST /hub/nodes/{id}/api/{rest...}", h.user(h.proxy))
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+		m.HandleFunc(method+" /hub/preview/{id}/{token}", h.preview)
+		m.HandleFunc(method+" /hub/preview/{id}/{token}/{rest...}", h.preview)
+	}
 	m.HandleFunc("GET /StudioWire.apk", func(w http.ResponseWriter, r *http.Request) {
 		if h.APK == "" {
 			http.NotFound(w, r)
@@ -162,6 +166,20 @@ func (h *Hub) Handler() http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		isPreview := strings.HasPrefix(r.URL.Path, "/hub/preview/")
+		if isPreview {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Accept-Language, X-Requested-With")
+			w.Header().Set("Access-Control-Max-Age", "600")
+			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http: ws: wss:; frame-src 'self' blob: data:; frame-ancestors 'self'")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			m.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self'; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
 		if o := r.Header.Get("Origin"); o != "" && o != h.Origin {
 			fail(w, 403, "来源无效")
@@ -410,4 +428,140 @@ func (h *Hub) proxy(w http.ResponseWriter, r *http.Request, email string) {
 		}
 	}
 	fail(w, 502, "连接中断，请先核对投递结果")
+}
+
+func isHexToken48(s string) bool {
+	if len(s) != 48 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasDotPathSegment(escapedPath string) bool {
+	for _, seg := range strings.Split(escapedPath, "/") {
+		if seg == ".." || strings.EqualFold(seg, "%2e%2e") || strings.EqualFold(seg, ".%2e") || strings.EqualFold(seg, "%2e.") {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) preview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	token := r.PathValue("token")
+	escapedPath := r.URL.EscapedPath()
+	if id == "" || !isHexToken48(token) || len(r.RequestURI) > 2048 || strings.ContainsAny(escapedPath, "\r\n") || strings.Contains(strings.ToLower(escapedPath), "%2f") || hasDotPathSegment(escapedPath) {
+		fail(w, 404, "接口不存在")
+		return
+	}
+	basePrefix := "/hub/preview/" + id + "/" + token
+	if r.PathValue("rest") == "" && !strings.HasSuffix(r.URL.Path, "/") && r.Method == http.MethodGet {
+		target := basePrefix + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+		return
+	}
+	if escapedPath != basePrefix && !strings.HasPrefix(escapedPath, basePrefix+"/") {
+		fail(w, 404, "接口不存在")
+		return
+	}
+	sub := strings.TrimPrefix(escapedPath, basePrefix)
+	if sub == "" {
+		sub = "/"
+	}
+	cleanRoute := "/api/preview/" + token + sub
+	if !link.Allowed(r.Method, cleanRoute) {
+		fail(w, 404, "接口不存在")
+		return
+	}
+	route := cleanRoute
+	if r.URL.RawQuery != "" {
+		route += "?" + r.URL.RawQuery
+	}
+	h.mu.Lock()
+	p := h.live[id]
+	h.mu.Unlock()
+	if p == nil {
+		var ok int
+		if h.DB.QueryRow("SELECT 1 FROM nodes WHERE id=?", id).Scan(&ok) != nil {
+			fail(w, 404, "节点不存在")
+			return
+		}
+		fail(w, 503, "节点离线，请检查节点服务")
+		return
+	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	default:
+		fail(w, 503, "请求较多，请稍后再试")
+		return
+	}
+	const limit = int64(4 << 20)
+	if r.ContentLength > limit {
+		fail(w, 413, "请求过大")
+		return
+	}
+	var body []byte
+	var err error
+	if r.ContentLength > 0 {
+		body = make([]byte, r.ContentLength)
+		_, err = io.ReadFull(r.Body, body)
+	} else if r.Body != nil {
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	}
+	if err != nil {
+		fail(w, 413, "请求过大")
+		return
+	}
+	ctx, stop := context.WithTimeout(r.Context(), 30*time.Second)
+	defer stop()
+	req := link.Packet{
+		ID:       p.seq.Add(1),
+		Method:   r.Method,
+		Path:     route,
+		Base:     basePrefix,
+		Type:     link.UploadType(r.Method, cleanRoute, r.Header.Get("Content-Type")),
+		Body:     body,
+		Language: i18n.Parse(r.Header.Get("Accept-Language")),
+	}
+	ch := make(chan link.Packet, 1)
+	p.waiting.Store(req.ID, ch)
+	defer p.waiting.Delete(req.ID)
+	if link.Write(context.WithoutCancel(ctx), p.conn, req) == nil {
+		select {
+		case res := <-ch:
+			if res.Status < 200 || res.Status > 599 {
+				break
+			}
+			contentType := "application/octet-stream"
+			if kind, params, err := mime.ParseMediaType(res.Type); err == nil && kind != "" {
+				if formatted := mime.FormatMediaType(kind, params); formatted != "" {
+					contentType = formatted
+				} else {
+					contentType = kind
+				}
+			}
+			w.Header().Set("Content-Type", contentType)
+			if strings.HasPrefix(res.Location, basePrefix+"/") || res.Location == basePrefix {
+				w.Header().Set("Location", res.Location)
+			}
+			w.WriteHeader(res.Status)
+			if r.Method != http.MethodHead {
+				w.Write(res.Body)
+			}
+			return
+		case <-p.done:
+		case <-ctx.Done():
+		}
+	}
+	fail(w, 502, "节点请求失败，请检查本机服务")
 }

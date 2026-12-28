@@ -64,16 +64,17 @@ type artifactReadResult struct {
 	err  error
 }
 
-// Artifact is the metadata and preview payload for one local file.
+// Artifact is the metadata and preview payload for one local file or authorized localhost URL.
 type Artifact struct {
-	Path     string    `json:"path"`
-	Name     string    `json:"name"`
-	Kind     string    `json:"kind"`
-	Size     int64     `json:"size"`
-	MIME     string    `json:"mime,omitempty"`
-	Content  string    `json:"content,omitempty"`
-	Reason   string    `json:"reason,omitempty"`
-	Comments []Comment `json:"comments"`
+	Path        string    `json:"path"`
+	Name        string    `json:"name"`
+	Kind        string    `json:"kind"`
+	Size        int64     `json:"size"`
+	MIME        string    `json:"mime,omitempty"`
+	Content     string    `json:"content,omitempty"`
+	PreviewPath string    `json:"preview_path,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
+	Comments    []Comment `json:"comments"`
 }
 
 func artifactMIME(ext string) string {
@@ -442,8 +443,14 @@ func artifactBinaryExtension(ext string) bool {
 	return false
 }
 
-// Artifact returns a safe preview payload and the comments attached to a file.
+// Artifact returns a safe preview payload and the comments attached to a file or authorized localhost URL.
 func (s *Service) Artifact(roomID, rawPath, sender string) (Artifact, error) {
+	if target, isURL, urlErr := s.parsePreviewURL(rawPath); isURL {
+		if urlErr != nil {
+			return Artifact{}, urlErr
+		}
+		return s.urlArtifact(roomID, target)
+	}
 	room, err := s.readRoom(s.db.QueryRow(roomSQL+" WHERE r.id=?", roomID))
 	if err != nil {
 		return Artifact{}, ErrMissing

@@ -415,12 +415,22 @@ func Connect(ctx context.Context, cfg Config, local, key string) int {
 		}()
 	}
 }
+func hasDotSegment(escapedPath string) bool {
+	for _, seg := range strings.Split(escapedPath, "/") {
+		if seg == ".." || strings.EqualFold(seg, "%2e%2e") || strings.EqualFold(seg, ".%2e") || strings.EqualFold(seg, "%2e.") {
+			return true
+		}
+	}
+	return false
+}
+
 func forward(ctx context.Context, local, key string, p Packet) Packet {
 	lang := i18n.Parse(string(p.Language))
 	failure, _ := json.Marshal(map[string]string{"error": lang.Text("节点请求失败，请检查本机服务")})
 	bad := Packet{ID: p.ID, Status: 502, Type: "application/json", Body: failure}
 	u, e := url.ParseRequestURI(p.Path)
-	if e != nil || u.IsAbs() || u.Host != "" || u.RawPath != "" || len(p.Path) > 2048 || !Allowed(p.Method, u.Path) {
+	isPreview := e == nil && IsPreviewPath(u.EscapedPath())
+	if e != nil || u.IsAbs() || u.Host != "" || (!isPreview && u.RawPath != "") || (isPreview && (strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") || hasDotSegment(u.EscapedPath()))) || len(p.Path) > 2048 || !Allowed(p.Method, u.EscapedPath()) {
 		return bad
 	}
 	r, e := http.NewRequestWithContext(ctx, p.Method, local+p.Path, bytes.NewReader(p.Body))
@@ -430,7 +440,12 @@ func forward(ctx context.Context, local, key string, p Packet) Packet {
 	r.Header.Set("X-StudioWire", "1")
 	r.Header.Set("Accept-Language", string(lang))
 	r.Header.Set("Authorization", "Bearer "+key)
-	r.Header.Set("Content-Type", UploadType(p.Method, u.Path, p.Type))
+	if ct := UploadType(p.Method, u.Path, p.Type); ct != "" {
+		r.Header.Set("Content-Type", ct)
+	}
+	if isPreview && p.Base != "" {
+		r.Header.Set("X-StudioWire-Preview-Base", p.Base)
+	}
 	res, e := client.Do(r)
 	if e != nil {
 		return bad
@@ -440,5 +455,9 @@ func forward(ctx context.Context, local, key string, p Packet) Packet {
 	if e != nil || len(b) > MaxBody {
 		return bad
 	}
-	return Packet{ID: p.ID, Status: res.StatusCode, Type: res.Header.Get("Content-Type"), Body: b}
+	out := Packet{ID: p.ID, Status: res.StatusCode, Type: res.Header.Get("Content-Type"), Body: b}
+	if isPreview {
+		out.Location = res.Header.Get("Location")
+	}
+	return out
 }

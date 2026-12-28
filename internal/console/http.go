@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"path"
 	"strconv"
 	"strings"
@@ -71,17 +72,22 @@ func body(c *app.RequestContext, v any) bool {
 
 func setCORS(c *app.RequestContext) {
 	c.Header("Access-Control-Allow-Origin", "*")
-	c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-StudioWire, Accept-Language")
+	c.Header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+	c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-StudioWire, Accept, Accept-Language, X-Requested-With")
 	c.Header("Access-Control-Allow-Private-Network", "true")
 	c.Header("Access-Control-Max-Age", "600")
 }
 
 func HTTP(addr, key string, s *studio.Service) *server.Hertz {
+	if _, portStr, err := net.SplitHostPort(addr); err == nil {
+		if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
+			s.SetSelfPort(p)
+		}
+	}
 	h := server.Default(server.WithHostPorts(addr), server.WithMaxRequestBodySize(25*1024*1024), server.WithDisablePreParseMultipartForm(true), server.WithWriteTimeout(45*time.Second))
 	h.Use(func(ctx context.Context, c *app.RequestContext) {
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Security-Policy", "default-src 'self'; connect-src http: https:; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		c.Header("Content-Security-Policy", "default-src 'self'; connect-src http: https:; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' http: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("Cache-Control", "no-store")
 		if strings.HasPrefix(string(c.Path()), "/api/") {
@@ -100,6 +106,7 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 		c.Header("Content-Language", string(language(c)))
 		c.Status(204)
 	})
+	registerPreview(h, s)
 	registerAPI(h.Group("/api", auth.requireAccess), s)
 	h.GET("/", static)
 	h.GET("/assets/*file", static)
@@ -107,7 +114,86 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 	return h
 }
 
-const artifactFrameCSP = "sandbox allow-scripts; default-src 'unsafe-inline' 'unsafe-eval' data: blob: https: http:; frame-ancestors 'self'"
+const artifactFrameCSP = "sandbox allow-scripts; default-src 'unsafe-inline' 'unsafe-eval' data: blob: https: http:; frame-src 'none'; frame-ancestors 'self'"
+const previewFrameCSP = "sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http: ws: wss:; frame-src 'self' blob: data:; frame-ancestors *"
+
+func hasDotSegment(escapedPath string) bool {
+	for _, seg := range strings.Split(escapedPath, "/") {
+		if seg == ".." || strings.EqualFold(seg, "%2e%2e") || strings.EqualFold(seg, ".%2e") || strings.EqualFold(seg, "%2e.") {
+			return true
+		}
+	}
+	return false
+}
+
+func registerPreview(h *server.Hertz, s *studio.Service) {
+	handle := func(ctx context.Context, c *app.RequestContext) {
+		c.Header("Content-Security-Policy", previewFrameCSP)
+		token := c.Param("token")
+		method := string(c.Method())
+		rawURI := string(c.Request.Header.RequestURI())
+		if rawURI == "" {
+			rawURI = string(c.URI().RequestURI())
+		}
+		rawEscapedPath, rawQuery, hasQuery := strings.Cut(rawURI, "?")
+		if rawEscapedPath == "" {
+			rawEscapedPath = string(c.Path())
+		}
+		if !hasQuery {
+			rawQuery = string(c.URI().QueryString())
+		}
+		if strings.Contains(strings.ToLower(rawEscapedPath), "%2f") || hasDotSegment(rawEscapedPath) {
+			c.AbortWithStatus(404)
+			return
+		}
+		prefix := "/api/preview/" + token
+		if rawEscapedPath == prefix && method == "GET" {
+			target := prefix + "/"
+			if rawQuery != "" {
+				target += "?" + rawQuery
+			}
+			c.Redirect(307, []byte(target))
+			return
+		}
+		if rawEscapedPath != prefix && !strings.HasPrefix(rawEscapedPath, prefix+"/") {
+			c.AbortWithStatus(404)
+			return
+		}
+		subPath := strings.TrimPrefix(rawEscapedPath, prefix)
+		if subPath == "" {
+			subPath = "/"
+		}
+		basePrefix := strings.TrimSpace(string(c.GetHeader("X-StudioWire-Preview-Base")))
+		resp, err := s.WithLanguage(language(c)).ProxyPreview(
+			ctx,
+			token,
+			subPath,
+			rawQuery,
+			method,
+			string(c.GetHeader("Content-Type")),
+			string(c.GetHeader("Accept")),
+			basePrefix,
+			c.Request.Body(),
+		)
+		if err != nil {
+			reply(c, nil, err)
+			return
+		}
+		if resp.Location != "" {
+			c.Header("Location", resp.Location)
+		}
+		if method == "HEAD" {
+			c.Header("Content-Type", resp.ContentType)
+			c.Status(resp.Status)
+			return
+		}
+		c.Data(resp.Status, resp.ContentType, resp.Body)
+	}
+	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+		h.Handle(method, "/api/preview/:token", handle)
+		h.Handle(method, "/api/preview/:token/*path", handle)
+	}
+}
 
 func registerAPI(api *route.RouterGroup, s *studio.Service) {
 	api.GET("/sessions", func(_ context.Context, c *app.RequestContext) {
@@ -213,6 +299,17 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		comment, e := s.AddComment(c.Param("id"), q.Key, q.Selection)
 		reply(c, comment, e)
 	})
+	api.POST("/rooms/:id/comments/update", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			ID   int64  `json:"id"`
+			Text string `json:"text"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		comment, err := s.UpdateComment(c.Param("id"), q.ID, q.Text)
+		reply(c, comment, err)
+	})
 	api.POST("/rooms/:id/comments/delete", func(_ context.Context, c *app.RequestContext) {
 		var q struct {
 			ID int64 `json:"id"`
@@ -244,6 +341,15 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 			return
 		}
 		reply(c, artifact, nil)
+	})
+	api.POST("/rooms/:id/preview/revoke", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			Path string `json:"path"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		reply(c, map[string]bool{"revoked": true}, s.RevokePreview(c.Param("id"), q.Path))
 	})
 	api.POST("/rooms/:id/answers", func(_ context.Context, c *app.RequestContext) {
 		var a studio.Answer

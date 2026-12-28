@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS comment_batches (
 CREATE TRIGGER IF NOT EXISTS comment_added AFTER INSERT ON comments BEGIN
  UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
 END;
+CREATE TRIGGER IF NOT EXISTS comment_updated AFTER UPDATE OF text ON comments
+WHEN OLD.text <> NEW.text BEGIN
+ UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=NEW.message_id);
+END;
 CREATE TRIGGER IF NOT EXISTS comment_removed AFTER DELETE ON comments BEGIN
  UPDATE rooms SET revision=revision+1 WHERE id=(SELECT room FROM messages WHERE id=OLD.message_id);
 END;
@@ -65,9 +69,13 @@ func readComment(row scanner) (Comment, error) {
 	return c, err
 }
 
+func validCommentText(text string) bool {
+	return text != "" && !strings.ContainsRune(text, 0) && utf8.RuneCountInString(text) <= 4000
+}
+
 func (s *Service) AddComment(room, key string, input Selection) (Comment, error) {
 	input.Text = strings.TrimSpace(input.Text)
-	if !keyPattern.MatchString(key) || input.Text == "" || strings.ContainsRune(input.Text, 0) || utf8.RuneCountInString(input.Text) > 4000 {
+	if !keyPattern.MatchString(key) || !validCommentText(input.Text) {
 		return Comment{}, errors.New("请填写 1 至 4000 字的评论和有效的请求 ID")
 	}
 	input.TargetPath = strings.TrimSpace(input.TargetPath)
@@ -98,9 +106,34 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 		}
 		line = 1 + strings.Count(string(utf16.Decode(units[:a])), "\n")
 		lastLine = line + strings.Count(input.Quote, "\n")
+	} else if target, isURL, urlErr := s.parsePreviewURL(input.TargetPath); isURL {
+		if urlErr != nil {
+			return Comment{}, urlErr
+		}
+		input.TargetKind = strings.ToLower(strings.TrimSpace(input.TargetKind))
+		if input.TargetKind == "" {
+			input.TargetKind = "url"
+		}
+		if input.TargetKind != "url" {
+			return Comment{}, errors.New("无效的文件批注类型")
+		}
+		if err := s.isPortAuthorizedInRoom(room, target.Port); err != nil {
+			return Comment{}, err
+		}
+		input.TargetPath = target.Canonical
+		if input.Start != 0 || input.End != 0 {
+			return Comment{}, errors.New("选区与文件原文不符，请重新选择")
+		}
+		quote := strings.TrimSpace(input.Quote)
+		if quote == "" || utf8.RuneCountInString(quote) > 2000 {
+			return Comment{}, errors.New("文件批注内容无效")
+		}
+		if len(input.TargetMeta) > 1024 || (input.TargetMeta != "" && !json.Valid([]byte(input.TargetMeta))) {
+			return Comment{}, errors.New("文件批注范围无效")
+		}
 	} else {
 		input.TargetKind = strings.ToLower(strings.TrimSpace(input.TargetKind))
-		if !validArtifactKind(input.TargetKind) {
+		if !validArtifactKind(input.TargetKind) || input.TargetKind == "url" {
 			return Comment{}, errors.New("无效的文件批注类型")
 		}
 		canonical, _, resolveErr := s.resolveArtifactPath(activeRoom, input.TargetPath, sender)
@@ -136,7 +169,7 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 			if len(input.TargetMeta) > 1024 || (input.TargetMeta != "" && !json.Valid([]byte(input.TargetMeta))) {
 				return Comment{}, errors.New("文件批注范围无效")
 			}
-			if input.TargetKind == "html" && !s.isArtifactScopeBlocked(canonical) {
+			if (input.TargetKind == "html" || input.TargetKind == "markdown") && !s.isArtifactScopeBlocked(canonical) {
 				if data, readErr := s.readArtifactFile(canonical); readErr == nil {
 					if idx := strings.Index(string(data), input.Quote); idx >= 0 {
 						line = 1 + strings.Count(string(data[:idx]), "\n")
@@ -177,7 +210,7 @@ func (s *Service) AddComment(room, key string, input Selection) (Comment, error)
 
 func validArtifactKind(kind string) bool {
 	switch kind {
-	case "text", "markdown", "html", "image", "video":
+	case "text", "markdown", "html", "image", "video", "url":
 		return true
 	}
 	return false
@@ -205,9 +238,40 @@ func (s *Service) RoomArtifactComments(room, canonicalPath string) ([]Comment, e
 	return s.roomArtifactComments(room, canonicalPath)
 }
 
+const writableComment = `id=? AND EXISTS (
+ SELECT 1 FROM messages m JOIN rooms r ON r.id=m.room
+ WHERE m.id=comments.message_id AND m.room=? AND r.archived=0
+)`
+
+// UpdateComment keeps the original anchor and leaves sent comment batches frozen.
+func (s *Service) UpdateComment(room string, id int64, text string) (Comment, error) {
+	text = strings.TrimSpace(text)
+	if !validCommentText(text) {
+		return Comment{}, errors.New("请填写 1 至 4000 字的评论")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Comment{}, err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec("UPDATE comments SET text=? WHERE "+writableComment, text, id, room)
+	if err != nil {
+		return Comment{}, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return Comment{}, err
+	} else if n == 0 {
+		return Comment{}, ErrMissing
+	}
+	c, err := readComment(tx.QueryRow(commentQuery+"WHERE c.id=?", id))
+	if err != nil {
+		return Comment{}, err
+	}
+	return c, tx.Commit()
+}
+
 func (s *Service) DeleteComment(room string, id int64) error {
-	result, err := s.db.Exec(`DELETE FROM comments WHERE id=? AND message_id IN
- (SELECT m.id FROM messages m JOIN rooms r ON r.id=m.room WHERE m.room=? AND r.archived=0)`, id, room)
+	result, err := s.db.Exec("DELETE FROM comments WHERE "+writableComment, id, room)
 	if err != nil {
 		return err
 	}
@@ -252,13 +316,17 @@ func (s *Service) snapshotComments(tx *sql.Tx, room string, msgID int64, ids []i
 	var out strings.Builder
 	header, quote, excerpt, note := "\n\n用户对工作室消息的 %d 条评论：", "\n\n%d. %s 的消息 #%d，第 %s 行（评论 #%d）\n选中原文：%q", "\n上下文：%q", "\n评论：%s"
 	fileLine := "\n\n%d. 文件 %s，第 %s 行（关联消息 #%d · 评论 #%d）\n选中内容：%q"
-	fileTarget := "\n\n%d. 文件 %s [%s]（关联消息 #%d · 评论 #%d）\n位置/内容：%q\n评论：%s"
+	fileTargetHead := "\n\n%d. 文件 %s [%s]（关联消息 #%d · 评论 #%d）"
+	urlTargetHead := "\n\n%d. 网页 %s [%s]（关联消息 #%d · 评论 #%d）"
+	fileTargetBody := "\n位置/内容：%q\n评论：%s"
 	fileContext := "\n上下文：%q"
 	fileNote := "\n评论：%s"
 	if lang == i18n.English {
 		header, quote, excerpt, note = "\n\nUser comments (%d)", "\n\n%d. %s message #%d, line %s (comment #%d)\nSelected text: %q", "\nContext: %q", "\nComment: %s"
 		fileLine = "\n\n%d. File %s, line %s (from message #%d · comment #%d)\nSelected text: %q"
-		fileTarget = "\n\n%d. File %s [%s] (from message #%d · comment #%d)\nTarget: %q\nComment: %s"
+		fileTargetHead = "\n\n%d. File %s [%s] (from message #%d · comment #%d)"
+		urlTargetHead = "\n\n%d. Page %s [%s] (from message #%d · comment #%d)"
+		fileTargetBody = "\nTarget: %q\nComment: %s"
 		fileContext = "\nContext: %q"
 		fileNote = "\nComment: %s"
 	}
@@ -284,8 +352,10 @@ func (s *Service) snapshotComments(tx *sql.Tx, room string, msgID int64, ids []i
 			lines += fmt.Sprintf("–%d", c.LastLine)
 		}
 		if c.TargetPath != "" {
+			metaLine := formatTargetMetaLine(c, lang)
 			if c.Line > 0 {
 				fmt.Fprintf(&out, fileLine, i+1, c.TargetPath, lines, c.MessageID, c.ID, c.Quote)
+				out.WriteString(metaLine)
 				if c.End > c.Start && !s.isArtifactScopeBlocked(c.TargetPath) {
 					if data, err := s.readArtifactFile(c.TargetPath); err == nil {
 						if context := commentContext(string(data), c); context != "" {
@@ -299,7 +369,13 @@ func (s *Service) snapshotComments(tx *sql.Tx, room string, msgID int64, ids []i
 				if kind == "" {
 					kind = "file"
 				}
-				fmt.Fprintf(&out, fileTarget, i+1, c.TargetPath, kind, c.MessageID, c.ID, c.Quote, c.Text)
+				headFmt := fileTargetHead
+				if kind == "url" {
+					headFmt = urlTargetHead
+				}
+				fmt.Fprintf(&out, headFmt, i+1, c.TargetPath, kind, c.MessageID, c.ID)
+				out.WriteString(metaLine)
+				fmt.Fprintf(&out, fileTargetBody, c.Quote, c.Text)
 			}
 			if out.Len() > 64000 {
 				return "", errors.New("评论附件过长，请分批发送")
@@ -328,6 +404,48 @@ func (s *Service) snapshotComments(tx *sql.Tx, room string, msgID int64, ids []i
 	}
 	_, err = tx.Exec("INSERT INTO comment_batches(message_id,snapshot) VALUES(?,?)", msgID, string(raw))
 	return out.String(), err
+}
+
+func formatTargetMetaLine(c Comment, lang i18n.Language) string {
+	if strings.TrimSpace(c.TargetMeta) == "" {
+		return ""
+	}
+	var meta struct {
+		Selector string   `json:"selector"`
+		Tag      string   `json:"tag"`
+		X        *float64 `json:"x"`
+		Y        *float64 `json:"y"`
+		W        *float64 `json:"w"`
+		H        *float64 `json:"h"`
+	}
+	if err := json.Unmarshal([]byte(c.TargetMeta), &meta); err != nil {
+		return ""
+	}
+	var parts []string
+	sel := strings.TrimSpace(meta.Selector)
+	tag := strings.TrimSpace(meta.Tag)
+	if sel != "" {
+		node := sel
+		if tag != "" {
+			node += " (" + tag + ")"
+		}
+		if lang == i18n.English {
+			parts = append(parts, "Element: "+node)
+		} else {
+			parts = append(parts, "节点："+node)
+		}
+	}
+	if c.TargetKind != "image" && meta.X != nil && meta.Y != nil && meta.W != nil && meta.H != nil && *meta.W > 0 && *meta.H > 0 {
+		if lang == i18n.English {
+			parts = append(parts, fmt.Sprintf("Region: x %.1f%%, y %.1f%%, w %.1f%%, h %.1f%%", *meta.X*100, *meta.Y*100, *meta.W*100, *meta.H*100))
+		} else {
+			parts = append(parts, fmt.Sprintf("区域：x %.1f%%, y %.1f%%, w %.1f%%, h %.1f%%", *meta.X*100, *meta.Y*100, *meta.W*100, *meta.H*100))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\n" + strings.Join(parts, " · ")
 }
 
 // Identify the occurrence even if the same term appears twice on one line.

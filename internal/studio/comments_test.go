@@ -6,6 +6,76 @@ import (
 	"testing"
 )
 
+func TestUpdateCommentPreservesAnchorAndSentBatch(t *testing.T) {
+	s, d, room, _, project := openArtifactTest(t)
+	writeArtifactFixture(t, project, "shot.png", "image")
+	msg, err := s.FromAgent(Codex, "c1", User, "source", "See shot.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment, err := s.AddComment(room.ID, "region", Selection{
+		MessageID: msg.ID, Quote: "corner", Text: "before", TargetKind: "image",
+		TargetPath: "shot.png", TargetMeta: `{"x":0.2,"y":0.1,"w":0.3,"h":0.4}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(key string) Message {
+		t.Helper()
+		m, err := s.FromUserWithComments(room.ID, Codex, key, "", nil, []int64{comment.ID})
+		if err != nil || len(m.Batch) != 1 {
+			t.Fatalf("send: %+v %v", m, err)
+		}
+		return m
+	}
+	send("original")
+	revision := func() int64 {
+		t.Helper()
+		rooms, err := s.Rooms()
+		if err != nil || len(rooms) != 1 {
+			t.Fatal(rooms, err)
+		}
+		return rooms[0].Revision
+	}
+	before := revision()
+	for _, bad := range []string{"", "  \n", "a\x00b", strings.Repeat("🍏", 4001)} {
+		if _, err := s.UpdateComment(room.ID, comment.ID, bad); err == nil {
+			t.Fatal("accepted invalid comment")
+		}
+	}
+	if _, err := s.UpdateComment("other", comment.ID, "wrong room"); err != ErrMissing {
+		t.Fatal("foreign update", err)
+	}
+	if revision() != before {
+		t.Fatal("failed edits changed the revision")
+	}
+	want := comment
+	want.Text = strings.Repeat("🍏", 4000)
+	for range 2 {
+		got, err := s.UpdateComment(room.ID, comment.ID, "  "+want.Text+"\n")
+		if err != nil || got != want || revision() != before+1 {
+			t.Fatal("expected one in-place edit, including on retry", err)
+		}
+	}
+	history, err := s.History(room.ID, 0)
+	if err != nil || len(history) != 2 || len(history[0].Comments) != 1 || history[0].Comments[0] != want ||
+		len(history[1].Batch) != 1 || history[1].Batch[0] != comment {
+		t.Fatal("live comment or frozen snapshot mismatch", err)
+	}
+	if send("original").Batch[0] != comment || len(d.delivered) != 1 {
+		t.Fatal("edit changed an earlier delivery")
+	}
+	if send("updated").Batch[0] != want || len(d.delivered) != 2 || !strings.Contains(d.delivered[1], want.Text) {
+		t.Fatal("new delivery missed the edit")
+	}
+	if err := s.Archive(room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateComment(room.ID, comment.ID, "archived"); err != ErrMissing {
+		t.Fatal("archived update", err)
+	}
+}
+
 func TestCommentLifecycleAndBatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
 	d := &multiSessionDesktop{}

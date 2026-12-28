@@ -194,6 +194,7 @@ type Service struct {
 	mediaDir            string
 	thumbMu             *sync.Mutex
 	artifactReads       *artifactReadGate
+	previews            *previewRegistry
 	ArtifactReadTimeout time.Duration
 	ArtifactReadFile    func(string) ([]byte, error)
 	Home                string
@@ -415,6 +416,7 @@ func Open(path string, d Desktop) (*Service, error) {
 		mediaDir:      filepath.Join(absBase, "media"),
 		thumbMu:       new(sync.Mutex),
 		artifactReads: newArtifactReadGate(),
+		previews:      newPreviewRegistry(),
 		Home:          home,
 		Desktop:       d,
 	}, nil
@@ -1048,7 +1050,11 @@ func (s *Service) Archive(id string) error {
 	if _, err := tx.Exec("UPDATE room_members SET active=0 WHERE room_id=?", id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.RevokeRoomPreviews(id)
+	return nil
 }
 
 func (s *Service) Delete(id string) error {
@@ -1110,6 +1116,7 @@ func (s *Service) Delete(id string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.RevokeRoomPreviews(id)
 
 	s.thumbMu.Lock()
 	defer s.thumbMu.Unlock()

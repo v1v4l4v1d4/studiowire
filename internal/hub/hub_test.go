@@ -147,6 +147,14 @@ func TestRegistrationRoutingRevocation(t *testing.T) {
 	if got, _ := call(t, owner, root+"rooms/xx/answers", answers, 409); got != answers {
 		t.Fatal("answer body changed in transit")
 	}
+	update := root + "rooms/xx/comments/update"
+	const edit = `{"id":8,"text":"改到下一行\n🍏"}`
+	call(t, other, update, edit, 404)
+	call(t, browser(), update, edit, 401)
+	call(t, owner, update, "", 404)
+	if got, _ := call(t, owner, update, edit, 409); got != edit {
+		t.Fatal("comment changed in transit")
+	}
 	large := strings.Repeat("payload\x00", 180000)
 	if got, _ := call(t, owner, root+"rooms/xx/messages", large, 409); got != large {
 		t.Fatal("large binary body changed")
