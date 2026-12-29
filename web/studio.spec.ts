@@ -5457,6 +5457,25 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
     (route) => route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
   )
   await page.route('**/api/rooms/r-rail/seen', (route) => route.fulfill({ json: { ok: true } }))
+  await page.route('**/api/rooms/r-rail/comments', (route) => {
+    if (route.request().method() !== 'POST') return route.fulfill({ json: {} })
+    const body = route.request().postDataJSON()
+    const created = {
+      id: 904,
+      message_id: body.message_id,
+      from: 'user',
+      start: body.start,
+      end: body.end,
+      quote: body.quote,
+      line: 36,
+      last_line: 36,
+      text: body.text,
+      time: now,
+    }
+    messageComments.push(created)
+    messages[0] = { ...messages[0], comments: [...messageComments] }
+    return route.fulfill({ json: created })
+  })
   await page.route('**/api/rooms/r-rail/messages**', (route) => route.fulfill({ json: messages }))
   await page.route('**/api/rooms/r-rail/artifact**', (route) =>
     route.fulfill({
@@ -5635,27 +5654,74 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
   // Re-open comment rail and wheel directly OVER the right comment rail -> content scrolls (rail has NO independent scroll)!
   await pane.getByRole('button', { name: '3 条评论', exact: true }).click()
   await expect(sidebar).toBeVisible()
+  // Activate top comment #901 first (reproducing #1546: old top comment active before scrolling down to add a 4th comment!).
+  await sidebar.locator('.noteCard').first().click()
+  await expect(sidebar.locator('.noteCard').first()).toHaveClass(/active/)
+
   const dockedSideRect = (await sidebar.boundingBox())!
   await page.mouse.move(
     dockedSideRect.x + dockedSideRect.width / 2,
     dockedSideRect.y + dockedSideRect.height / 2,
   )
-  await page.mouse.wheel(0, 180)
+  await page.mouse.wheel(0, 260)
   await expect
     .poll(async () => pane.locator('.readerScroll').evaluate((el) => Math.round(el.scrollTop)))
-    .toBeGreaterThanOrEqual(150)
+    .toBeGreaterThanOrEqual(220)
   expect(
     await sidebar.locator('.noteListItems').evaluate((el) => ({
       overflow: getComputedStyle(el).overflow,
       scrollTop: el.scrollTop,
     })),
   ).toEqual({ overflow: 'hidden', scrollTop: 0 })
+
+  // Select text near the bottom of the scrolled message and click "评论":
+  // 1) Old top card #901 MUST lose .active immediately (only .noteDraftCard is .active);
+  // 2) .noteDraftCard MUST appear visible inside .noteSidebar horizontally aligned with the selected text;
+  // 3) Submitting the 4th comment MUST NOT scroll .readerScroll back to 0 (even after waiting 650ms for any smooth scroll),
+  //    MUST NOT inject a search input in the inline sidebar, and MUST keep the new 4th card .active and aligned!
+  const beforeDraftScrollTop = await pane
+    .locator('.readerScroll')
+    .evaluate((el) => Math.round(el.scrollTop))
+  expect(beforeDraftScrollTop).toBeGreaterThanOrEqual(220)
+  await pane.locator('.markdown').evaluate((rootEl) => {
+    const items = [...rootEl.querySelectorAll('li')]
+    const targetLi = items.find((li) => (li.textContent || '').includes('补充段落 18'))!
+    const range = document.createRange()
+    range.selectNodeContents(targetLi)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  await expect(pane.locator('.notePopover')).toBeVisible()
+  await pane.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+
+  const draftCard = sidebar.locator('.noteDraftCard')
+  await expect(draftCard).toBeVisible()
+  await expect(sidebar.locator('.noteCard.active')).toHaveCount(1)
+  await expect(draftCard).toHaveClass(/active/)
+  const draftBox = (await draftCard.boundingBox())!
+  const itemsBox = (await sidebar.locator('.noteListItems').boundingBox())!
+  expect(draftBox.y).toBeGreaterThanOrEqual(itemsBox.y)
+  expect(draftBox.y + draftBox.height).toBeLessThanOrEqual(itemsBox.y + itemsBox.height)
+
+  await draftCard.getByLabel('输入评论').fill('底部新增第 4 条评论后页面绝不跳回顶部')
+  await draftCard.getByLabel('输入评论').press('Enter')
+  await expect(draftCard).toHaveCount(0)
+  await expect(sidebar.locator('.noteCard')).toHaveCount(4)
+  await expect(sidebar.locator('input')).toHaveCount(0)
+  await page.waitForTimeout(650)
+  const afterSaveScrollTop = await pane
+    .locator('.readerScroll')
+    .evaluate((el) => Math.round(el.scrollTop))
+  expect(Math.abs(afterSaveScrollTop - beforeDraftScrollTop)).toBeLessThanOrEqual(2)
+  await expect(sidebar.locator('.noteCard').nth(3)).toHaveClass(/active/)
   await expect
     .poll(async () => {
-      const markBox = await pane.locator('mark[data-notes~="901"]').first().boundingBox()
-      const cardBox = await sidebar.locator('.noteCard').first().boundingBox()
-      if (!markBox || !cardBox) return 999
-      return Math.abs(cardBox.y - markBox.y)
+      const m4 = await pane.locator('mark[data-notes~="904"]').first().boundingBox()
+      const c4 = await sidebar.locator('.noteCard').nth(3).boundingBox()
+      if (!m4 || !c4) return 999
+      return Math.abs(c4.y - m4.y)
     })
     .toBeLessThanOrEqual(6)
 

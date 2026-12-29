@@ -979,7 +979,7 @@ export function NoteList({
   ) : null
   const content = (
     <>
-      {(notes.length > 3 || query) && (
+      {!inline && (notes.length > 3 || query) && (
         <input
           placeholder={t('search_comments')}
           value={query}
@@ -1785,20 +1785,24 @@ export function Reader({
     ro.observe(stageEl)
     return () => ro.disconnect()
   }, [showSidebar, raw, m.body, marks, Boolean(writing)])
-  const readerSpatialLayout = useMemo<NoteSpatialLayout>(
-    () => ({
+  const readerSpatialLayout = useMemo<NoteSpatialLayout>(() => {
+    let draftAnchor = readerSpatial.draftAnchor
+    if (writing && draftAnchor === undefined && scrollRef.current) {
+      const sr = scrollRef.current.getBoundingClientRect()
+      draftAnchor = Math.max(0, Math.round(writing.anchor.top - sr.top + scrollRef.current.scrollTop))
+    }
+    return {
       getStageEl: () => scrollRef.current,
       getScrollTop: () => scrollRef.current?.scrollTop ?? 0,
       onWheelStage: (dx, dy) => {
         scrollRef.current?.scrollBy({ left: dx, top: dy })
       },
       anchors: readerSpatial.anchors,
-      draftAnchor: readerSpatial.draftAnchor,
+      draftAnchor,
       stageScrollHeight: readerSpatial.scrollHeight,
       syncRef: railScrollSyncRef,
-    }),
-    [readerSpatial],
-  )
+    }
+  }, [readerSpatial, writing])
   function revealReaderNote(id: number, cardHeight?: number, forceCenter = false) {
     requestAnimationFrame(() => {
       const stageEl = scrollRef.current
@@ -1887,10 +1891,17 @@ export function Reader({
         text: value.trim(),
         key,
       })
+      const savedTop = scrollRef.current?.scrollTop ?? null
       rememberScroll()
       update([...(m.comments ?? []).filter((x) => x.id !== note.id), note])
       queue(note)
+      setActiveNoteId(note.id)
       cancel()
+      if (savedTop !== null) {
+        requestAnimationFrame(() => {
+          if (scrollRef.current) scrollRef.current.scrollTop = savedTop
+        })
+      }
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -2039,7 +2050,7 @@ export function Reader({
             inline
             title={t('comments_panel')}
             notes={orderedMessageNotes}
-            activeId={activeNoteId}
+            activeId={writing ? undefined : activeNoteId}
             onSelect={selectSidebarNote}
             focusY={sidebarFocusY}
             close={() => setSidebarOpen(false)}
@@ -2082,6 +2093,7 @@ export function Reader({
           onStartComment={() => {
             if (selected) {
               rememberScroll()
+              setActiveNoteId(undefined)
               setWriting(selected)
               setValue('')
               if (wide) {
