@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
-	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/link"
+	"github.com/v1v4l4v1d4/studiowire/internal/webassets"
 	_ "modernc.org/sqlite"
 )
 
@@ -193,14 +193,8 @@ func (h *Hub) Handler() http.Handler {
 	})
 }
 func (h *Hub) static(w http.ResponseWriter, r *http.Request) {
-	p := strings.TrimPrefix(r.URL.Path, "/")
-	if p == "" {
-		p = "index.html"
-	} else if !strings.HasPrefix(p, "assets/") && p != "artifact-frame.html" {
-		http.NotFound(w, r)
-		return
-	}
-	if h.Assets == nil {
+	p, kind := webassets.Resolve(r.URL.Path)
+	if p == "" || h.Assets == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -217,7 +211,7 @@ func (h *Hub) static(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'unsafe-inline' 'unsafe-eval' data: blob: https: http:; frame-ancestors 'self'")
 		}
 	}
-	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(p)))
+	w.Header().Set("Content-Type", kind)
 	w.Write(data)
 }
 func (h *Hub) enroll(w http.ResponseWriter, r *http.Request, email string) {

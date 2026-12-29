@@ -18,6 +18,8 @@ Web 跟随浏览器首选语言，Android 跟随系统首选语言。中文环�
    `studiowire up` 会自动配置本机已安装的客户端（Codex、Antigravity、DSH），启动 `launchd` 后台服务，并打开浏览器引导接入[托管控制台](https://console.sophist.dev/)（也可在控制台点击「添加节点」复制带 `--token` 的静默接入命令，用 `--hub` 指向[自建 Hub](cmd/studiowire-hub/README.md)，或加 `--local` 仅开启[本地工作室](http://localhost:12307/)）。接入前请阅读[隐私政策](https://sophist.dev/privacy/)。
 2. 在网页或 [Android 应用](android/README.md) 登录同一账号，展开侧栏并点击节点名即可切换设备。随时可通过 `studiowire status` 查看运行状态。
 
+在 iPad 上用 Chrome 或 Safari 打开[控制台](https://console.sophist.dev/)，点「分享 → 添加到主屏幕」。如果有「作为 Web App 打开」选项，保持开启，从主屏幕启动时就会隐藏浏览器标签栏。
+
 ### 向 Codex 当前回合追加消息（macOS）
 
 等任务完成后，用 ⌘Q 完全退出 ChatGPT，再运行 `studiowire codex`。每次完全退出后都用这条命令启动。执行 `studiowire status` 查看 Codex 一行。

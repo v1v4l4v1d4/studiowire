@@ -18,6 +18,8 @@ The web app follows the browser's primary language. Android follows the device l
    `studiowire up` configures detected desktop agents (Codex, Antigravity, DSH), starts the background `launchd` service, and opens your browser to connect your Mac to [console.sophist.dev](https://console.sophist.dev/) (or pass `--token <code >` from **Add node**, `--hub <url>` for a self-hosted Hub, or `--local` for local-only mode at [http://localhost:12307/](http://localhost:12307/)). See the [privacy policy](https://sophist.dev/privacy/) before connecting a node.
 2. Sign in with the same account on the web or in the [Android app](android/README.md). Open the sidebar and select the node name to switch machines. Check local status anytime with `studiowire status`.
 
+On iPad, open [the console](https://console.sophist.dev/) in Chrome or Safari and choose **Share → Add to Home Screen**. If you see **Open as Web App**, leave it on to launch StudioWire without browser tabs.
+
 ### Steer a running Codex turn on macOS
 
 After your work finishes, quit ChatGPT with ⌘Q and run `studiowire codex`. Use this command each time you start the app after quitting. Check the Codex line in `studiowire status`.

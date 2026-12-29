@@ -10,9 +10,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"mime"
 	"net"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +20,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/route"
 	"github.com/v1v4l4v1d4/studiowire/internal/i18n"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
+	"github.com/v1v4l4v1d4/studiowire/internal/webassets"
 )
 
 //go:embed static
@@ -110,9 +109,12 @@ func HTTP(addr, key string, s *studio.Service) *server.Hertz {
 	})
 	registerPreview(h, s)
 	registerAPI(h.Group("/api", auth.requireAccess), s)
-	h.GET("/", static)
+	for p := range webassets.RootPaths() {
+		h.GET(p, static)
+		h.HEAD(p, static)
+	}
 	h.GET("/assets/*file", static)
-	h.GET("/artifact-frame.html", static)
+	h.HEAD("/assets/*file", static)
 	return h
 }
 
@@ -457,21 +459,18 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 }
 
 func static(_ context.Context, c *app.RequestContext) {
-	p := string(c.Path())
-	if p == "/" {
-		p = "/index.html"
-	}
-	if strings.Contains(p, "..") {
+	p, kind := webassets.Resolve(string(c.Path()))
+	if p == "" {
 		c.AbortWithStatus(404)
 		return
 	}
-	data, err := web.ReadFile("static/dist" + p)
+	data, err := web.ReadFile("static/dist/" + p)
 	if err != nil {
 		c.AbortWithStatus(404)
 		return
 	}
-	if p == "/artifact-frame.html" {
+	if p == "artifact-frame.html" {
 		c.Header("Content-Security-Policy", artifactFrameCSP)
 	}
-	c.Data(200, mime.TypeByExtension(path.Ext(p)), data)
+	c.Data(200, kind, data)
 }
