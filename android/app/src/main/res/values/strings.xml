@@ -92,6 +92,8 @@
     <string name="nothing_found">No matching projects or sessions</string>
     <string name="offline_dot">○ Offline</string>
     <string name="online_dot">● Online</string>
+    <string name="node_offline">Offline</string>
+    <string name="node_online">Online</string>
     <string name="open_reader">Read message in full screen</string>
     <string name="optional_name">Studio name (optional)</string>
     <string name="partial_delivery">Some deliveries failed. Your comments are still attached. Check delivery details before retrying.</string>

@@ -174,7 +174,7 @@ internal sealed interface InspectorEntry {
 
 @Composable
 fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit, edit: () -> Unit,
-         otherStatus: RoomStatus?, archive: () -> Unit, refresh: () -> Unit, afterAction: () -> Unit, modifier: Modifier = Modifier,
+         otherStatus: RoomStatus?, refresh: () -> Unit, afterAction: () -> Unit, modifier: Modifier = Modifier,
          onPinsChanged: (Room) -> Unit = {}, pendingPin: Pin? = null, onPinHandled: () -> Unit = {}) {
     val context = LocalContext.current
     var mine by rememberSaveable { mutableStateOf(false) }
@@ -295,7 +295,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                     }
                 }
                 Column(Modifier.align(Alignment.TopEnd), horizontalAlignment = Alignment.End) {
-                    Header(room, otherStatus, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive) { agent ->
+                    Header(room, otherStatus, mine, { mine = it }, { focus.clearFocus(); menu() }, edit) { agent ->
                         draft.insert(agent)
                         keyboard?.show()
                     }
@@ -535,7 +535,7 @@ private fun AgentStatusOrb(agent: String, state: String, detail: String, onPick:
 
 @Composable
 private fun Header(room: Room, otherStatus: RoomStatus?, mine: Boolean, filter: (Boolean) -> Unit, menu: () -> Unit, edit: () -> Unit,
-                   archive: () -> Unit, onMention: (String) -> Unit) {
+                   onMention: (String) -> Unit) {
     var dropdown by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
         1f to Color.Transparent)).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -543,13 +543,6 @@ private fun Header(room: Room, otherStatus: RoomStatus?, mine: Boolean, filter: 
             IconButton(menu) {
                 WireIcon(R.drawable.ic_menu, stringResource(R.string.studio_list), tint = Ink)
             }
-            val unread = otherStatus?.signal == RoomSignal.Unread
-            RoomBadge(
-                otherStatus,
-                Modifier.align(Alignment.TopEnd)
-                    .padding(top = if (unread) 8.dp else 5.dp, end = if (unread) 7.dp else 4.dp),
-                small = true
-            )
         }
         // Messages scroll behind the translucent title. Keep taps from reaching them.
         Row(Modifier.weight(1f).heightIn(min = 48.dp).pointerInput(Unit) { detectTapGestures() }
@@ -600,16 +593,8 @@ private fun Header(room: Room, otherStatus: RoomStatus?, mine: Boolean, filter: 
                     onClick = { filter(value); dropdown = "" })
             }
         }
-        Box {
-            IconButton({ dropdown = "more" }) {
-                WireIcon(R.drawable.ic_ellipsis, stringResource(R.string.more_actions), tint = Ink)
-            }
-            DropdownMenu(dropdown == "more", { dropdown = "" }, containerColor = Color.White) {
-                DropdownMenuItem(text = { Text(if (room.archived) stringResource(R.string.studio_info) else stringResource(R.string.manage)) },
-                    onClick = { dropdown = ""; edit() })
-                DropdownMenuItem(text = { Text(if (room.archived) stringResource(R.string.delete_forever) else stringResource(R.string.archive_studio), color = Red) },
-                    onClick = { dropdown = ""; archive() })
-            }
+        IconButton(edit) {
+            WireIcon(R.drawable.ic_ellipsis, stringResource(if (room.archived) R.string.studio_info else R.string.manage_studio), tint = Ink)
         }
     }
 }

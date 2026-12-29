@@ -26,7 +26,8 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
-                 onPinsChanged: (Room) -> Unit, openPin: (Pin) -> Unit, saved: (Room) -> Unit) {
+                 onPinsChanged: (Room) -> Unit, openPin: (Pin) -> Unit,
+                 onArchive: (() -> Unit)? = null, saved: (Room) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val current = rooms.firstOrNull { it.id == old?.id } ?: old
@@ -47,15 +48,24 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
     LaunchedEffect(retry) {
         if (!readOnly) try { error = ""; catalog = api.catalog() } catch (e: Exception) { error = e.notice(context) }
     }
+    fun saveRoom() {
+        saving = true
+        scope.launch {
+            try {
+                saved(api.save(old, name, selection, if (creating) prompt else ""))
+            } catch (e: Exception) { error = e.notice(context) } finally { saving = false }
+        }
+    }
     FullscreenDialog(close, enabled = !saving) {
         Column(Modifier.screen(Paper).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(when { old == null -> stringResource(R.string.create_studio); readOnly -> stringResource(R.string.studio_info); else -> stringResource(R.string.manage_studio) },
-                    Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                IconButton(close, enabled = !saving) { WireIcon(R.drawable.ic_x, stringResource(R.string.dismiss)) }
+                OutlinedTextField(name, { name = it }, Modifier.weight(1f), enabled = !saving && !readOnly,
+                    label = { Text(if (old == null) stringResource(R.string.optional_name) else stringResource(R.string.studio_name)) },
+                    singleLine = true, shape = round)
+                IconButton(close, enabled = !saving, modifier = Modifier.padding(top = 6.dp)) {
+                    WireIcon(R.drawable.ic_x, stringResource(R.string.dismiss))
+                }
             }
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), enabled = !saving && !readOnly,
-                label = { Text(if (old == null) stringResource(R.string.optional_name) else stringResource(R.string.studio_name)) }, singleLine = true, shape = round)
             MemberPanel(current, pinsTab, !saving, { pinsTab = it }) {
                 if (current != null && pinsTab) {
                     ManagePins(current, saving, openPin, Modifier.weight(1f)) { mutation ->
@@ -122,17 +132,32 @@ fun MemberEditor(api: Hub.Api, old: Room?, rooms: List<Room>, close: () -> Unit,
                 }
                 if (creating) OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), enabled = !saving,
                     maxLines = 3, shape = round, label = { Text(stringResource(R.string.initial_mobile)) })
-                if (!readOnly) Button({
-                    saving = true
-                    scope.launch {
-                        try {
-                            saved(api.save(old, name, selection, if (creating) prompt else ""))
-                        } catch (e: Exception) { error = e.notice(context) } finally { saving = false }
-                    }
-                }, enabled = !saving && selection.isNotEmpty() && (old == null || name.isNotBlank()),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = if (current == null) 10.dp else 0.dp).height(48.dp), shape = round, border = stroke,
+            }
+            if (old == null) {
+                Button({ saveRoom() }, enabled = !saving && selection.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).height(48.dp), shape = round, border = stroke,
                     colors = ButtonDefaults.buttonColors(containerColor = Sun, contentColor = Ink)) {
-                    Text(when { saving -> stringResource(R.string.saving_changes); old == null -> stringResource(R.string.create_studio); else -> stringResource(R.string.save_changes) }, fontWeight = FontWeight.Bold)
+                    Text(if (saving) stringResource(R.string.saving_changes) else stringResource(R.string.create_studio), fontWeight = FontWeight.Bold)
+                }
+            } else Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onArchive != null) {
+                    val danger = readOnly
+                    val tint = if (danger) Red else Muted
+                    TextButton({ onArchive() }, enabled = !saving,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = tint)) {
+                        WireIcon(if (danger) R.drawable.ic_trash2 else R.drawable.ic_archive, null, 18, tint)
+                        Text(stringResource(if (danger) R.string.delete_forever else R.string.archive_studio),
+                            Modifier.padding(start = 6.dp), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+                if (!readOnly) Button({ saveRoom() }, enabled = !saving && selection.isNotEmpty() && name.isNotBlank(),
+                    modifier = Modifier.weight(1f).height(48.dp), shape = round, border = stroke,
+                    colors = ButtonDefaults.buttonColors(containerColor = Sun, contentColor = Ink),
+                    contentPadding = PaddingValues(horizontal = 14.dp)) {
+                    Text(if (saving) stringResource(R.string.saving_changes) else stringResource(R.string.save_changes),
+                        fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }

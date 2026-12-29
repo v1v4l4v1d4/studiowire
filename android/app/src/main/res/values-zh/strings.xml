@@ -92,6 +92,8 @@
     <string name="nothing_found">没有匹配的项目或会话</string>
     <string name="offline_dot">○ 离线</string>
     <string name="online_dot">● 在线</string>
+    <string name="node_offline">离线</string>
+    <string name="node_online">在线</string>
     <string name="open_reader">全屏查看消息</string>
     <string name="optional_name">工作室名称（可选）</string>
     <string name="partial_delivery">有收件人投递失败，已保留评论附件。请核对投递详情后重试。</string>

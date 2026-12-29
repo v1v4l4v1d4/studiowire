@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.PersistableBundle
 import android.os.SystemClock
@@ -31,17 +30,17 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -138,8 +137,6 @@ private fun BrandLine(title: String, end: @Composable () -> Unit) {
 fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -> Unit,
            refresh: () -> Unit, logout: () -> Unit, error: String) {
     val context = LocalContext.current
-    val isZh = LocalConfiguration.current.locales[0].language.startsWith("zh", ignoreCase = true)
-    val docsUrl = if (isZh) "https://sophist.dev/docs/?lang=zh" else "https://sophist.dev/docs/?lang=en"
     val prefs = remember { context.getSharedPreferences("studio", Context.MODE_PRIVATE) }
     val prefix = hub.origin + "/" + account.email + "/"
     var selected by rememberSaveable { mutableStateOf(prefs.getString(prefix + "node", "").orEmpty()) }
@@ -248,28 +245,31 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
             }
             Text(account.email, color = Muted, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                account.nodes.forEach { n ->
+                    Row(Modifier.panel(if (n == node) Lilac else Color.White, 12, false)
+                        .clickable { select(n) }.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(n.name, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(6.dp))
+                        val statusLabel = stringResource(if (n.online) R.string.node_online else R.string.node_offline)
+                        Box(Modifier.size(8.dp).background(if (n.online) Green else Muted.copy(alpha = .45f), CircleShape)
+                            .clearAndSetSemantics { contentDescription = statusLabel })
+                    }
+                }
+                AddNodeButton(hub)
+            }
+            FlowRow(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.studios), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ refresh(); reload++ }) { WireIcon(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) }
+                    if (node?.online == true) CreateButton { editor(null) }
+                }
+            }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 18.dp)) {
-                item {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        account.nodes.forEach { n ->
-                            Row(Modifier.panel(if (n == node) Lilac else Color.White, 14, false)
-                                .clickable { select(n) }.padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text(n.name, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(12.dp))
-                                Online(n)
-                            }
-                        }
-                        AddNodeButton(hub)
-                    }
-                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween,
-                        itemVerticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.studios), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton({ refresh(); reload++ }) { WireIcon(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) }
-                            if (node?.online == true) CreateButton { editor(null) }
-                        }
-                    }
+                if (notice.isNotEmpty() || (node != null && rooms == null) || list.isEmpty()) item("state") {
                     if (notice.isNotEmpty()) Text(notice, color = Red)
                     else if (node != null && rooms == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else if (list.isEmpty()) Text(if (node == null) stringResource(R.string.no_nodes_yet) else stringResource(R.string.no_studios), color = Muted)
@@ -284,7 +284,7 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
             otherStatus = list.filterNot { it.id == room.id }.mapNotNull { it.status(read[it.id] ?: 0L) }
                 .minByOrNull { it.signal },
             menu = { drawer = true }, edit = { editor(room) },
-            archive = { confirm = room }, refresh = { reload++ }, afterAction = ::afterAction)
+            refresh = { reload++ }, afterAction = ::afterAction)
     }
     if (drawer && node != null) {
         val slide = rememberBackMotion { drawer = false }
@@ -311,21 +311,7 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
             NodeSwitcher(account.nodes, node, ::select, openConsole = {
                 drawer = false
                 console = true
-            }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-            Text(
-                text = stringResource(R.string.guide) + " ↗",
-                color = Muted,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 6.dp, bottom = 10.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable {
-                        drawer = false
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, docsUrl.toUri())) }
-                    }
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
+            }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp))
         }
     }
     if (console) FullscreenDialog({ console = false }) {
@@ -335,6 +321,7 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
     if (editing) MemberEditor(api, editTarget, list, { editing = false },
         onPinsChanged = ::applyPins,
         openPin = { pin -> editing = false; pendingPin = pin },
+        onArchive = editTarget?.let { target -> { confirm = target } },
     ) { saved ->
         val latest = rooms?.list.orEmpty()
         val prior = latest.firstOrNull { it.id == saved.id }
@@ -350,6 +337,7 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
         Confirm(stringResource(R.string.confirm_action, action, r.name), if (r.archived) stringResource(R.string.irreversible) else stringResource(R.string.archive_help),
             action, { confirm = null }) {
             confirm = null
+            editing = false
             scope.launch {
                 try {
                     api.archiveOrDelete(r)
@@ -513,16 +501,17 @@ private fun AddNodeButton(hub: Hub) {
     val scope = rememberCoroutineScope()
     var command by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    Row(Modifier.panel(Color.White, 14, false).clickable(enabled = !busy) {
+    Row(Modifier.panel(Color.White, 12, false).clickable(enabled = !busy) {
             busy = true
             scope.launch {
                 try { command = hub.enroll() }
                 catch (e: Exception) { Toast.makeText(context, e.notice(context), Toast.LENGTH_LONG).show() }
                 finally { busy = false }
             }
-        }.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!busy) WireIcon(R.drawable.ic_plus, size = 17, tint = Muted)
-        Text(if (busy) stringResource(R.string.generating) else stringResource(R.string.add_node), Modifier.padding(start = 4.dp), color = Muted)
+        }.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!busy) WireIcon(R.drawable.ic_plus, size = 16, tint = Muted)
+        Text(if (busy) stringResource(R.string.generating) else stringResource(R.string.add_node),
+            Modifier.padding(start = 4.dp), color = Muted, fontSize = 13.5.sp)
     }
     if (command.isNotEmpty()) AlertDialog({ command = "" }, title = { Text(stringResource(R.string.add_node)) },
         text = { Column {

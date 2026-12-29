@@ -67,167 +67,217 @@ class ViewerBehaviorTest {
         server.close()
     }
 
+    private fun saveDeviceScreenshot(name: String) {
+        rule.waitForIdle()
+        val dir = File(rule.activity.getExternalFilesDir(null), "studio-ui-qa").apply { mkdirs() }
+        val bitmap = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .uiAutomation.takeScreenshot()
+        assertNotNull("Expected emulator screenshot for $name", bitmap)
+        File(dir, name).outputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+    }
+
     @Test
-    fun headerMenuBadgesRenderCompleteOutsideIconButtonClip() {
+    fun headerMenuNeverShowsBackgroundRoomStatusBadges() {
         val context = rule.activity
         val api = Hub(context, server.origin).Api("node-1", ImageCache())
-        var status by mutableStateOf<RoomStatus?>(RoomStatus(RoomSignal.Unread))
+        var status by mutableStateOf<RoomStatus?>(RoomStatus(RoomSignal.Working))
         var menuTaps by mutableIntStateOf(0)
         rule.setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Paper, onBackground = Ink)) {
                 Chat(
                     room = server.room,
                     api = api,
-                    id = "menu-badge-regression",
+                    id = "menu-no-badge-regression",
                     notice = "",
                     menu = { menuTaps++ },
                     edit = {},
                     otherStatus = status,
-                    archive = {},
                     refresh = {},
                     afterAction = {},
                 )
             }
         }
-
         val menuLabel = context.getString(R.string.studio_list)
         val menu = rule.onNodeWithContentDescription(menuLabel).assertIsDisplayed()
-        val screenshots = File(context.getExternalFilesDir(null), "menu-badge-qa").apply { mkdirs() }
-        fun save(name: String, image: androidx.compose.ui.graphics.ImageBitmap) {
-            File(screenshots, name).outputStream().use { out ->
-                image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, out)
-            }
-        }
-        fun coloredBounds(pixels: PixelMap, label: String, predicate: (androidx.compose.ui.graphics.Color) -> Boolean): IntArray {
-            var minX = pixels.width
-            var minY = pixels.height
-            var maxX = -1
-            var maxY = -1
-            var count = 0
-            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
-                if (predicate(pixels[x, y])) {
-                    minX = minOf(minX, x)
-                    minY = minOf(minY, y)
-                    maxX = maxOf(maxX, x)
-                    maxY = maxOf(maxY, y)
-                    count++
-                }
-            }
-            assertTrue("$label has no matching pixels in ${pixels.width}x${pixels.height}", count > 0)
-            return intArrayOf(minX, minY, maxX, maxY, count)
-        }
-        fun assertCompleteDisc(label: String, pixels: PixelMap, bounds: IntArray) {
-            val (minX, minY, maxX, maxY, count) = bounds
-            val left = minX
-            val right = pixels.width - 1 - maxX
-            val top = minY
-            val bottom = pixels.height - 1 - maxY
-            val spanX = maxX - minX + 1
-            val spanY = maxY - minY + 1
-            assertTrue(
-                "$label clipped: image=${pixels.width}x${pixels.height} span=${spanX}x$spanY " +
-                    "margins L=$left R=$right T=$top B=$bottom coloredPixels=$count",
-                spanX >= pixels.width - 2 && spanY >= pixels.height - 2 &&
-                    abs(left - right) <= 2 && abs(top - bottom) <= 2,
-            )
-        }
-        fun assertUnbrokenArc(
-            label: String,
-            pixels: PixelMap,
-            predicate: (androidx.compose.ui.graphics.Color) -> Boolean,
-        ) {
-            val cx = (pixels.width - 1) / 2f
-            val cy = (pixels.height - 1) / 2f
-            val radius = minOf(pixels.width, pixels.height) / 2f - 2.5f
-            assertTrue("$label capture too small: ${pixels.width}x${pixels.height}", radius > 3f)
-            for (step in 0 until 24) {
-                val angle = Math.toRadians(step * 15.0)
-                val x = (cx + cos(angle).toFloat() * radius).roundToInt()
-                val y = (cy + sin(angle).toFloat() * radius).roundToInt()
-                val pixel = pixels[x.coerceIn(0, pixels.width - 1), y.coerceIn(0, pixels.height - 1)]
-                assertTrue(
-                    "$label arc missing at ${step * 15}°: image=${pixels.width}x${pixels.height} " +
-                        "pixel=($x,$y) rgba=${pixel.red},${pixel.green},${pixel.blue},${pixel.alpha}",
-                    predicate(pixel),
-                )
-            }
-        }
-
-        // 1) Unread green dot: the old placement inside IconButton clipped its upper-right arc.
-        val unreadLabel = context.getString(R.string.room_unread)
-        val unreadNode = rule.onNodeWithContentDescription(unreadLabel, useUnmergedTree = true).assertExists()
-        rule.waitForIdle()
-        val unreadBounds = unreadNode.fetchSemanticsNode().boundsInRoot
-        val unreadImage = unreadNode.captureToImage()
-        save("badge-unread.png", unreadImage)
-        save("header-menu-unread.png", rule.onRoot().captureToImage())
-        val unreadPixels = unreadImage.toPixelMap()
-        val green = coloredBounds(unreadPixels, "unread") {
-            it.green > 0.45f && it.green > it.red * 1.7f && it.green > it.blue * 1.25f
-        }
-        assertCompleteDisc("unread green dot", unreadPixels, green)
-        assertUnbrokenArc("unread green dot", unreadPixels) {
-            it.green > 0.45f && it.green > it.red * 1.7f && it.green > it.blue * 1.25f
-        }
-
-        val menuBounds = menu.fetchSemanticsNode().boundsInRoot
-
-        // 2) Question badge: the complete gold circle and its "?" glyph must survive.
-        rule.runOnUiThread { status = RoomStatus(RoomSignal.Question) }
-        val questionLabel = context.getString(R.string.room_question)
-        rule.waitUntil(5_000) {
-            rule.onAllNodesWithContentDescription(questionLabel, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        rule.waitForIdle()
-        val questionNode = rule.onNodeWithContentDescription(questionLabel, useUnmergedTree = true).assertExists()
-        val questionBounds = questionNode.fetchSemanticsNode().boundsInRoot
-        val questionImage = questionNode.captureToImage()
-        save("badge-question.png", questionImage)
-        save("header-menu-question.png", rule.onRoot().captureToImage())
-        val questionPixels = questionImage.toPixelMap()
-        val gold = coloredBounds(questionPixels, "question badge") {
-            it.red > 0.65f && it.green > 0.45f && it.blue < 0.75f && it.red > it.blue * 1.35f
-        }
-        assertCompleteDisc("question badge", questionPixels, gold)
-        assertUnbrokenArc("question badge", questionPixels) {
-            it.red > 0.65f && it.green > 0.45f && it.blue < 0.75f && it.red > it.blue * 1.35f
-        }
-        val glyph = coloredBounds(questionPixels, "question glyph") {
-            it.red < 0.4f && it.green < 0.4f && it.blue < 0.45f
-        }
-        assertTrue("Question glyph is missing or clipped", glyph[4] > 3)
-
-        // 3) Both badges stay fully inside the unclipped 48dp host, tucked into the menu icon's top-right.
-        val density = rule.density.density
         val host = rule.onNodeWithTag("headerMenuBadgeHost", useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot
-        assertEquals("menu badge host width", 48f, host.width / density, 0.8f)
-        assertEquals("menu badge host height", 48f, host.height / density, 0.8f)
-        for ((label, bounds, topDp, endDp) in listOf(
-            listOf(unreadLabel, unreadBounds, 8f, 7f),
-            listOf(questionLabel, questionBounds, 5f, 4f),
+        val density = rule.density.density
+        val hostBounds = host.fetchSemanticsNode().boundsInRoot
+        assertEquals("menu host width", 48f, hostBounds.width / density, 0.8f)
+        assertEquals("menu host height", 48f, hostBounds.height / density, 0.8f)
+        for ((signal, descriptionRes) in listOf(
+            RoomSignal.Working to R.string.room_working,
+            RoomSignal.Unread to R.string.room_unread,
+            RoomSignal.Question to R.string.room_question,
+            RoomSignal.Error to R.string.status_error,
+            RoomSignal.Delivery to R.string.room_delivery,
         )) {
-            val rect = bounds as androidx.compose.ui.geometry.Rect
-            assertTrue("$label must stay inside 48dp host: $rect vs $host",
-                rect.left >= host.left - 0.5f && rect.top >= host.top - 0.5f &&
-                    rect.right <= host.right + 0.5f && rect.bottom <= host.bottom + 0.5f)
-            assertEquals("$label top inset", topDp as Float, (rect.top - host.top) / density, 1.4f)
-            assertEquals("$label end inset", endDp as Float, (host.right - rect.right) / density, 1.4f)
+            rule.runOnUiThread { status = RoomStatus(signal) }
+            rule.waitForIdle()
+            rule.onAllNodesWithContentDescription(context.getString(descriptionRes), useUnmergedTree = true)
+                .assertCountEquals(0)
+            val pixels = host.captureToImage().toPixelMap()
+            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                val c = pixels[x, y]
+                val orange = c.red > 0.7f && c.green > 0.25f && c.green < 0.7f && c.blue < 0.35f && c.alpha > 0.5f
+                val green = c.green > 0.45f && c.green > c.red * 1.7f && c.green > c.blue * 1.25f && c.alpha > 0.5f
+                val gold = c.red > 0.65f && c.green > 0.45f && c.blue < 0.75f && c.red > c.blue * 1.35f && c.alpha > 0.5f
+                val red = c.red > 0.65f && c.green < 0.35f && c.blue < 0.4f && c.alpha > 0.5f
+                assertTrue("Header menu must not paint a $signal badge pixel at ($x,$y)", !orange && !green && !gold && !red)
+            }
+        }
+        menu.performClick()
+        rule.waitForIdle()
+        assertEquals("Menu stays clickable without a background badge", 1, menuTaps)
+    }
+
+    @Test
+    fun ellipsisOpensManagePanelDirectlyAndDrawerHasNoGuide() {
+        val context = rule.activity
+        val hub = Hub(context, server.origin)
+        val account = Account("reader@example.com", listOf(Node("node-1", "test", true)), false)
+        rule.setContent {
+            MaterialTheme { Studio(hub, account, HubProfile(server.origin), {}, {}, {}, "") }
+        }
+        rule.waitUntil(5_000) { server.roomRequests.isNotEmpty() }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(server.room.name).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        rule.onAllNodesWithText(server.room.name).onFirst().performClick()
+        val menuLabel = context.getString(R.string.studio_list)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithContentDescription(menuLabel).fetchSemanticsNodes().isNotEmpty()
         }
 
-        // 4) Touch on top of the unread dot must still reach the menu IconButton below it.
-        rule.runOnUiThread { status = RoomStatus(RoomSignal.Unread) }
+        // 1) Drawer bottom must no longer show the guide link.
+        rule.onNodeWithContentDescription(menuLabel).performClick()
+        val closeDrawer = context.getString(R.string.collapse_drawer)
         rule.waitUntil(5_000) {
-            rule.onAllNodesWithContentDescription(unreadLabel, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithContentDescription(closeDrawer).fetchSemanticsNodes().isNotEmpty()
         }
         rule.waitForIdle()
-        val tapX = unreadBounds.center.x - menuBounds.left
-        val tapY = unreadBounds.center.y - menuBounds.top
-        menu.performTouchInput { click(Offset(tapX, tapY)) }
+        rule.onAllNodesWithText(context.getString(R.string.guide), substring = true).assertCountEquals(0)
+        rule.onAllNodesWithContentDescription(context.getString(R.string.switch_node)).fetchSemanticsNodes()
+        saveDeviceScreenshot("drawer-bottom.png")
+        rule.onNodeWithContentDescription(closeDrawer).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithContentDescription(closeDrawer).fetchSemanticsNodes().isEmpty()
+        }
+
+        // 2) The top-right ellipsis opens the management panel immediately, with no secondary menu.
+        val manageLabel = context.getString(R.string.manage_studio)
+        rule.onNodeWithContentDescription(manageLabel).performClick()
+        val studioNameLabel = context.getString(R.string.studio_name)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(studioNameLabel).fetchSemanticsNodes().isNotEmpty()
+        }
         rule.waitForIdle()
-        assertEquals("Tapping the unread dot must trigger the menu button", 1, menuTaps)
+        rule.onAllNodesWithText(manageLabel).assertCountEquals(0)
+        val nameInput = rule.onNode(hasSetTextAction() and hasText(server.room.name))
+        nameInput.assertIsDisplayed()
+        val archiveLabel = context.getString(R.string.archive_studio)
+        val saveLabel = context.getString(R.string.save_changes)
+        val archiveButton = rule.onNode(hasText(archiveLabel) and hasClickAction())
+        val saveButton = rule.onNode(hasText(saveLabel) and hasClickAction())
+        archiveButton.assertIsDisplayed()
+        saveButton.assertIsDisplayed()
+        val density = rule.density.density
+        val archiveBox = archiveButton.fetchSemanticsNode().boundsInRoot
+        val saveBox = saveButton.fetchSemanticsNode().boundsInRoot
+        assertTrue("Archive should sit to the left of Save in one row",
+            archiveBox.left < saveBox.left && abs(archiveBox.center.y - saveBox.center.y) < 12f * density)
+        saveDeviceScreenshot("manage-panel.png")
+
+        // Bottom actions remain visible and usable on the Pin tab as well.
+        rule.onNodeWithText(context.getString(R.string.pin)).performClick()
+        rule.waitForIdle()
+        archiveButton.assertIsDisplayed()
+        saveButton.assertIsDisplayed()
+
+        // 3) Edited name survives canceling the archive confirmation, then confirm closes the panel and archives.
+        val editedName = "重命名中的工作室"
+        nameInput.performTextReplacement(editedName)
+        rule.waitForIdle()
+        archiveButton.performClick()
+        val cancelLabel = context.getString(R.string.cancel)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(cancelLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        saveDeviceScreenshot("archive-confirm.png")
+        rule.onNodeWithText(cancelLabel).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(cancelLabel).fetchSemanticsNodes().isEmpty()
+        }
+        rule.waitForIdle()
+        assertTrue("Cancel must not call archive", server.archiveRequests.isEmpty())
+        rule.onNode(hasSetTextAction() and hasText(editedName)).assertIsDisplayed()
+        archiveButton.assertIsDisplayed()
+        saveButton.assertIsDisplayed()
+
+        archiveButton.performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(cancelLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(hasText(context.getString(R.string.archive)) and hasClickAction()).performClick()
+        rule.waitUntil(5_000) { server.archiveRequests.isNotEmpty() }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(studioNameLabel).fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(listOf("/rooms/room-1/archive"), server.archiveRequests.toList())
+    }
+
+    @Test
+    fun homeKeepsNodeBarAndStudiosHeaderFixedWhileListScrolls() {
+        server.extraRoomCount = 24
+        val context = rule.activity
+        val hub = Hub(context, server.origin)
+        val account = Account(
+            "reader@example.com",
+            listOf(Node("node-1", "mini4", true), Node("node-2", "air2", false)),
+            false,
+        )
+        rule.setContent {
+            MaterialTheme { Studio(hub, account, HubProfile(server.origin), {}, {}, {}, "") }
+        }
+        rule.waitUntil(5_000) { server.roomRequests.isNotEmpty() }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("滚动工作室 1").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+
+        // Home node chips show only name + colored dot; online/offline meaning stays in accessibility semantics.
+        rule.onAllNodesWithText(context.getString(R.string.online_dot), substring = true).assertCountEquals(0)
+        rule.onAllNodesWithText(context.getString(R.string.offline_dot), substring = true).assertCountEquals(0)
+        rule.onAllNodesWithContentDescription(context.getString(R.string.node_online), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onAllNodesWithContentDescription(context.getString(R.string.node_offline), useUnmergedTree = true)
+            .assertCountEquals(1)
+
+        val nodeChip = rule.onNodeWithText("mini4").assertIsDisplayed()
+        val studioTitle = rule.onNodeWithText(context.getString(R.string.studios)).assertIsDisplayed()
+        val createButton = rule.onNodeWithText(context.getString(R.string.create_studio)).assertIsDisplayed()
+        val refreshButton = rule.onNodeWithContentDescription(context.getString(R.string.refresh)).assertIsDisplayed()
+        fun boxOf(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot
+        val before = listOf(boxOf(nodeChip), boxOf(studioTitle), boxOf(createButton), boxOf(refreshButton))
+        saveDeviceScreenshot("home-top.png")
+
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(15)
+        rule.waitForIdle()
+        rule.onNodeWithText("滚动工作室 14").assertIsDisplayed()
+        val after = listOf(boxOf(nodeChip), boxOf(studioTitle), boxOf(createButton), boxOf(refreshButton))
+        for ((index, pair) in before.zip(after).withIndex()) {
+            assertEquals("Fixed header $index moved horizontally", pair.first.left, pair.second.left, 0.5f)
+            assertEquals("Fixed header $index moved vertically", pair.first.top, pair.second.top, 0.5f)
+            assertEquals("Fixed header $index changed height", pair.first.height, pair.second.height, 0.5f)
+        }
+        nodeChip.assertIsDisplayed()
+        studioTitle.assertIsDisplayed()
+        createButton.assertIsDisplayed()
+        refreshButton.assertIsDisplayed()
+        saveDeviceScreenshot("home-scrolled.png")
     }
 
     @Test
@@ -278,7 +328,7 @@ class ViewerBehaviorTest {
         var mount by mutableStateOf(0)
         rule.setContent {
             androidx.compose.runtime.key(mount) {
-                Chat(room, api, "pin-test", "", {}, {}, null, {}, {}, {}, onPinsChanged = { room = it })
+            Chat(room, api, "pin-test", "", {}, {}, null, {}, {}, onPinsChanged = { room = it })
             }
         }
 
@@ -326,7 +376,7 @@ class ViewerBehaviorTest {
         var room by mutableStateOf(server.room.copy(pins = messages + document))
         context.getSharedPreferences("pin_drawer", 0).edit().remove(api.pinDrawerKey(room.id)).apply()
         rule.setContent {
-            Chat(room, api, "scroll-test", "", {}, {}, null, {}, {}, {}, onPinsChanged = { room = it })
+            Chat(room, api, "scroll-test", "", {}, {}, null, {}, {}, onPinsChanged = { room = it })
         }
         val widths = listOf(72, 66, 76, 68, 74)
         val rows = messages.mapIndexed { index, pin ->
@@ -389,7 +439,7 @@ class ViewerBehaviorTest {
         var room by mutableStateOf(server.room.copy(pins = pins))
         var opened: Pin? = null
         rule.setContent {
-            MemberEditor(api, room, listOf(room), {}, { room = it }, { opened = it }, {})
+            MemberEditor(api, room, listOf(room), {}, { room = it }, { opened = it }, saved = {})
         }
         val membersTab = rule.onNodeWithText(context.getString(R.string.agent_members))
         val pinsTab = rule.onNodeWithText(context.getString(R.string.pin) + " (3)")
@@ -467,7 +517,6 @@ class ViewerBehaviorTest {
                     menu = {},
                     edit = {},
                     otherStatus = null,
-                    archive = {},
                     refresh = { currentRoom = currentRoom.copy(revision = currentRoom.revision + 1) },
                     afterAction = {},
                 )
@@ -1395,6 +1444,8 @@ private class FakeHubServer : AutoCloseable {
     val roomRequests = CopyOnWriteArrayList<String>()
     val seenRequests = CopyOnWriteArrayList<Long>()
     val pinRequests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
+    val archiveRequests = CopyOnWriteArrayList<String>()
+    @Volatile var extraRoomCount = 0
     @Volatile var pinReply = emptyList<Pin>()
     @Volatile var artifactOpenGate: CountDownLatch? = null
     @Volatile var markdownGate: CountDownLatch? = null
@@ -1539,15 +1590,25 @@ private class FakeHubServer : AutoCloseable {
                 val digest = queryParam("digest")
                 roomRequests.add(digest)
                 if (digest == "abc") """{"unchanged":true,"digest":"abc"}""".toByteArray()
-                else """{"rooms":[
-                    {"id":"room-1","name":"测试工作室","revision":1,"last_incoming_id":101,"last_seen_id":0,
-                     "members":{"codex":{"id":"c1","project":"test","state":"idle"}}},
-                    {"id":"room-2","name":"Other","members":{"codex":{"id":"c2","state":"working"}}}
-                    ],"digest":"abc","sidecar":true,"binary_upload":true}""".toByteArray()
+                else {
+                    val rooms = JSONArray()
+                    rooms.put(JSONObject(
+                        """{"id":"room-1","name":"测试工作室","revision":1,"last_incoming_id":101,"last_seen_id":0,"members":{"codex":{"id":"c1","project":"test","state":"idle"}}}"""
+                    ))
+                    rooms.put(JSONObject("""{"id":"room-2","name":"Other","members":{"codex":{"id":"c2","state":"working"}}}"""))
+                    for (i in 1..extraRoomCount) rooms.put(JSONObject().put("id", "extra-$i")
+                        .put("name", "滚动工作室 $i").put("members", JSONObject().put("codex", JSONObject().put("id", "x$i").put("state", "idle"))))
+                    JSONObject().put("rooms", rooms).put("digest", "abc").put("sidecar", true)
+                        .put("binary_upload", true).toString().toByteArray()
+                }
             }
             path.endsWith("/rooms/room-1/seen") && method == "POST" -> {
                 seenRequests.add(JSONObject(String(bodyBytes)).getLong("id"))
                 """{"last_seen_id":101}""".toByteArray()
+            }
+            path.endsWith("/rooms/room-1/archive") && method == "POST" -> {
+                archiveRequests.add(path.substringAfter("/api"))
+                "{}".toByteArray()
             }
             path.endsWith("/messages") && method == "GET" && queryParam("before") == "8" -> {
                 olderRequests.incrementAndGet()
