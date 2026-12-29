@@ -332,6 +332,152 @@ class ViewerBehaviorTest {
     }
 
     @Test
+    fun messagesOverFiveRenderedLinesDefaultCollapseAndExpand() {
+        val context = rule.activity
+        val api = Hub(context, server.origin).Api("node-1", ImageCache())
+        server.messageBody = "这是一条超过五行但少于七百字的长消息，用来验证按实际排版行数默认收起。".repeat(4)
+        var mount by mutableIntStateOf(0)
+        rule.setContent {
+            MaterialTheme {
+                androidx.compose.runtime.key(mount) {
+                    Chat(server.room, api, "collapse-$mount", "", {}, {}, null, {}, {})
+                }
+            }
+        }
+        val expandLabel = context.getString(R.string.expand_full)
+        val collapseLabel = context.getString(R.string.collapse)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(expandLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        var tv: MessageTextView? = null
+        rule.runOnIdle {
+            tv = findDialogViews(MessageTextView::class.java).firstOrNull { it.text?.contains("默认收起") == true }
+        }
+        assertNotNull("Expected the long bubble TextView", tv)
+        assertEquals("Messages over five rendered lines should default to five lines", 5, tv!!.maxLines)
+        val collapsedLines = tv!!.layout?.lineCount ?: 0
+        assertTrue("TextView layout should retain full total lines while maxLines=5 (was $collapsedLines)", collapsedLines > 5)
+        val collapsedHeight = tv!!.height
+        saveDeviceScreenshot("message-collapsed-5-lines.png")
+        rule.onNodeWithText(expandLabel).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText(collapseLabel).assertExists()
+        rule.runOnIdle {
+            tv = findDialogViews(MessageTextView::class.java).firstOrNull { it.text?.contains("默认收起") == true }
+        }
+        assertEquals("Expand should remove the line cap", Int.MAX_VALUE, tv!!.maxLines)
+        assertTrue("Expanded content should have more than five rendered lines", (tv!!.layout?.lineCount ?: 0) > 5)
+        val expandedHeight = tv!!.height
+        assertTrue("Expanded message should be taller than its five-line preview (collapsed=$collapsedHeight expanded=$expandedHeight)",
+            expandedHeight > collapsedHeight)
+        saveDeviceScreenshot("message-expanded.png")
+        rule.onNodeWithText(collapseLabel).performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            tv = findDialogViews(MessageTextView::class.java).firstOrNull { it.text?.contains("默认收起") == true }
+        }
+        assertEquals("Collapse should restore the five-line cap", 5, tv!!.maxLines)
+        assertEquals("Collapse should restore the five-line height", collapsedHeight, tv!!.height)
+        rule.onNodeWithText(expandLabel).assertExists()
+
+        rule.runOnIdle {
+            server.messageBody = "这是一条短消息。"
+            mount++
+        }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(expandLabel).fetchSemanticsNodes().isEmpty()
+        }
+        rule.waitForIdle()
+        rule.onAllNodesWithText(expandLabel).assertCountEquals(0)
+        rule.onAllNodesWithText(collapseLabel).assertCountEquals(0)
+        rule.runOnIdle {
+            tv = findDialogViews(MessageTextView::class.java).firstOrNull { it.text?.contains("这是一条短消息") == true }
+        }
+        assertNotNull("Expected the short message TextView", tv)
+        assertTrue("Short message should render within five lines", (tv!!.layout?.lineCount ?: 0) in 1..5)
+
+        rule.runOnIdle {
+            server.messageBody = "第一行\n\n第二行\n\n第三行\n\n第四行\n\n第五行"
+            mount++
+        }
+        Thread.sleep(350)
+        rule.waitForIdle()
+        rule.onAllNodesWithText(expandLabel).assertCountEquals(0)
+        rule.onAllNodesWithText(collapseLabel).assertCountEquals(0)
+        rule.runOnIdle {
+            tv = findDialogViews(MessageTextView::class.java).firstOrNull { it.text?.contains("第五行") == true }
+        }
+        assertNotNull("Expected the five-paragraph message TextView", tv)
+        rule.runOnIdle {
+            val layout = tv!!.layout
+            val content = tv!!.text
+            var nonBlank = 0
+            var fifthPhysicalLine = -1
+            for (line in 0 until layout.lineCount) {
+                var hasText = false
+                for (i in layout.getLineStart(line) until minOf(layout.getLineEnd(line), content.length)) {
+                    if (!content[i].isWhitespace()) {
+                        hasText = true
+                        break
+                    }
+                }
+                if (hasText) {
+                    nonBlank++
+                    if (nonBlank == 5) fifthPhysicalLine = line
+                }
+            }
+            assertEquals("Five short paragraphs contain five non-blank text lines", 5, nonBlank)
+            assertEquals("Five paragraphs stay fully expanded", Int.MAX_VALUE, tv!!.maxLines)
+            assertTrue("Fifth paragraph must be fully visible",
+                fifthPhysicalLine >= 0 && tv!!.height >= layout.getLineBottom(fifthPhysicalLine) - 1)
+        }
+
+        rule.runOnIdle {
+            server.messageBody = "第一行\n\n第二行\n\n第三行\n\n第四行\n\n第五行\n\n第六行"
+            mount++
+        }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(expandLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText(expandLabel).assertExists()
+        rule.runOnIdle {
+            tv = findDialogViews(MessageTextView::class.java).firstOrNull { it.text?.contains("第六行") == true }
+            assertNotNull("Expected the six-paragraph message TextView", tv)
+            val layout = tv!!.layout
+            val content = tv!!.text
+            var nonBlank = 0
+            var fifthPhysicalLine = -1
+            var sixthPhysicalLine = -1
+            for (line in 0 until layout.lineCount) {
+                var hasText = false
+                for (i in layout.getLineStart(line) until minOf(layout.getLineEnd(line), content.length)) {
+                    if (!content[i].isWhitespace()) {
+                        hasText = true
+                        break
+                    }
+                }
+                if (hasText) {
+                    nonBlank++
+                    if (nonBlank == 5) fifthPhysicalLine = line
+                    if (nonBlank == 6) sixthPhysicalLine = line
+                }
+            }
+            assertEquals("Six short paragraphs contain six non-blank text lines", 6, nonBlank)
+            assertEquals("Collapsed preview exposes through the fifth non-blank physical line",
+                fifthPhysicalLine + 1, tv!!.maxLines)
+            assertTrue("Fifth paragraph must be fully visible in six-paragraph preview: " +
+                "maxLines=${tv!!.maxLines} height=${tv!!.height} fifthPhysical=$fifthPhysicalLine " +
+                "fifthBottom=${layout.getLineBottom(fifthPhysicalLine)} sixthTop=${layout.getLineTop(sixthPhysicalLine)} " +
+                "layoutLines=${layout.lineCount} layoutHeight=${layout.height}",
+                fifthPhysicalLine >= 0 && tv!!.height >= layout.getLineBottom(fifthPhysicalLine) - 1)
+            assertTrue("Sixth paragraph must stay hidden below the preview",
+                sixthPhysicalLine >= 0 && layout.getLineTop(sixthPhysicalLine) >= tv!!.height - 1)
+        }
+    }
+
+    @Test
     fun roomSignalsSurviveUnchangedResponsesAndReportOnceWhileVisible() {
         val context = rule.activity
         val hub = Hub(context, server.origin)
@@ -1507,6 +1653,7 @@ private class FakeHubServer : AutoCloseable {
     private val longBody = (1..65).joinToString("\n\n") { i ->
         "第 $i 段：移动端长消息滚动保持定位测试段落内容标记 P-$i，验证底部选中文字保存评论后绝不跳回顶部。"
     }
+    @Volatile var messageBody: String = longBody
 
     private val longHtml = buildString {
         append("<!doctype html>\n<html>\n<head>\n<style>body{font-family:sans-serif;padding:18px}section{margin:24px 0;padding:18px;border:1px solid #ccc;border-radius:10px}</style>\n</head>\n<body>\n")
@@ -1690,7 +1837,7 @@ private class FakeHubServer : AutoCloseable {
                         .put("time", System.currentTimeMillis())
                         .put("from", "codex")
                         .put("to", "user")
-                        .put("body", longBody)
+                        .put("body", messageBody)
                         .put("status", "posted")
                         .put("comments", msgComments),
                 ).toString().toByteArray()

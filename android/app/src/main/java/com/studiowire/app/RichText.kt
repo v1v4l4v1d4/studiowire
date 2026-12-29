@@ -3,10 +3,12 @@ package com.studiowire.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.text.Layout
 import android.text.Selection
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.StaticLayout
 import android.text.method.LinkMovementMethod
 import android.text.method.ArrowKeyMovementMethod
 import android.text.TextPaint
@@ -50,7 +52,7 @@ import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import java.util.concurrent.Executors
 
 private val mathExecutor = Executors.newFixedThreadPool(2)
-private const val PREVIEW_LINES = 12
+private const val PREVIEW_LINES = 5
 
 @OptIn(ExperimentalFoundationApi::class)
 internal val NoAutoBringIntoViewSpec = object : BringIntoViewSpec {
@@ -117,16 +119,102 @@ internal class MessageTextView(context: Context) : TextView(context) {
     var offsets: SourceOffsets? = null
     var reader: ReaderSelection? = null
     var onArtifactLink: ((LocalArtifactLink) -> Unit)? = null
+    var onLineOverflowChange: ((Boolean) -> Unit)? = null
+    var collapsedPreview = false
+    var previewMaxLines = PREVIEW_LINES
+        private set
     private var readerMode: ReaderMode? = null
+    private var reportedOverflow: Boolean? = null
+    private var checkedContent: CharSequence? = null
+    private var checkedWidth = -1
+    private var checkedVisibleLines = -1
+
+    fun resetOverflowReport() {
+        reportedOverflow = null
+        checkedContent = null
+        checkedWidth = -1
+        checkedVisibleLines = -1
+        previewMaxLines = PREVIEW_LINES
+    }
+
+    private fun measureTextLines(content: CharSequence, measured: Layout): Pair<Boolean, Int> {
+        var count = 0
+        var previewLines = measured.lineCount
+        for (line in 0 until measured.lineCount) {
+            val start = measured.getLineStart(line)
+            val end = minOf(measured.getLineEnd(line), content.length)
+            var hasText = false
+            for (i in start until end) if (!content[i].isWhitespace()) {
+                hasText = true
+                break
+            }
+            if (hasText) {
+                count++
+                if (count == PREVIEW_LINES) previewLines = line + 1
+                if (count > PREVIEW_LINES) return true to previewLines
+            }
+        }
+        return false to previewLines
+    }
+
+    fun syncPreviewLimit() {
+        val target = if (collapsedPreview) previewMaxLines else Int.MAX_VALUE
+        if (maxLines != target) {
+            maxLines = target
+            if (collapsedPreview) scrollTo(0, 0)
+        }
+    }
+
+    fun checkOverflow(measuredWidthPx: Int = width) {
+        if (onLineOverflowChange == null) return
+        val content = text ?: return
+        val available = measuredWidthPx - compoundPaddingLeft - compoundPaddingRight
+        if (available <= 0 || content.isEmpty()) return
+        // TextView keeps the full laid-out line count while maxLines only clips drawing.
+        // If a platform caps layout.lineCount at maxLines, measure with an uncapped StaticLayout.
+        val currentLayout = layout
+        val visibleLines = currentLayout?.takeIf { it.text === content && it.width == available }?.lineCount ?: 0
+        if (content === checkedContent && available == checkedWidth && visibleLines == checkedVisibleLines) {
+            syncPreviewLimit()
+            return
+        }
+        checkedContent = content
+        checkedWidth = available
+        checkedVisibleLines = visibleLines
+        val measured = if (currentLayout != null && currentLayout.text === content &&
+            currentLayout.width == available && (maxLines == Int.MAX_VALUE || visibleLines > maxLines)) currentLayout else {
+            StaticLayout.Builder.obtain(content, 0, content.length, paint, available)
+                .setAlignment(layout?.alignment ?: Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(includeFontPadding)
+                .setLineSpacing(lineSpacingExtra, lineSpacingMultiplier)
+                .setBreakStrategy(breakStrategy)
+                .setHyphenationFrequency(hyphenationFrequency)
+                .build()
+        }
+        val (overflow, previewLines) = measureTextLines(content, measured)
+        previewMaxLines = previewLines
+        syncPreviewLimit()
+        if (overflow != reportedOverflow) {
+            reportedOverflow = overflow
+            post { onLineOverflowChange?.invoke(overflow) }
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val previousMaxLines = maxLines
+        checkOverflow(measuredWidth)
+        if (maxLines != previousMaxLines) super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
 
     // maxLines clips the view but leaves the full layout scrollable. LinkMovementMethod
     // can scroll it on the first move, before the timeline takes over the gesture.
     override fun scrollTo(x: Int, y: Int) {
-        super.scrollTo(x, if (maxLines == PREVIEW_LINES) 0 else y)
+        super.scrollTo(x, if (collapsedPreview) 0 else y)
     }
 
     override fun canScrollVertically(direction: Int): Boolean =
-        maxLines != PREVIEW_LINES && super.canScrollVertically(direction)
+        !collapsedPreview && super.canScrollVertically(direction)
 
     // Compose owns scrolling in Reader / Source / Markdown stages. Prevent AOSP
     // TextView + ArrowKeyMovementMethod (which resets cursor offset to 0 on setText
@@ -142,6 +230,9 @@ internal class MessageTextView(context: Context) : TextView(context) {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         if (hasSelection()) reader?.changed(this)
+        val previousMaxLines = maxLines
+        checkOverflow(width)
+        if (maxLines != previousMaxLines) requestLayout()
     }
 
     // Offsets here belong to the rendered text, not the Markdown source. The
@@ -292,6 +383,7 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
              onSingleTap: (() -> Unit)? = null,
              notes: List<Note> = emptyList(), onHighlight: ((List<Long>) -> Unit)? = null,
              onOpenLink: ((LocalArtifactLink) -> Unit)? = null,
+             onLineOverflowChange: ((Boolean) -> Unit)? = null,
              raw: Boolean = false, monospace: Boolean = false,
              selection: ReaderSelection? = null, writing: Passage? = null) {
     val open = rememberUpdatedState(onDoubleTap)
@@ -386,13 +478,10 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
         }
     }) { view ->
         view.onArtifactLink = linkHandler.value
+        view.onLineOverflowChange = onLineOverflowChange
+        view.collapsedPreview = collapsed
         val wantedTypeface = if (monospace) android.graphics.Typeface.MONOSPACE else android.graphics.Typeface.DEFAULT
         if (view.typeface !== wantedTypeface) view.typeface = wantedTypeface
-        val lines = if (collapsed) PREVIEW_LINES else Int.MAX_VALUE
-        if (view.maxLines != lines) {
-            view.maxLines = lines
-            if (collapsed) view.scrollTo(0, 0)
-        }
         if (view.tag !== styled || view.reader !== selection) {
             view.reader?.clear()
             view.tag = styled
@@ -404,6 +493,9 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
             }
             markdown.setParsedMarkdown(view, styled)
             (view.text as? Spannable)?.let(Selection::removeSelection)
+            view.resetOverflowReport()
         }
+        view.checkOverflow()
+        view.syncPreviewLimit()
     }
 }

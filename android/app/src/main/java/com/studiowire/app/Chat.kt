@@ -616,7 +616,8 @@ private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, 
     }
     var details by remember { mutableStateOf(false) }
     var expand by rememberSaveable { mutableStateOf(false) }
-    val long = m.body.length > 700 || m.body.count { it == '\n' } >= 12
+    var measuredLong by remember(m.id, m.body) { mutableStateOf<Boolean?>(null) }
+    val long = measuredLong ?: (m.body.count { it == '\n' } >= 5 || m.body.length > 120)
     val messageNotes = remember(m.comments) { m.comments.filter { it.targetPath.isBlank() } }
     val inlineImages = remember(m.body) { extractLocalMarkdownImages(m.body) }
     val deliveries = effectiveDeliveries(m)
@@ -688,6 +689,7 @@ private fun Bubble(m: Message, roomId: String, api: Hub.Api, markdown: Markwon, 
                     }
                     if (m.body.isNotBlank()) RichText(markdown, m.body, long && !expand, onDoubleTap = open,
                         onSingleTap = onToggleTools, notes = messageNotes, onHighlight = highlight,
+                        onLineOverflowChange = { measuredLong = it },
                         onOpenLink = { link -> openArtifact(ArtifactRequest(link.path, m.from, m.id, link.line, link.endLine)) })
                     if (long) Row(Modifier.clickable { expand = !expand }.padding(top = 9.dp),
                         verticalAlignment = Alignment.CenterVertically) {
