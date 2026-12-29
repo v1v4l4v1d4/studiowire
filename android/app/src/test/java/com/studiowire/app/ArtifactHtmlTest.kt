@@ -43,4 +43,14 @@ class ArtifactHtmlTest {
         assertTrue(out.startsWith("""<!doctype html><html class="dark"><head>"""))
         assertTrue(out.endsWith("""</head><body><h1>Demo</h1></body></html>"""))
     }
+
+    @Test fun harnessUsesTwoStateUnderlineLiveMutationObserverAndNoTextCoordFallback() {
+        val out = composeAndroidArtifactHtml("<div>Hello</div>")
+        assertTrue(out.contains(".sw-text-mark{position:absolute;box-sizing:border-box;border-bottom:2px solid #f0c040;background:transparent;pointer-events:none}"))
+        assertTrue(out.contains(".sw-text-mark.sw-active{"))
+        assertTrue(out.contains("attributeFilter:['class','style','hidden','open','aria-selected','aria-hidden','data-active','data-state','data-tab','data-step']"))
+        assertTrue(out.contains("meta.mode==='whole'||meta.mode==='text'||meta.mode==='source'"))
+        assertTrue(out.contains("meta.textHint=hint"))
+        assertTrue(out.contains("hitTextMarkIds(e.clientX,e.clientY)"))
+    }
 }

@@ -366,6 +366,29 @@ private class BareHttpLinkSpan(
     }
 }
 
+private fun hitCharOffset(tv: TextView, rawX: Float, rawY: Float): Int {
+    val layout = tv.layout ?: return -1
+    if (layout.lineCount <= 0) return -1
+    val x = rawX - tv.totalPaddingLeft + tv.scrollX
+    val y = rawY - tv.totalPaddingTop + tv.scrollY
+    if (y < layout.getLineTop(0) - 8f || y > layout.getLineBottom(layout.lineCount - 1) + 8f) return -1
+    val line = layout.getLineForVertical(y.toInt().coerceAtLeast(0))
+    if (x < layout.getLineLeft(line) - 12f || x > layout.getLineRight(line) + 12f) return -1
+    val off = layout.getOffsetForHorizontal(line, x)
+    val lineStart = layout.getLineStart(line)
+    val lineEnd = layout.getLineEnd(line)
+    if (off > lineStart) {
+        val prevLeft = layout.getPrimaryHorizontal(off - 1)
+        val curLeft = if (off < lineEnd) layout.getPrimaryHorizontal(off) else layout.getLineRight(line)
+        val minX = minOf(prevLeft, curLeft)
+        val maxX = maxOf(prevLeft, curLeft)
+        if (x in (minX - 2f)..(maxX + 2f) && (off >= lineEnd || x < curLeft)) {
+            return off - 1
+        }
+    }
+    return off
+}
+
 private fun findVisibleQuoteRange(visibleText: String, rawQuote: String): IntRange? {
     val needle = rawQuote.trim()
     if (needle.isEmpty()) return null
@@ -446,14 +469,14 @@ internal fun RichText(markdown: Markwon, body: String, collapsed: Boolean, modif
                 val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
                     override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                         if (hasSelection()) return false
-                        val offset = getOffsetForPosition(e.x, e.y)
-                        val ids = current.value.filter { offset in it.second }.map { it.first }
+                        val offset = hitCharOffset(this@apply, e.x, e.y)
+                        val ids = if (offset >= 0) current.value.filter { offset in it.second }.map { it.first } else emptyList()
                         if (ids.isNotEmpty()) {
                             highlight.value?.invoke(ids)
                             return true
                         }
                         val span = if (offset >= 0) {
-                            (text as? Spanned)?.getSpans(offset, offset, android.text.style.ClickableSpan::class.java)?.firstOrNull()
+                            (text as? Spanned)?.getSpans(offset, offset + 1, android.text.style.ClickableSpan::class.java)?.firstOrNull()
                         } else null
                         if (span != null) {
                             if (reader != null) {

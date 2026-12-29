@@ -1600,6 +1600,205 @@ class ViewerBehaviorTest {
         )
     }
 
+    @Test
+    fun htmlCrossTagCommentTracksTabVisibilityReloadAndTapOpensComment() {
+        val context = rule.activity
+        val hub = Hub(context, server.origin)
+        val api = hub.Api("node-1", ImageCache())
+        val room = server.room
+        val draft = Draft("")
+        val commentLabel = context.getString(R.string.comment)
+        val saveLabel = context.getString(R.string.save_comment)
+        val dismissLabel = context.getString(R.string.dismiss)
+        val moreLabel = context.getString(R.string.viewer_more_actions)
+        val refreshLabel = context.getString(R.string.artifact_refresh)
+        val selectRegionLabel = context.getString(R.string.artifact_select_region)
+
+        rule.setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Paper, onBackground = Ink)) {
+                ArtifactViewer(
+                    request = ArtifactRequest(path = "/tmp/interactive-steps.html", sender = "codex", messageId = 101L),
+                    api = api,
+                    room = room,
+                    draft = draft,
+                    onNavigate = {},
+                    onChanged = {},
+                    close = {},
+                )
+            }
+        }
+
+        rule.waitUntil(10_000) {
+            var wv: ArtifactWebView? = null
+            rule.runOnIdle { wv = findDialogViews(ArtifactWebView::class.java).firstOrNull() }
+            wv != null &&
+                evalJs(wv!!, "document.getElementById('step2-copy') ? 'yes' : 'no'") == "yes" &&
+                rule.onAllNodesWithContentDescription(selectRegionLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        var webView: ArtifactWebView? = null
+        rule.runOnIdle { webView = findDialogViews(ArtifactWebView::class.java).first() }
+        val wv = webView!!
+
+        fun tapCssElement(selector: String) {
+            val raw = evalJs(
+                wv,
+                """(function(){
+                    var el = document.querySelector('$selector');
+                    if (!el) return '';
+                    var rc = el.getBoundingClientRect();
+                    return ((rc.left + rc.width / 2) / Math.max(1, window.innerWidth)) + ',' +
+                           ((rc.top + rc.height / 2) / Math.max(1, window.innerHeight));
+                })()""",
+            )
+            val parts = raw.split(',')
+            assertEquals("Expected normalized coordinates for $selector, got '$raw'", 2, parts.size)
+            val rx = parts[0].toFloat()
+            val ry = parts[1].toFloat()
+            rule.onNodeWithTag("artifact-stage-box").performTouchInput {
+                click(Offset(width * rx, height * ry))
+            }
+        }
+
+        // 1) Select cross-tag text spanning <code>studiowire</code> in <strong>Step 2</strong> inside #step2-copy.
+        val selectedQuote = evalJs(
+            wv,
+            """(function(){
+                var codeNode = document.querySelector('#step2-copy code').firstChild;
+                var strongNode = document.querySelector('#step2-copy strong').firstChild;
+                var r = document.createRange();
+                r.setStart(codeNode, 0);
+                r.setEnd(strongNode, strongNode.nodeValue.length);
+                var s = window.getSelection();
+                s.removeAllRanges();
+                s.addRange(r);
+                document.dispatchEvent(new Event('selectionchange'));
+                return s.toString().trim();
+            })()""",
+        )
+        assertEquals("studiowire in Step 2", selectedQuote)
+
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(commentLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText(commentLabel).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(saveLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        val textCommentBody = "跨标签与动态Tab显隐点击查看验收"
+        rule.onAllNodes(hasSetTextAction())[0].performTextInput(textCommentBody)
+        rule.onNodeWithText(saveLabel).performClick()
+
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(saveLabel).fetchSemanticsNodes().isEmpty() &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-text-mark').length)") == "1"
+        }
+        assertEquals("0", evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)"))
+        assertEquals("0", evalJs(wv, "String(document.querySelectorAll('.sw-region-box').length)"))
+        assertEquals(
+            "rgba(0, 0, 0, 0)",
+            evalJs(wv, "window.getComputedStyle(document.querySelector('.sw-text-mark')).backgroundColor"),
+        )
+
+        // Attach bounding x/y/w/h to the saved text comment (matching Web text-comment payload) and reload:
+        // must STILL render as a text underline (0 pins, 0 region boxes) and survive reload!
+        val savedMeta = JSONObject(server.comments[0].getString("target_meta"))
+            .put("x", 40)
+            .put("y", 56)
+            .put("w", 180)
+            .put("h", 22)
+        server.comments[0].put("target_meta", savedMeta.toString())
+
+        rule.onNodeWithContentDescription(moreLabel).performClick()
+        rule.waitUntil(3_000) {
+            rule.onAllNodesWithText(refreshLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText(refreshLabel).performClick()
+        rule.waitUntil(5_000) {
+            var loads = 0
+            rule.runOnIdle { loads = wv.loadCount }
+            loads == 2 &&
+                rule.onAllNodesWithContentDescription(selectRegionLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitUntil(5_000) {
+            evalJs(wv, "String(document.querySelectorAll('.sw-text-mark').length)") == "1"
+        }
+        assertEquals("0", evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)"))
+        assertEquals("0", evalJs(wv, "String(document.querySelectorAll('.sw-region-box').length)"))
+
+        // 2) Switch interactive HTML Tab (Step 2 -> Step 3): Step 2's .sw-text-mark must hide cleanly (count == 0, 0 ghost fallback).
+        tapCssElement("#btn-step-3")
+        rule.waitUntil(5_000) {
+            evalJs(wv, "document.getElementById('panel-step-3') && !document.getElementById('panel-step-3').hidden ? 'yes' : 'no'") == "yes" &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-text-mark').length)") == "0"
+        }
+        assertEquals("0", evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)"))
+
+        // 3) Switch back (Step 3 -> Step 2): Step 2's .sw-text-mark must automatically reappear (count == 1).
+        tapCssElement("#btn-step-2")
+        rule.waitUntil(5_000) {
+            evalJs(wv, "document.getElementById('panel-step-2') && !document.getElementById('panel-step-2').hidden ? 'yes' : 'no'") == "yes" &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-text-mark').length)") == "1"
+        }
+        assertEquals("0", evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)"))
+
+        // 4) Tapping the underlined .sw-text-mark opens the comment view showing the comment's text!
+        tapCssElement(".sw-text-mark")
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(textCommentBody).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText(textCommentBody).assertIsDisplayed()
+        assertEquals("1", evalJs(wv, "String(document.querySelectorAll('.sw-text-mark.sw-active').length)"))
+        rule.onNodeWithText(dismissLabel).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(textCommentBody).fetchSemanticsNodes().isEmpty() &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-text-mark.sw-active').length)") == "0"
+        }
+
+        // 5) Region comment on a JS-swapped container records textHint, numbers pins 1-based among region comments,
+        //    hides when Tab 3 swaps container text, restores on Tab 2, and opens comment on pin tap.
+        rule.onNodeWithContentDescription(selectRegionLabel).performClick()
+        rule.waitForIdle()
+        tapCssElement("#slot-card")
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(commentLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText(commentLabel).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(saveLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        val regionCommentBody = "区域批注随Tab文本切换自动显隐"
+        rule.onAllNodes(hasSetTextAction())[0].performTextInput(regionCommentBody)
+        rule.onNodeWithText(saveLabel).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(saveLabel).fetchSemanticsNodes().isEmpty() &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-region-box').length)") == "1" &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)") == "1"
+        }
+        assertEquals("1", evalJs(wv, "document.querySelector('.sw-pin').textContent"))
+        val regionMeta = JSONObject(server.comments.last().getString("target_meta"))
+        assertTrue("Expected textHint on region comment, got $regionMeta", regionMeta.optString("textHint").contains("Step 2 Live Card"))
+
+        // Exit regionMode so normal page interaction is active.
+        rule.onNodeWithContentDescription(selectRegionLabel).performClick()
+        rule.waitForIdle()
+
+        tapCssElement("#btn-step-3")
+        rule.waitUntil(5_000) {
+            evalJs(wv, "String(document.querySelectorAll('.sw-region-box').length)") == "0" &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)") == "0"
+        }
+        tapCssElement("#btn-step-2")
+        rule.waitUntil(5_000) {
+            evalJs(wv, "String(document.querySelectorAll('.sw-region-box').length)") == "1" &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)") == "1"
+        }
+        tapCssElement(".sw-pin")
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(regionCommentBody).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText(regionCommentBody).assertIsDisplayed()
+    }
+
     private fun <T : View> findDialogViews(clazz: Class<T>): List<T> {
         val out = mutableListOf<T>()
         val roots = runCatching {
@@ -1916,6 +2115,65 @@ private class FakeHubServer : AutoCloseable {
                         .put("size", md.toByteArray().size)
                         .put("mime", "text/markdown; charset=utf-8")
                         .put("content", md)
+                        .put("comments", fileComments)
+                        .toString().toByteArray()
+                } else if (p.endsWith("interactive-steps.html")) {
+                    val interactiveHtml = """<!doctype html>
+<html>
+<head>
+<title>Interactive Steps</title>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 18px; background: #fff; color: #1f1d28; }
+  .tabs { display: flex; gap: 10px; margin-bottom: 18px; }
+  .tabs button { padding: 10px 16px; border: 1.5px solid #2a2533; border-radius: 8px; background: #f5f3ee; font-weight: 700; }
+  .tabs button[aria-selected="true"] { background: #ffdc62; }
+  .panel { padding: 16px; border: 1px solid #d5d0c5; border-radius: 10px; margin-bottom: 16px; }
+  .slot-card { padding: 16px; border: 1px dashed #7a7388; border-radius: 10px; background: #faf9fd; }
+  code { background: #eeeaf8; padding: 1px 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+  <div class="tabs" role="tablist">
+    <button id="btn-step-2" role="tab" aria-selected="true">Step 2</button>
+    <button id="btn-step-3" role="tab" aria-selected="false">Step 3</button>
+  </div>
+  <section id="panel-step-2" class="panel" data-step="2">
+    <p id="step2-copy" style="white-space:nowrap">Run <code>studiowire</code> in <strong>Step 2</strong></p>
+  </section>
+  <section id="panel-step-3" class="panel" data-step="3" hidden>
+    <p id="step3-copy" style="white-space:nowrap">Inspect final report in <strong>Step 3</strong></p>
+  </section>
+  <div id="shared-slot">
+    <div id="slot-card" class="slot-card">Step 2 Live Card</div>
+  </div>
+  <script>
+    (function(){
+      var b2 = document.getElementById('btn-step-2');
+      var b3 = document.getElementById('btn-step-3');
+      var p2 = document.getElementById('panel-step-2');
+      var p3 = document.getElementById('panel-step-3');
+      var card = document.getElementById('slot-card');
+      function setStep(step) {
+        var is2 = step === 2;
+        p2.hidden = !is2;
+        p3.hidden = is2;
+        b2.setAttribute('aria-selected', is2 ? 'true' : 'false');
+        b3.setAttribute('aria-selected', is2 ? 'false' : 'true');
+        card.textContent = is2 ? 'Step 2 Live Card' : 'Step 3 Live Card';
+      }
+      b2.addEventListener('click', function(){ setStep(2); });
+      b3.addEventListener('click', function(){ setStep(3); });
+    })();
+  </script>
+</body>
+</html>"""
+                    JSONObject()
+                        .put("path", p)
+                        .put("name", "interactive-steps.html")
+                        .put("kind", "html")
+                        .put("size", interactiveHtml.toByteArray().size)
+                        .put("mime", "text/html")
+                        .put("content", interactiveHtml)
                         .put("comments", fileComments)
                         .toString().toByteArray()
                 } else if (p.endsWith("dark-page.html")) {
