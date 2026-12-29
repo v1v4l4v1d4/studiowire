@@ -5769,3 +5769,122 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
   await expect.poll(readHtmlAlignDelta).toBeLessThanOrEqual(10)
   await page.screenshot({ path: join(tmpOutDir, 'qa-rail-html-scroll-1960.png') })
 })
+
+test('Markdown 标题内含行内 code 时保持正常块级流式折行，不被 .modal h3 flex 横向拆列', async ({ page }) => {
+  const now = Date.now()
+  const longIdentifier =
+    'createCrossPlatformInteractiveSessionWorkspaceSnapshotSynchronizerWithRetryPolicyV2'
+  const room = {
+    id: 'r-md-h3',
+    name: '架构评审',
+    active: true,
+    updated_at: now,
+    members: {
+      antigravity: { id: 'a', project: 'demo-app', path: '/work', title: 'Antigravity', state: 'idle' },
+    },
+  }
+  const mdDoc = [
+    '### Q9. 工具执行期间 Worker 会不会一直等待？后续阶段还会循环吗？预留的 `Waiting` 什么时候启用？（评论 #98、#99）',
+    '- **循环路径**：多工具调用会连续执行 `plan -> dispatch`，直到返回最终结果或达到步数上限。',
+    '- **等待边界**：',
+    '  - 在 **人工确认（`Approval`）** 与 **异步子任务等待** 期间，Worker 立即释放；',
+    '  - 底层状态机预留 `Park -> Waiting -> Signal` 唤醒机制。',
+    '',
+    '---',
+    '',
+    '## 第三部分：跨平台执行环境与两阶段交互命令',
+    '',
+    '### Q10. `exec_command` 适配不同操作系统（macOS/Windows）怎么处理？两阶段 `exec_command + write_stdin` 如何实现？（含评论 #109）',
+    '- **两阶段长命令交互**：`exec_command` 超过 `yield_time_ms` 未退出时标记 `out.Active = true`，后续 `write_stdin` 凭 `Resume` 续接原会话。',
+    '',
+    `### Q11. 超长无空格标识符 \`${longIdentifier}\` 在窄屏标题中自动断行不溢出`,
+    '- 示例目录 `/workspace/demo-app/docs/`（已在 `.gitignore` 中配置忽略）。',
+  ].join('\n')
+
+  const messages = [
+    {
+      id: 2001,
+      from: 'antigravity',
+      to: 'user',
+      body: `已整理完成：\n- 架构讨论纪要：[architecture-notes.md](/tmp/architecture-notes.md)\n\n${mdDoc}`,
+      status: 'posted',
+      time: now - 200,
+      comments: [],
+    },
+  ]
+
+  await page.setViewportSize({ width: 1560, height: 960 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'local-node', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'r-md-h3' }))
+  })
+  await page.route(
+    (url) => url.pathname === '/api/rooms',
+    (route) => route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/r-md-h3/seen', (route) => route.fulfill({ json: { ok: true } }))
+  await page.route('**/api/rooms/r-md-h3/messages**', (route) => route.fulfill({ json: messages }))
+  await page.route('**/api/rooms/r-md-h3/artifact**', (route) =>
+    route.fulfill({
+      json: {
+        path: '/tmp/architecture-notes.md',
+        name: 'architecture-notes.md',
+        kind: 'markdown',
+        size: mdDoc.length,
+        mime: 'text/markdown',
+        content: mdDoc,
+        comments: [],
+      },
+    }),
+  )
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '架构评审' })).toBeVisible()
+  await page.locator('article.line').first().locator('.artifactLink').first().click()
+
+  const viewer = page.locator('section.artifactPane.artifactViewer')
+  await expect(viewer).toBeVisible()
+  const q10 = viewer.locator('.artifactMarkdown h3').filter({ hasText: 'Q10.' })
+  await expect(q10).toBeVisible()
+
+  const metrics = await q10.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const h2 = el.previousElementSibling as HTMLElement | null
+    const codes = Array.from(el.querySelectorAll('code'))
+    const firstCodeStyle = codes[0] ? getComputedStyle(codes[0]) : null
+    const h3Rect = el.getBoundingClientRect()
+    const firstCodeRect = codes[0]?.getBoundingClientRect()
+    return {
+      display: cs.display,
+      h3FontSize: parseFloat(cs.fontSize),
+      h2FontSize: h2 ? parseFloat(getComputedStyle(h2).fontSize) : 0,
+      codeFontWeight: firstCodeStyle ? parseInt(firstCodeStyle.fontWeight, 10) : 0,
+      firstCodeOffsetLeft: firstCodeRect ? firstCodeRect.left - h3Rect.left : 999,
+      firstCodeSingleLine: firstCodeRect ? firstCodeRect.height < h3Rect.height : false,
+    }
+  })
+  expect(metrics.display).toBe('block')
+  expect(metrics.h2FontSize).toBeGreaterThan(metrics.h3FontSize + 1.5)
+  expect(metrics.codeFontWeight).toBeGreaterThanOrEqual(650)
+  expect(metrics.firstCodeOffsetLeft).toBeLessThan(80)
+  expect(metrics.firstCodeSingleLine).toBe(true)
+
+  // Narrow 390px viewport: 85-char unspaced identifier inside Markdown heading wraps without horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mobileScroll = page.locator('.artifactViewer .artifactMarkdownScroll')
+  await expect(mobileScroll).toBeVisible()
+  const overflowPx = await mobileScroll.evaluate((el) => el.scrollWidth - el.clientWidth)
+  expect(overflowPx).toBeLessThanOrEqual(1)
+  await page.setViewportSize({ width: 1560, height: 960 })
+
+  // Also verify Message Detail Reader (.messageReader > .modal .markdown h3) is display: block!
+  await page.locator('article.line').first().hover()
+  await page.locator('article.line').first().getByRole('button', { name: '详情', exact: true }).click()
+  const readerH3 = page.locator('section.artifactPane.messageReader .markdown h3').filter({ hasText: 'Q10.' })
+  await expect(readerH3).toBeVisible()
+  expect(await readerH3.evaluate((el) => getComputedStyle(el).display)).toBe('block')
+})

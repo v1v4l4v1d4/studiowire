@@ -23,6 +23,9 @@ body,
 h1,
 h2,
 h3,
+h4,
+h5,
+h6,
 p {
   margin: 0;
 }
@@ -1095,8 +1098,14 @@ h1 {
 }
 .markdown h1,
 .markdown h2,
-.markdown h3 {
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  display: block;
   font-size: 16px;
+  font-weight: 700;
+  line-height: 1.42;
 }
 .markdown pre,
 .markdown table {
@@ -1114,9 +1123,33 @@ h1 {
 }
 .markdown :not(pre) > code,
 .guide p code {
-  background: #0000000b;
-  padding: 2px 4px;
-  border-radius: 4px;
+  font-family:
+    ui-monospace,
+    'SF Mono',
+    Menlo,
+    Consolas,
+    monospace;
+  font-size: 0.88em;
+  font-weight: inherit;
+  line-height: inherit;
+  background: rgba(36, 34, 44, 0.065);
+  padding: 0.12em 0.36em;
+  border-radius: 5px;
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid #e6e3ec;
+  margin: 14px 0;
+}
+.markdown blockquote {
+  margin: 0 0 8px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid #d5d0e5;
+  color: #565166;
+}
+.markdown img {
+  max-width: 100%;
+  height: auto;
 }
 .markdown td,
 .markdown th {
@@ -2207,19 +2240,17 @@ h2 {
   overflow: hidden;
   min-width: 0;
 }
-.modal h3 {
+.picker h3 {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 16px;
-}
-.modal h3 .avatar {
-  width: 33px;
-}
-.picker h3 {
   padding: 10px 14px;
   background: #e5dbff;
   border-bottom: var(--stroke);
+}
+.picker h3 .avatar {
+  width: 33px;
 }
 .picker.antigravity h3 {
   background: #d3f6e9;
@@ -2465,6 +2496,7 @@ footer .closeOnly {
 }
 .guide h3 {
   margin-top: 21px;
+  font-size: 16px;
 }
 @media (max-width: 1099px) {
   .desk {

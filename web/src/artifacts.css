@@ -288,12 +288,65 @@ section.artifactPane.artifactViewer {
   background: #fff;
   overscroll-behavior: contain;
 }
-.artifactMarkdown {
+.markdown.artifactMarkdown {
   max-width: 860px;
   font-size: 15.5px;
   line-height: 1.75;
+  color: #23202d;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
+}
+.markdown.artifactMarkdown > * {
+  margin: 0 0 12px;
+}
+.markdown.artifactMarkdown > *:last-child {
+  margin-bottom: 0;
+}
+.markdown.artifactMarkdown h1 {
+  font-size: 22px;
+  font-weight: 750;
+  line-height: 1.35;
+  letter-spacing: -0.3px;
+  margin: 26px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #ece9f2;
+}
+.markdown.artifactMarkdown h2 {
+  font-size: 18.8px;
+  font-weight: 730;
+  line-height: 1.38;
+  letter-spacing: -0.2px;
+  margin: 24px 0 10px;
+}
+.markdown.artifactMarkdown h3 {
+  font-size: 16.2px;
+  font-weight: 700;
+  line-height: 1.48;
+  letter-spacing: -0.1px;
+  margin: 18px 0 8px;
+}
+.markdown.artifactMarkdown :is(h4, h5, h6) {
+  font-size: 15px;
+  font-weight: 680;
+  line-height: 1.48;
+  margin: 14px 0 6px;
+}
+.markdown.artifactMarkdown > :is(h1, h2, h3, h4, h5, h6):first-child,
+.markdown.artifactMarkdown hr + :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 0;
+}
+.markdown.artifactMarkdown hr {
+  margin: 20px 0;
+  border: 0;
+  border-top: 1px solid #eae7f1;
+}
+.markdown.artifactMarkdown li + li {
+  margin-top: 4px;
+}
+.markdown.artifactMarkdown li > :is(ul, ol) {
+  margin-top: 4px;
+  margin-bottom: 2px;
 }
 
 /* Sandboxed HTML */
@@ -668,7 +721,7 @@ iframe.artifactFrame {
     max-height: 100%;
     padding: 12px var(--modal-pad-x) var(--modal-pad-bottom);
   }
-  .artifactMarkdown {
+  .markdown.artifactMarkdown {
     font-size: 15px;
   }
   .artifactViewer .artifactImageArea.lightbox .artifactImageWrap img {
