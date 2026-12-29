@@ -4487,3 +4487,41 @@ test('PWA 主屏图标、manifest 与 iOS WebClip 元信息完整', async ({ pag
     ],
   })
 })
+
+test('桌面端保留侧栏使用说明，手机抽屉隐藏使用说明', async ({ page }) => {
+  const room = {
+    id: 'a',
+    name: '说明链接测试工作室',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 0,
+    members: { codex: { id: 'ca', project: 'p', path: '/work/a', title: 'Codex', state: 'idle' } },
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'a' }))
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages**', (route) => route.fulfill({ json: [] }))
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
+  const docs = page.locator('aside .sideDocsLink')
+  await expect(docs).toBeVisible()
+  await expect(docs).toHaveAttribute('href', 'https://sophist.dev/docs/?lang=zh')
+  await expect(docs).toContainText('使用说明')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mobileMenu = page.getByRole('button', { name: '工作室菜单', exact: true })
+  await expect(mobileMenu).toBeVisible()
+  await mobileMenu.click()
+  await expect(page.locator('aside.open')).toBeVisible()
+  await expect(page.locator('aside.open .sideFoot .status')).toBeVisible()
+  await expect(docs).toBeHidden()
+})
