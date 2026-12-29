@@ -3804,12 +3804,11 @@ test('桌面大屏侧边栏可收起展开并持久化，不显示跨工作室�
   }
   const roomB = {
     id: 'b',
-    name: '待回答工作室 B',
+    name: '工作中的工作室 B',
     archived: false,
     revision: 1,
     last_incoming_id: 5,
-    prompts: [{ id: 'block-prompt', kind: 'form', blocking: true, questions: [] }],
-    members: { codex: { id: 'cb', project: 'p', path: '/work/b', title: 'B', state: 'idle' } },
+    members: { codex: { id: 'cb', project: 'p', path: '/work/b', title: 'B', state: 'working' } },
   }
   await page.setViewportSize({ width: 1400, height: 900 })
   await page.addInitScript(() => {
@@ -3840,6 +3839,8 @@ test('桌面大屏侧边栏可收起展开并持久化，不显示跨工作室�
   )
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '桌面工作室 A' })).toBeVisible()
+  const workingRow = page.locator('aside .room').filter({ hasText: roomB.name })
+  await expect(workingRow.locator('.roomBadge[data-status="working"]')).toBeVisible()
   const beforeWidth = (await page.locator('main.chat').boundingBox())!.width
   const collapse = page.getByRole('button', { name: '收起侧边栏', exact: true })
   await expect(collapse).toBeVisible()
@@ -3849,7 +3850,6 @@ test('桌面大屏侧边栏可收起展开并持久化，不显示跨工作室�
   const expand = page.getByRole('button', { name: '展开侧边栏', exact: true })
   await expect(expand).toBeVisible()
   await expect(expand.locator('.roomBadge')).toHaveCount(0)
-  await expect(page.locator('.sidebarExpandBtn .roomBadge')).toHaveCount(0)
   const collapsedWidth = (await page.locator('main.chat').boundingBox())!.width
   expect(collapsedWidth).toBeGreaterThan(beforeWidth + 150)
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('studiowire.layout.v1') || '{}').sidebarCollapsed)).toBe(true)
@@ -3861,7 +3861,6 @@ test('桌面大屏侧边栏可收起展开并持久化，不显示跨工作室�
   const expandReloaded = page.getByRole('button', { name: '展开侧边栏', exact: true })
   await expect(expandReloaded).toBeVisible()
   await expect(expandReloaded.locator('.roomBadge')).toHaveCount(0)
-  await expect(page.locator('.sidebarExpandBtn .roomBadge')).toHaveCount(0)
   await page.setViewportSize({ width: 760, height: 740 })
   await expect(expandReloaded).toHaveCount(0)
   await page.locator('.studioMenu').click()
@@ -3886,6 +3885,7 @@ test('桌面大屏侧边栏可收起展开并持久化，不显示跨工作室�
   await expect(page.locator('aside')).toBeHidden()
   await mobileMenu.click()
   await expect(page.locator('aside.open')).toBeVisible()
+  await expect(workingRow.locator('.roomBadge[data-status="working"]')).toBeVisible()
   await page.getByRole('button', { name: '收起工作室列表', exact: true }).click()
   await expect(page.locator('aside.open')).toHaveCount(0)
 })
@@ -3956,15 +3956,20 @@ test('HTML iframe 分屏支持拖拽调整两侧宽度、双击复位、键盘�
   )
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '分屏工作室 A' })).toBeVisible()
-  const asideBeforeOpen = (await page.locator('aside').boundingBox())!
   const chatXBeforeOpen = (await page.locator('main.chat').boundingBox())!.x
-  expect(asideBeforeOpen.width).toBe(260)
+  const expectStableSidebar = async () => {
+    const sidebar = (await page.locator('aside').boundingBox())!
+    const chat = (await page.locator('main.chat').boundingBox())!
+    expect(sidebar.width).toBe(260)
+    expect(chat.x - sidebar.x - sidebar.width).toBe(16)
+    expect(chat.x).toBe(chatXBeforeOpen)
+  }
+  await expectStableSidebar()
   await page.locator('article.line.codex a.artifactLink').filter({ hasText: '实时网页' }).click()
   const viewer = page.locator('section.artifactPane.artifactViewer')
   await expect(viewer).toBeVisible()
   await expect(viewer.locator('iframe.artifactFrame')).toBeVisible()
-  expect((await page.locator('aside').boundingBox())!.width).toBe(260)
-  expect((await page.locator('main.chat').boundingBox())!.x).toBeCloseTo(chatXBeforeOpen, 2)
+  await expectStableSidebar()
   const resizer = page.locator('.splitResizer')
   await expect(resizer).toBeVisible()
   await expect(resizer).toHaveAttribute('aria-orientation', 'vertical')
@@ -4090,13 +4095,22 @@ test('HTML iframe 分屏支持拖拽调整两侧宽度、双击复位、键盘�
   await page.setViewportSize({ width: 1280, height: 840 })
   await expect(viewer).toBeVisible()
   await expect(resizer).toBeVisible()
-  expect((await page.locator('aside').boundingBox())!.width).toBe(260)
-  expect((await page.locator('main.chat').boundingBox())!.x).toBeCloseTo(chatXBeforeOpen, 2)
+  await expectStableSidebar()
   await viewer.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(page.locator('section.artifactPane.artifactViewer')).toHaveCount(0)
   await expect(page.locator('aside')).toBeVisible()
-  expect((await page.locator('aside').boundingBox())!.width).toBe(260)
-  expect((await page.locator('main.chat').boundingBox())!.x).toBeCloseTo(chatXBeforeOpen, 2)
+  await expectStableSidebar()
+
+  // At exactly 1100px the message reader must use the same desktop grid as the HTML viewer.
+  await page.setViewportSize({ width: 1100, height: 560 })
+  await expectStableSidebar()
+  await page.locator('article.line.codex .bubble').first().dblclick({ position: { x: 18, y: 18 } })
+  const reader = page.locator('section.artifactPane.messageReader')
+  await expect(reader).toBeVisible()
+  await expectStableSidebar()
+  await reader.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(reader).toHaveCount(0)
+  await expectStableSidebar()
 })
 
 test('工作室状态单图标优先级、侧栏角标不侵入左上角、旧 Hub 已读降级', async ({ page }) => {
