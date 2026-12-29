@@ -4099,7 +4099,7 @@ footer .closeOnly {
   width: 11px;
   height: 11px;
   border: 1.75px solid #e67e22;
-  border-right-color: transparent;
+  border-right-color: #f3dfb6;
   animation: swSpinRing 1s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {

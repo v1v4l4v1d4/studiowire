@@ -4234,6 +4234,8 @@ test('工作室状态单图标优先级、侧栏角标不侵入左上角、旧 H
   const workingBox = (await badge(3).locator('.roomBadgeShape').boundingBox())!
   expect(workingBox.width).toBeCloseTo(11, 1)
   expect(workingBox.height).toBeCloseTo(11, 1)
+  await expect(badge(3).locator('.roomBadgeShape')).toHaveCSS('border-right-color', 'rgb(243, 223, 182)')
+  await expect(badge(3).locator('.roomBadgeShape')).toHaveCSS('border-top-color', 'rgb(230, 126, 34)')
   await expect(badge(1).locator('.roomBadgeShape')).toHaveCSS('width', '13px')
   await expect(badge(5).locator('.roomBadgeShape')).toHaveCSS('width', '8px')
   await expect(badge(1)).toHaveCSS('font-size', '9.5px')
