@@ -1117,9 +1117,10 @@ h1 {
   padding-left: 22px;
 }
 .short {
-  max-height: 200px;
+  max-height: calc(5 * 1.55em + 2px);
   overflow: hidden;
   mask-image: linear-gradient(black 75%, transparent);
+  -webkit-mask-image: linear-gradient(black 75%, transparent);
 }
 .more {
   font-size: 12px;

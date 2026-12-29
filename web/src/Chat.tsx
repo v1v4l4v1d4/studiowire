@@ -411,6 +411,88 @@ const time = (t: number) => new Date(t).toTimeString().slice(0, 5)
 const date = (t: number) =>
   new Date(t).toLocaleDateString(locale, { year: 'numeric', month: 'long', day: 'numeric' })
 
+const COLLAPSED_LINES = 5
+
+type RenderedLine = { top: number; bottom: number; center: number; isolated: boolean }
+
+function measureMessageLayout(root: HTMLElement) {
+  const rootRect = root.getBoundingClientRect()
+  if (rootRect.width <= 0) return { overflow: false, collapsedHeight: 0 }
+  const rootLineHeight = parseFloat(getComputedStyle(root).lineHeight) || 21.7
+  const tolerance = Math.max(2, rootLineHeight * 0.38)
+  const tokens: RenderedLine[] = []
+  const addRect = (rect: DOMRect, isolated = false) => {
+    if (rect.width <= 0.5 || rect.height <= 0.5) return
+    tokens.push({ top: rect.top, bottom: rect.bottom, center: (rect.top + rect.bottom) / 2, isolated })
+  }
+  const excluded = 'button, svg, style, script, .katex, .artifactInlineImage, .artifactImageLoading, .artifactImageFallback'
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let node = walker.nextNode()
+  while (node) {
+    const parent = node.parentElement
+    if (node.textContent?.trim() && parent && !parent.closest(excluded)) {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      for (const rect of Array.from(range.getClientRects())) addRect(rect)
+    }
+    node = walker.nextNode()
+  }
+  const blockHasTextOutsideFormula = (block: Element) => {
+    const blockWalker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT)
+    let text = blockWalker.nextNode()
+    while (text) {
+      const parent = text.parentElement
+      if (text.textContent?.trim() && parent && !parent.closest(excluded)) return true
+      text = blockWalker.nextNode()
+    }
+    return false
+  }
+  for (const formula of Array.from(root.querySelectorAll<HTMLElement>('.katex-display, .katex'))) {
+    if (formula.matches('.katex-display')) {
+      addRect(formula.getBoundingClientRect(), true)
+      continue
+    }
+    if (formula.closest('.katex-display')) continue
+    if (formula.parentElement?.closest('.katex')) continue
+    const block = formula.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote') ?? root
+    if (!blockHasTextOutsideFormula(block)) addRect(formula.getBoundingClientRect())
+  }
+  tokens.sort((a, b) => a.center - b.center || a.top - b.top)
+  const lines: RenderedLine[] = []
+  let current: RenderedLine | null = null
+  for (const token of tokens) {
+    if (token.isolated) {
+      lines.push({ ...token })
+      current = null
+      continue
+    }
+    if (current && Math.abs(current.center - token.center) <= tolerance) {
+      current.top = Math.min(current.top, token.top)
+      current.bottom = Math.max(current.bottom, token.bottom)
+      current.center = (current.top + current.bottom) / 2
+    } else {
+      if (lines.length >= COLLAPSED_LINES + 1) break
+      const next = { ...token }
+      lines.push(next)
+      current = next
+    }
+  }
+  lines.sort((a, b) => a.top - b.top || a.bottom - b.bottom)
+  if (lines.length <= COLLAPSED_LINES) return { overflow: false, collapsedHeight: 0 }
+  const fifth = lines[COLLAPSED_LINES - 1]
+  let clipBottom = fifth.bottom
+  for (const media of Array.from(
+    root.querySelectorAll<HTMLElement>('.artifactInlineImage, .artifactImageLoading, .artifactImageFallback'),
+  )) {
+    const rect = media.getBoundingClientRect()
+    if (rect.width > 0.5 && rect.height > 0.5 && rect.top < fifth.bottom) {
+      clipBottom = Math.max(clipBottom, rect.bottom)
+    }
+  }
+  const collapsedHeight = Math.min(root.scrollHeight, Math.ceil(clipBottom - rootRect.top) + 1)
+  return { overflow: true, collapsedHeight }
+}
+
 function Bubble({
   backend,
   roomId,
@@ -439,7 +521,37 @@ function Bubble({
   onOpenArtifact: (target: LocalArtifactHref) => void
 }) {
   const [expand, setExpand] = useState(false)
-  const long = m.body.length > 700 || m.body.split('\n').length > 12
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [layout, setLayout] = useState({ overflow: false, collapsedHeight: 0 })
+  useLayoutEffect(() => {
+    const element = bodyRef.current
+    if (!element) return
+    const measure = () => {
+      const next = measureMessageLayout(element)
+      setLayout((previous) =>
+        previous.overflow === next.overflow && previous.collapsedHeight === next.collapsedHeight
+          ? previous
+          : next,
+      )
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    const observeLayout = () => {
+      observer.observe(element)
+      for (const child of Array.from(element.children)) observer.observe(child)
+    }
+    observeLayout()
+    const mutations = new MutationObserver(() => {
+      observeLayout()
+      measure()
+    })
+    mutations.observe(element, { childList: true })
+    return () => {
+      observer.disconnect()
+      mutations.disconnect()
+    }
+  }, [m.body])
+  const collapsed = layout.overflow && !expand
   const who = m.from
   const user = who === 'user'
   const hasImages = !!m.images?.length
@@ -503,7 +615,11 @@ function Bubble({
               </div>
             )}
             {hasText && (
-              <div className={'markdown ' + (long && !expand ? 'short' : '')}>
+              <div
+                ref={bodyRef}
+                className={'markdown ' + (collapsed ? 'short' : '')}
+                style={collapsed ? { maxHeight: `${layout.collapsedHeight}px` } : undefined}
+              >
                 <MessageBody
                   text={m.body}
                   marks={messageComments}
@@ -514,7 +630,7 @@ function Bubble({
                 />
               </div>
             )}
-            {long && (
+            {layout.overflow && (
               <button className="bare more" onClick={() => setExpand(!expand)}>
                 {expand ? t('collapse') : t('expand_full')}
                 {expand ? <ChevronUp size={15} /> : <ChevronDown size={15} />}

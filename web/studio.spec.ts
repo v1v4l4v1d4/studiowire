@@ -4545,3 +4545,184 @@ test('桌面端保留侧栏使用说明，手机抽屉隐藏使用说明', async
   await expect(page.locator('aside.open .sideFoot .status')).toBeVisible()
   await expect(docs).toBeHidden()
 })
+
+test('消息按实际排版超过五行默认收起，短消息不收起且可展开再收起', async ({ page }) => {
+  const now = Date.now()
+  const room = {
+    id: 'r',
+    name: '消息收起测试工作室',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 2,
+    last_seen_id: 2,
+    members: { codex: { id: 'c', project: 'p', path: '/work', title: 'Codex', state: 'idle' } },
+  }
+  const longBody = '这是一条超过五行但少于七百字的长消息，用来验证按实际排版行数默认收起。'.repeat(4)
+  expect(longBody.length).toBeLessThan(700)
+  expect(longBody).not.toContain('\n')
+  const messages = [
+    { id: 1, from: 'codex', to: 'user', body: '这是一条短消息。', status: 'posted', time: now - 2000 },
+    { id: 2, from: 'codex', to: 'user', body: longBody, status: 'posted', time: now - 1000 },
+  ]
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'r' }))
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages**', (route) => route.fulfill({ json: messages }))
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
+  const longArticle = page.locator('article.line').filter({ hasText: '这是一条超过五行' })
+  const shortArticle = page.locator('article.line').filter({ hasText: '这是一条短消息。' })
+  const longBodyEl = longArticle.locator('.markdown')
+  await expect(longBodyEl).toHaveClass(/short/)
+  await expect(longArticle.getByRole('button', { name: '展开全文', exact: true })).toBeVisible()
+  await expect(shortArticle.locator('.markdown')).not.toHaveClass(/short/)
+  await expect(shortArticle.locator('.more')).toHaveCount(0)
+
+  const collapsed = await longBodyEl.evaluate((el) => ({
+    client: el.clientHeight,
+    scroll: el.scrollHeight,
+    lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+  }))
+  expect(collapsed.scroll).toBeGreaterThan(collapsed.client)
+  expect(collapsed.client).toBeGreaterThan(collapsed.lineHeight * 4.4)
+  expect(collapsed.client).toBeLessThanOrEqual(collapsed.lineHeight * 5 + 2)
+
+  await longArticle.getByRole('button', { name: '展开全文', exact: true }).click()
+  await expect(longBodyEl).not.toHaveClass(/short/)
+  await expect(longArticle.getByRole('button', { name: '收起', exact: true })).toBeVisible()
+  const expanded = await longBodyEl.evaluate((el) => ({
+    client: el.clientHeight,
+    scroll: el.scrollHeight,
+    lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+  }))
+  expect(expanded.scroll).toBeLessThanOrEqual(expanded.client + 1)
+  expect(expanded.client).toBeGreaterThan(expanded.lineHeight * 5)
+
+  await longArticle.getByRole('button', { name: '收起', exact: true }).click()
+  await expect(longBodyEl).toHaveClass(/short/)
+  await expect(longArticle.getByRole('button', { name: '展开全文', exact: true })).toBeVisible()
+})
+
+test('真实文字行测量：五短段落完整、六短段落按第五行底边裁剪、公式与内嵌图不误折且宽窄变化正常', async ({
+  page,
+}) => {
+  const now = Date.now()
+  const room = {
+    id: 'r',
+    name: '真实文字行测量工作室',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 5,
+    last_seen_id: 5,
+    members: { codex: { id: 'c', project: 'p', path: '/work', title: 'Codex', state: 'idle' } },
+  }
+  const tallPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAANwAAACWAQMAAACPV3TIAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAADUExURcSt/wd3Lm8AAAAHdElNRQfqDB0JLCrx02nwAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDI2LTEyLTI5VDA5OjQ0OjQyKzAwOjAwS4tZHwAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyNi0xMi0yOVQwOTo0NDo0MiswMDowMDrW4aMAAAAodEVYdGRhdGU6dGltZXN0YW1wADIwMjYtMTItMjlUMDk6NDQ6NDIrMDA6MDBtw8B8AAAAG0lEQVRYw+3BAQ0AAADCoPdPbQ8HFAAAAMCzARD+AAF4sS3BAAAAAElFTkSuQmCC',
+    'base64',
+  )
+  const responsiveBody = '响应式宽度变化测试内容。'.repeat(18)
+  const messages = [
+    { id: 1, from: 'codex', to: 'user', body: '甲一\n\n甲二\n\n甲三\n\n甲四\n\n甲五', status: 'posted', time: now - 5000 },
+    { id: 2, from: 'codex', to: 'user', body: '乙一\n\n乙二\n\n乙三\n\n乙四\n\n乙五\n\n乙六', status: 'posted', time: now - 4000 },
+    {
+      id: 3,
+      from: 'codex',
+      to: 'user',
+      body: '含公式 $x^2$ 的一行\n\n公式第二行\n\n公式第三行\n\n公式第四行\n\n公式第五行',
+      status: 'posted',
+      time: now - 3000,
+    },
+    { id: 4, from: 'codex', to: 'user', body: '丙一行说明\n\n![示意图](file:///tmp/tall-diagram.png)', status: 'posted', time: now - 2000 },
+    { id: 5, from: 'codex', to: 'user', body: responsiveBody, status: 'posted', time: now - 1000 },
+  ]
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'r' }))
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages**', (route) => route.fulfill({ json: messages }))
+  await page.route('**/api/rooms/*/artifact**', (route) =>
+    route.fulfill({ body: tallPng, contentType: 'image/png' }),
+  )
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
+  const article = (prefix: string) => page.locator('article.line').filter({ hasText: prefix })
+
+  // Five single-line paragraphs are five text lines: never collapsed on a narrow phone.
+  const five = article('甲一')
+  await expect(five.locator('p')).toHaveText(['甲一', '甲二', '甲三', '甲四', '甲五'])
+  await expect(five.locator('.markdown')).not.toHaveClass(/short/)
+  await expect(five.locator('.more')).toHaveCount(0)
+
+  // Six single-line paragraphs: clip at the real bottom of the fifth rendered text line.
+  const six = article('乙一')
+  const sixBody = six.locator('.markdown')
+  await expect(sixBody).toHaveClass(/short/)
+  await expect(six.getByRole('button', { name: '展开全文', exact: true })).toBeVisible()
+  const sixMetrics = () =>
+    six.evaluate((root) => {
+      const md = root.querySelector('.markdown')!
+      const paragraphs = Array.from(md.querySelectorAll('p'))
+      const rectOf = (el: Element) => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        return range.getBoundingClientRect()
+      }
+      const box = md.getBoundingClientRect()
+      return {
+        boxBottom: box.bottom,
+        fifthBottom: rectOf(paragraphs[4]).bottom,
+        sixthTop: rectOf(paragraphs[5]).top,
+      }
+    })
+  const narrowSix = await sixMetrics()
+  expect(narrowSix.fifthBottom).toBeLessThanOrEqual(narrowSix.boxBottom + 0.75)
+  expect(narrowSix.sixthTop).toBeGreaterThanOrEqual(narrowSix.boxBottom - 0.5)
+
+  // Inline KaTeX internals must not be counted as extra lines.
+  const formula = article('含公式')
+  await expect(formula.locator('.katex')).toHaveCount(1)
+  await expect(formula.locator('.markdown')).not.toHaveClass(/short/)
+  await expect(formula.locator('.more')).toHaveCount(0)
+
+  // One text line plus a 150px-tall inline image is still one text line, not a long message.
+  const image = article('丙一行说明')
+  const inlineImage = image.locator('.artifactInlineImage img')
+  await expect(inlineImage).toBeVisible()
+  await expect
+    .poll(async () => (await inlineImage.boundingBox())?.height ?? 0)
+    .toBeGreaterThan(140)
+  await expect(image.locator('.markdown')).not.toHaveClass(/short/)
+  await expect(image.locator('.more')).toHaveCount(0)
+
+  // Width changes from drag/split/viewport must re-measure: 6 lines at 390px, 2 lines at 1440px.
+  const responsive = article('响应式宽度变化测试内容。')
+  await expect(responsive.locator('.markdown')).toHaveClass(/short/)
+  await expect(responsive.getByRole('button', { name: '展开全文', exact: true })).toBeVisible()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(responsive.locator('.markdown')).not.toHaveClass(/short/)
+  await expect(responsive.locator('.more')).toHaveCount(0)
+  await expect(sixBody).toHaveClass(/short/)
+  const wideSix = await sixMetrics()
+  expect(wideSix.fifthBottom).toBeLessThanOrEqual(wideSix.boxBottom + 0.75)
+  expect(wideSix.sixthTop).toBeGreaterThanOrEqual(wideSix.boxBottom - 0.5)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(responsive.locator('.markdown')).toHaveClass(/short/)
+  await expect(responsive.getByRole('button', { name: '展开全文', exact: true })).toBeVisible()
+})
