@@ -1380,20 +1380,18 @@ test('消息评论定位原文、持久保存、合并发送和独立删除', as
   await annotate('code [data-source]', '改成短 ID')
   await expect(reader.locator('mark')).toHaveCount(2)
 
-  // Hovering a comment highlight pops up the bottom-right frosted-glass [编辑 | 删除] capsule,
-  // stays open during the 500ms grace bridge when moving onto the capsule, pre-fills with cursor at end, and updates in place.
+  // Hovering a comment highlight no longer shows a floating [编辑 | 删除] capsule.
+  // Clicking the highlight opens its comment card, where editing happens inline with cursor at end.
   const secondMark = reader.locator('code mark')
   await secondMark.hover()
-  const quickPill = reader.locator('.commentQuickPill')
-  await expect(quickPill).toBeVisible()
-  await page.mouse.move(10, 10)
-  await page.waitForTimeout(220)
-  await expect(quickPill).toBeVisible()
-  await quickPill.hover()
-  await page.waitForTimeout(420)
-  await expect(quickPill).toBeVisible()
-  await quickPill.getByRole('button', { name: '编辑评论', exact: true }).click()
-  const editArea = reader.getByLabel('输入评论')
+  await page.waitForTimeout(160)
+  await expect(page.locator('.commentQuickPill')).toHaveCount(0)
+  await secondMark.click()
+  const activeCommentCard = page.locator('.noteCard.active').filter({ hasText: '改成短 ID' }).first()
+  await expect(activeCommentCard).toBeVisible()
+  await activeCommentCard.getByRole('button', { name: '编辑评论', exact: true }).click()
+  const editArea = activeCommentCard.getByLabel('输入评论')
+  await expect(editArea).toBeFocused()
   await expect(editArea).toHaveValue('改成短 ID')
   expect(
     await editArea.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]),
@@ -1404,6 +1402,11 @@ test('消息评论定位原文、持久保存、合并发送和独立删除', as
   await page.keyboard.press('Enter')
   await expect(editArea).toHaveCount(0)
 
+  const openNoteList = page.locator('dialog.noteList[open]')
+  if (await openNoteList.count()) {
+    await openNoteList.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(openNoteList).toHaveCount(0)
+  }
   await reader.getByLabel('关闭', { exact: true }).click()
   await page.locator('.draftNote').click()
   await expect(page.locator('.noteList')).toContainText('第 3 行')
@@ -1735,10 +1738,19 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     await expect(mdRollbackMark).toBeVisible()
     await expect(viewer.locator('.dockCountBadge')).toHaveText('2')
     await mdRollbackMark.hover()
-    await expect(viewer.locator('.commentQuickPill')).toBeVisible()
-    await viewer.locator('.commentQuickPill').getByRole('button', { name: '删除评论', exact: true }).click()
+    await expect(page.locator('.commentQuickPill')).toHaveCount(0)
+    await mdRollbackMark.click()
+    const rollbackCard = page.locator('.noteCard.active').filter({ hasText: '回滚步骤需演练' })
+    await expect(rollbackCard).toBeVisible()
+    await rollbackCard.getByRole('button', { name: '删除', exact: true }).click()
+    await rollbackCard.getByRole('button', { name: '确认删除', exact: true }).click()
     await expect(mdRollbackMark).toHaveCount(0)
     await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
+    const rollbackNoteList = page.locator('dialog.noteList[open]')
+    if (await rollbackNoteList.count()) {
+      await rollbackNoteList.getByRole('button', { name: '关闭', exact: true }).click()
+      await expect(rollbackNoteList).toHaveCount(0)
+    }
     await closeViewer()
     await expect(page.locator('.draftNote')).toContainText('1 条评论')
 
@@ -1826,15 +1838,18 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     const cardPin = frame.locator('.sw-pin').first()
     await expect(cardPin).toHaveText('1')
     await cardPin.hover()
-    const quickPill = viewer.locator('.commentQuickPill')
-    await expect(quickPill).toBeVisible()
-    const pinBox = (await cardPin.boundingBox())!
-    const pillBox = (await quickPill.boundingBox())!
-    expect(pillBox.x - (pinBox.x + pinBox.width)).toBeGreaterThanOrEqual(2)
-    expect(pillBox.x - (pinBox.x + pinBox.width)).toBeLessThanOrEqual(12)
-    expect(
-      Math.abs(pillBox.y + pillBox.height / 2 - (pinBox.y + pinBox.height / 2)),
-    ).toBeLessThanOrEqual(5)
+    await page.waitForTimeout(160)
+    await expect(page.locator('.commentQuickPill')).toHaveCount(0)
+    await cardPin.click()
+    const regionCard = page.locator('.noteCard.active').filter({ hasText: '这个卡片留白收一下' })
+    await expect(regionCard).toBeVisible()
+    await expect(regionCard.locator('.noteRegionBadge')).toHaveText('1')
+    await expect(regionCard.getByRole('button', { name: '编辑评论', exact: true })).toBeVisible()
+    const regionNoteList = page.locator('dialog.noteList[open]')
+    if (await regionNoteList.count()) {
+      await regionNoteList.getByRole('button', { name: '关闭', exact: true }).click()
+      await expect(regionNoteList).toHaveCount(0)
+    }
     await closeViewer()
     await expect(page.locator('.draftNote')).toContainText('4 条评论')
 
@@ -2527,7 +2542,7 @@ document.getElementById("run-btn").addEventListener("click", async () => {
     await frame.locator('#run-btn').click()
     await expect(frame.locator('#counter-out')).toHaveText('计数: 1')
 
-    // 4) Turn on Select region ("框选区域"), pick the button DOM node, save a comment, verify pin + frosted-glass quick capsule.
+    // 4) Turn on Select region ("框选区域"), pick the button DOM node, save a comment, verify pin + clicking it activates its card (no hover quick capsule).
     await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
     await frame.locator('#run-btn').click()
     const popover = viewer.locator('.notePopover')
@@ -2537,12 +2552,23 @@ document.getElementById("run-btn").addEventListener("click", async () => {
     await popover.getByRole('button', { name: '保存评论', exact: true }).click()
 
     await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
-    // Turn off regionMode so hovering pin triggers quick edit/delete capsule.
+    // Turn off regionMode: hovering the pin still shows no quick capsule; clicking it activates the matching card.
     await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
     const pin = frame.locator('.sw-pin').first()
     await expect(pin).toHaveText('1')
     await pin.hover()
-    await expect(viewer.locator('.commentQuickPill')).toBeVisible()
+    await page.waitForTimeout(160)
+    await expect(page.locator('.commentQuickPill')).toHaveCount(0)
+    await pin.click()
+    const runCard = page.locator('.noteCard.active').filter({ hasText: '按钮改成主色调' })
+    await expect(runCard).toBeVisible()
+    await expect(runCard.locator('.noteRegionBadge')).toHaveText('1')
+    await expect(runCard.getByRole('button', { name: '编辑评论', exact: true })).toBeVisible()
+    const runNoteList = page.locator('dialog.noteList[open]')
+    if (await runNoteList.count()) {
+      await runNoteList.getByRole('button', { name: '关闭', exact: true }).click()
+      await expect(runNoteList).toHaveCount(0)
+    }
 
     // 5) Navigate to subpage /dir/next?step=2#review inside the same preview iframe:
     //    header/(i)-path/open-tab sync immediately, old /app pin is NOT drawn on /dir/next, and saving a comment binds target_path to /dir/next!
@@ -5211,13 +5237,16 @@ test('动态 Tab / Step 视图切换（innerHTML 替换与 display:none 隐藏�
   await expect(sidebar.locator('.noteRegionBadge')).toHaveText(['1', '2'])
   await expect(sidebar.locator('.noteOffViewTag')).toHaveCount(0)
 
-  // 3) Inline edit via quick-edit pill on pin #1: disables collapse (»), updates in place, and consumes editRequest!
+  // 3) Hovering pin #1 shows no quick capsule. Clicking it activates card #2; edit inline from the card's own action!
   await frame.locator('.sw-pin').first().hover()
-  const quickPill = viewer.locator('.commentQuickPill')
-  await expect(quickPill).toBeVisible()
-  await quickPill.getByRole('button', { name: '编辑评论', exact: true }).click()
+  await page.waitForTimeout(160)
+  await expect(page.locator('.commentQuickPill')).toHaveCount(0)
+  await frame.locator('.sw-pin').first().click()
+  await expect(cards.nth(1)).toHaveClass(/active/)
+  await expect(cards.nth(1)).toContainText('这里的通俗解释框加个闪电小图标')
+  await cards.nth(1).getByRole('button', { name: '编辑评论', exact: true }).click()
   await expect(collapseBtn).toBeDisabled()
-  const editArea = sidebar.getByLabel('输入评论')
+  const editArea = cards.nth(1).getByLabel('输入评论')
   await expect(editArea).toBeFocused()
   await editArea.fill('这里的通俗解释框加个闪电小图标（已确认）')
   await editArea.press('Enter')
@@ -5225,7 +5254,7 @@ test('动态 Tab / Step 视图切换（innerHTML 替换与 display:none 隐藏�
   await expect(collapseBtn).toBeEnabled()
   await expect(sidebar).toContainText('这里的通俗解释框加个闪电小图标（已确认）')
 
-  // Collapse and re-open right rail: consumed editRequest must NOT re-open inline editing!
+  // Collapse and re-open right rail: it must NOT re-open inline editing!
   await collapseBtn.click()
   await expect(sidebar).toHaveCount(0)
   await viewer.getByRole('button', { name: '3 条评论', exact: true }).click()

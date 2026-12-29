@@ -44,7 +44,6 @@ import {
   type Room,
 } from './shared'
 import {
-  CommentQuickActions,
   copyTextToClipboard,
   FloatingSelectionPopover,
   InspectorFloatDock,
@@ -56,7 +55,6 @@ import {
   NoteList,
   revealStageElementIfNeeded,
   sameAnchorMap,
-  useCommentQuickTarget,
   useWideComments,
   useSettledSelection,
   type InspectorMenuItem,
@@ -319,8 +317,6 @@ function ArtifactSource({
   rootRef,
   readonly = false,
   onOpenNotes,
-  onHoverMark,
-  onLeaveMark,
   onClickMark,
   onScrollClear,
   activeNoteId,
@@ -333,8 +329,6 @@ function ArtifactSource({
   rootRef: RefObject<HTMLDivElement | null>
   readonly?: boolean
   onOpenNotes: (ids: number[]) => void
-  onHoverMark?: (noteId: number, anchor: SelectionAnchor) => void
-  onLeaveMark?: () => void
   onClickMark?: (noteId: number, anchor: SelectionAnchor) => void
   onScrollClear?: () => void
   activeNoteId?: number
@@ -387,24 +381,6 @@ function ArtifactSource({
       role="region"
       aria-label={t('artifact_source')}
       onScroll={onScrollClear}
-      onPointerMove={(event) => {
-        if (readonly || event.buttons !== 0) return
-        const mark = (event.target as Element).closest<HTMLElement>('mark[data-artifact-notes]')
-        const ids = mark?.dataset.artifactNotes
-          ?.split(' ')
-          .map(Number)
-          .filter((id) => id > 0)
-        if (mark && ids?.length) {
-          const targetId = ids[ids.length - 1]
-          onHoverMark?.(
-            targetId,
-            measureNoteMarksAnchor(rootRef.current, 'data-artifact-notes', targetId, mark),
-          )
-        } else {
-          onLeaveMark?.()
-        }
-      }}
-      onPointerLeave={() => onLeaveMark?.()}
       onClick={(event) => {
         const mark = (event.target as Element).closest<HTMLElement>('mark[data-artifact-notes]')
         const ids = mark?.dataset.artifactNotes
@@ -654,17 +630,7 @@ export function ArtifactViewer({
     Boolean(pageTitle.trim()) &&
     (artifact?.kind === 'url' || (artifact?.kind === 'html' && mode === 'preview'))
   const title = useHtmlPageTitle ? pageTitle.trim() : fallbackTitle
-  const quickTarget = useCommentQuickTarget(
-    !readonly && !draft && !editingNote && !pick && !view && !imageDragging && !imagePanning,
-  )
   const activeMarkId = draft ? 0 : (editingNote?.note.id ?? activeNoteId)
-  const hoveredNote = useMemo(
-    () =>
-      quickTarget.target && artifact
-        ? artifact.comments.find((n) => n.id === quickTarget.target!.noteId)
-        : undefined,
-    [artifact, quickTarget.target],
-  )
   function openArtifactComments() {
     if (wide && artifact && (artifact.comments.length > 0 || Boolean(draft))) {
       setSidebarOpen(true)
@@ -733,8 +699,8 @@ export function ArtifactViewer({
   function focusArtifactNote(id: number, focusY?: number) {
     setActiveNoteId(id)
     setSidebarFocusY(focusY)
-    quickTarget.dismissNow()
-    if (wide && artifact && artifact.comments.length > 0) {
+    const currentArtifact = artifactRef.current ?? artifact
+    if (wide && currentArtifact && currentArtifact.comments.length > 0) {
       setSidebarOpen(true)
       setView(undefined)
     } else {
@@ -744,7 +710,6 @@ export function ArtifactViewer({
   function selectArtifactSidebarNote(note: Note, cardHeight?: number) {
     setActiveNoteId(note.id)
     setSidebarFocusY(undefined)
-    quickTarget.dismissNow()
     revealArtifactNote(note.id, cardHeight, true)
   }
 
@@ -915,7 +880,6 @@ export function ArtifactViewer({
   useLayoutEffect(() => {
     setFrameEpoch(0)
     setInfoOpen(false)
-    quickTarget.dismissNow()
     setPick(undefined)
     const cur = artifactRef.current
     if (cur?.kind === 'url') {
@@ -1043,7 +1007,6 @@ export function ArtifactViewer({
           : (nextParsed.pathname || '/') + nextParsed.search + nextParsed.hash
       const nextCanonical = nextParsed.toString()
       const nextPreviewPath = `preview/${tokMatch[1]}${suffix}`
-      quickTarget.dismissNow()
       setPick(undefined)
       setDraft(undefined)
       setEditingNote(undefined)
@@ -1138,13 +1101,6 @@ export function ArtifactViewer({
           anchor: frameAnchor(data.anchor || data.rect),
           isRegion: true,
         })
-      } else if (data.type === 'hover-note' && typeof data.id === 'number') {
-        quickTarget.enterSource(
-          Number(data.id),
-          frameAnchor(data.anchor || data.rect, data.pin ? 'beside' : undefined),
-        )
-      } else if (data.type === 'leave-note') {
-        quickTarget.leaveSource()
       } else if (data.type === 'click-note' && typeof data.id === 'number') {
         const id = Number(data.id)
         const y =
@@ -1232,7 +1188,6 @@ export function ArtifactViewer({
         : undefined
     },
     (next) => {
-      if (next) quickTarget.dismissNow()
       setPick(next)
     },
   )
@@ -1267,7 +1222,6 @@ export function ArtifactViewer({
     },
     (next) => {
       if (next) {
-        quickTarget.dismissNow()
         setPick(next)
       } else {
         setPick((old) => (old?.kind === 'markdown' ? undefined : old))
@@ -1284,7 +1238,6 @@ export function ArtifactViewer({
     setEditingNote(undefined)
     setValue('')
     setError('')
-    quickTarget.dismissNow()
     window.getSelection()?.removeAllRanges()
   }
 
@@ -1296,7 +1249,6 @@ export function ArtifactViewer({
     setPick(undefined)
     setValue('')
     setError('')
-    quickTarget.dismissNow()
     if (wide) {
       setSidebarOpen(true)
       setView(undefined)
@@ -1343,7 +1295,6 @@ export function ArtifactViewer({
   }
 
   function resetImageZoom() {
-    quickTarget.dismissNow()
     setImageZoom(1)
     setImagePan({ x: 0, y: 0 })
     setImagePanning(false)
@@ -1356,7 +1307,6 @@ export function ArtifactViewer({
     const prevZoom = imageZoomRef.current
     const nextZoom = Math.max(1, Math.min(6, nextZoomRaw))
     if (Math.abs(nextZoom - prevZoom) < 0.001) return
-    quickTarget.dismissNow()
     if (nextZoom <= 1.001 || !stage) {
       setImageZoom(1)
       setImagePan({ x: 0, y: 0 })
@@ -1458,7 +1408,6 @@ export function ArtifactViewer({
       event.currentTarget.setPointerCapture?.(event.pointerId)
       const map = imagePointersRef.current
       map.set(event.pointerId, { x: event.clientX, y: event.clientY })
-      quickTarget.dismissNow()
       if (map.size >= 2) {
         const [a, b] = Array.from(map.values())
         imagePanGestureRef.current = {
@@ -1577,7 +1526,6 @@ export function ArtifactViewer({
     if (!start.moved) {
       start.moved = true
       setImageDragging(true)
-      quickTarget.dismissNow()
       setEditingNote(undefined)
       setPick(undefined)
       setDraft(undefined)
@@ -1699,7 +1647,6 @@ export function ArtifactViewer({
 
   function beginImageDraft() {
     if (!artifact || readonly) return
-    quickTarget.dismissNow()
     setEditingNote(undefined)
     const region =
       imageRegion && imageRegion.w > 0.005 && imageRegion.h > 0.005
@@ -1822,19 +1769,6 @@ export function ArtifactViewer({
     onChanged()
   }
 
-  async function quickRemove(note: Note) {
-    if (busy) return
-    setBusy(true)
-    setError('')
-    try {
-      await remove(note)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function submitDirectArtifactComment(rawText: string) {
     if (!artifact || readonly || !request.messageId) return
     const text = rawText.trim()
@@ -1894,7 +1828,6 @@ export function ArtifactViewer({
   }
 
   function reloadUrlFrame() {
-    quickTarget.dismissNow()
     setPick(undefined)
     setDraft(undefined)
     setEditingNote(undefined)
@@ -1907,7 +1840,6 @@ export function ArtifactViewer({
   function reloadHtmlArtifact() {
     const cur = artifactRef.current
     if (!cur || cur.kind !== 'html') return
-    quickTarget.dismissNow()
     setPick(undefined)
     setDraft(undefined)
     setEditingNote(undefined)
@@ -2431,12 +2363,9 @@ export function ArtifactViewer({
                 onOpenNotes={(ids) => {
                   if (ids.length) focusArtifactNote(ids[0])
                 }}
-                onHoverMark={quickTarget.enterSource}
-                onLeaveMark={quickTarget.leaveSource}
                 onClickMark={(noteId, anchor) => focusArtifactNote(noteId, anchor.top)}
                 onScrollClear={() => {
                   if (sourceRef.current) railScrollSyncRef.current?.(sourceRef.current.scrollTop)
-                  quickTarget.dismissNow()
                   setPick((old) => (old?.kind === artifact.kind ? undefined : old))
                 }}
               />
@@ -2446,39 +2375,12 @@ export function ArtifactViewer({
                 ref={markdownScrollRef}
                 onScroll={(event) => {
                   railScrollSyncRef.current?.(event.currentTarget.scrollTop)
-                  quickTarget.dismissNow()
                   setPick((old) => (old?.kind === 'markdown' ? undefined : old))
                 }}
               >
                 <div
                   className="markdown artifactMarkdown"
                   ref={markdownRef}
-                  onPointerMove={(event) => {
-                    if (readonly || draft || editingNote || pick || view || event.buttons !== 0)
-                      return
-                    const mark = (event.target as Element).closest<HTMLElement>(
-                      'mark[data-artifact-notes]',
-                    )
-                    const ids = mark?.dataset.artifactNotes
-                      ?.split(' ')
-                      .map(Number)
-                      .filter((id) => id > 0)
-                    if (mark && ids?.length) {
-                      const targetId = ids[ids.length - 1]
-                      quickTarget.enterSource(
-                        targetId,
-                        measureNoteMarksAnchor(
-                          markdownRef.current,
-                          'data-artifact-notes',
-                          targetId,
-                          mark,
-                        ),
-                      )
-                    } else {
-                      quickTarget.leaveSource()
-                    }
-                  }}
-                  onPointerLeave={() => quickTarget.leaveSource()}
                   onClick={(event) => {
                     if ((event.target as Element).closest('a[href]')) return
                     const mark = (event.target as Element).closest<HTMLElement>(
@@ -2608,7 +2510,6 @@ export function ArtifactViewer({
               <div
                 ref={imageStageRef}
                 className="artifactStageImage"
-                onScroll={() => quickTarget.dismissNow()}
                 onContextMenu={(event) => {
                   const target = event.target as Element | null
                   if (target?.closest('.notePopover')) return
@@ -2730,17 +2631,6 @@ export function ArtifactViewer({
                             title={note.quote}
                             aria-label={note.quote}
                             onPointerDown={(event) => event.stopPropagation()}
-                            onPointerEnter={(event) => {
-                              if (!readonly) {
-                                const badge =
-                                  event.currentTarget.querySelector('span') || event.currentTarget
-                                quickTarget.enterSource(note.id, {
-                                  ...measureElementAnchor(badge),
-                                  placement: 'beside',
-                                })
-                              }
-                            }}
-                            onPointerLeave={() => quickTarget.leaveSource()}
                             onClick={(event) => {
                               event.stopPropagation()
                               const badge =
@@ -2819,43 +2709,6 @@ export function ArtifactViewer({
             />
           </div>
         ) : null}
-
-        {hoveredNote && quickTarget.target && !draft && !editingNote && !pick && (
-          <CommentQuickActions
-            anchor={quickTarget.target.anchor}
-            busy={busy}
-            onPointerEnter={quickTarget.enterPill}
-            onPointerLeave={quickTarget.leavePill}
-            onFocusCapture={quickTarget.focusPill}
-            onBlurCapture={quickTarget.blurPill}
-            onEdit={() => {
-              rememberStageScroll()
-              const anchor = quickTarget.target!.anchor
-              quickTarget.dismissNow()
-              if (wide) {
-                setActiveNoteId(hoveredNote.id)
-                setSidebarOpen(true)
-                setView(undefined)
-                setSidebarFocusY(anchor.top)
-                setEditRequest((previous) => ({
-                  id: hoveredNote.id,
-                  token: (previous?.token ?? 0) + 1,
-                }))
-                return
-              }
-              setPick(undefined)
-              setDraft(undefined)
-              setEditingNote({ note: hoveredNote, anchor })
-              setValue(hoveredNote.text)
-              setError('')
-            }}
-            onDelete={() => {
-              const toDelete = hoveredNote
-              quickTarget.dismissNow()
-              void quickRemove(toDelete)
-            }}
-          />
-        )}
 
         {artifact && !(wide && draft) && (editingNote || draft || (!readonly && pick)) && (
           <FloatingSelectionPopover

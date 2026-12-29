@@ -1077,10 +1077,6 @@ html.sw-region .sw-pin{cursor:pointer!important}
       var r=pin.getBoundingClientRect();
       return {left:r.left,top:r.top,bottom:r.bottom,width:r.width,height:r.height};
     }
-    pin.addEventListener('pointerenter',function(){
-      if(!state.regionMode)post('hover-note',{id:mark.id,rect:anchorRect(),pin:true});
-    });
-    pin.addEventListener('pointerleave',function(){post('leave-note');});
     pin.addEventListener('click',function(ev){
       ev.preventDefault();ev.stopPropagation();
       post('click-note',{id:mark.id,rect:anchorRect(),pin:true});

@@ -1290,247 +1290,6 @@ export function measureNoteMarksAnchor(
   }
 }
 
-export function useCommentQuickTarget(enabled: boolean) {
-  const [target, setTarget] = useState<{ noteId: number; anchor: SelectionAnchor; pinned: boolean }>()
-  const targetRef = useRef(target)
-  targetRef.current = target
-  const overSourceRef = useRef(false)
-  const overPillRef = useRef(false)
-  const pillFocusRef = useRef(false)
-  const pinnedRef = useRef(false)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-
-  const clearHideTimer = () => {
-    if (timerRef.current !== undefined) {
-      clearTimeout(timerRef.current)
-      timerRef.current = undefined
-    }
-  }
-
-  const dismissNow = () => {
-    clearHideTimer()
-    overSourceRef.current = false
-    overPillRef.current = false
-    pillFocusRef.current = false
-    pinnedRef.current = false
-    setTarget(undefined)
-  }
-
-  const scheduleHide = (delayMs = 500) => {
-    clearHideTimer()
-    timerRef.current = setTimeout(() => {
-      timerRef.current = undefined
-      if (
-        overSourceRef.current ||
-        overPillRef.current ||
-        pillFocusRef.current ||
-        pinnedRef.current
-      ) {
-        return
-      }
-      setTarget(undefined)
-    }, delayMs)
-  }
-
-  const enterSource = (noteId: number, anchor: SelectionAnchor) => {
-    if (!enabled) return
-    clearHideTimer()
-    overSourceRef.current = true
-    setTarget((old) => {
-      if (old?.noteId === noteId) return { ...old, anchor }
-      pinnedRef.current = false
-      return { noteId, anchor, pinned: false }
-    })
-  }
-
-  const leaveSource = () => {
-    if (!overSourceRef.current) return
-    overSourceRef.current = false
-    if (targetRef.current && !pinnedRef.current) scheduleHide(500)
-  }
-
-  const clickSource = (noteId: number, anchor: SelectionAnchor) => {
-    if (!enabled) return
-    clearHideTimer()
-    const touchOnly = typeof window !== 'undefined' && window.matchMedia('(hover: none)').matches
-    overSourceRef.current = !touchOnly
-    pinnedRef.current = touchOnly
-    setTarget({ noteId, anchor, pinned: touchOnly })
-  }
-
-  const enterPill = () => {
-    clearHideTimer()
-    overPillRef.current = true
-  }
-
-  const leavePill = () => {
-    overPillRef.current = false
-    pinnedRef.current = false
-    scheduleHide(500)
-  }
-
-  const focusPill = () => {
-    clearHideTimer()
-    pillFocusRef.current = true
-  }
-
-  const blurPill = (nextFocused: EventTarget | null, pillEl: HTMLElement | null) => {
-    if (pillEl && nextFocused instanceof Node && pillEl.contains(nextFocused)) return
-    pillFocusRef.current = false
-    if (!overSourceRef.current && !overPillRef.current && !pinnedRef.current) {
-      scheduleHide(500)
-    }
-  }
-
-  useEffect(() => {
-    if (!enabled) {
-      dismissNow()
-      return
-    }
-    return () => clearHideTimer()
-  }, [enabled])
-
-  useEffect(() => {
-    if (!target) return
-    const onPointerDown = (e: PointerEvent) => {
-      const el = e.target as Element | null
-      if (
-        el?.closest(
-          '.commentQuickPill, mark[data-notes], mark[data-artifact-notes], .artifactImageMark',
-        )
-      ) {
-        return
-      }
-      dismissNow()
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismissNow()
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [Boolean(target)])
-
-  return {
-    target,
-    enterSource,
-    leaveSource,
-    clickSource,
-    enterPill,
-    leavePill,
-    focusPill,
-    blurPill,
-    dismissNow,
-  }
-}
-
-export function CommentQuickActions({
-  anchor,
-  busy = false,
-  onPointerEnter,
-  onPointerLeave,
-  onFocusCapture,
-  onBlurCapture,
-  onEdit,
-  onDelete,
-}: {
-  anchor: SelectionAnchor
-  busy?: boolean
-  onPointerEnter: () => void
-  onPointerLeave: () => void
-  onFocusCapture: () => void
-  onBlurCapture: (nextFocused: EventTarget | null, pillEl: HTMLElement | null) => void
-  onEdit: () => void
-  onDelete: () => void
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 12, top: 12 })
-
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const update = () => {
-      const w = el.offsetWidth || 56
-      const h = el.offsetHeight || 29
-      const host = el.closest('.modal')?.getBoundingClientRect()
-      const minX = Math.max(8, host ? Math.round(host.left + 8) : 8)
-      const maxX = Math.max(
-        minX,
-        Math.min(
-          window.innerWidth - w - 8,
-          host ? Math.round(host.right - w - 8) : window.innerWidth - w - 8,
-        ),
-      )
-      const maxBottom = host ? Math.min(window.innerHeight - 8, host.bottom - 8) : window.innerHeight - 8
-      const minTop = host ? Math.max(8, host.top + 8) : 8
-      if (anchor.placement === 'beside') {
-        const rightSide = Math.round(anchor.endX + 5)
-        const leftSide = Math.round(anchor.startX - w - 5)
-        const left =
-          rightSide + w <= maxX
-            ? Math.max(minX, rightSide)
-            : Math.max(minX, Math.min(maxX, leftSide))
-        const centeredTop = Math.round((anchor.top + anchor.bottom - h) / 2)
-        const top = Math.max(minTop, Math.min(Math.max(minTop, maxBottom - h), centeredTop))
-        setPos({ left, top })
-        return
-      }
-      const left = Math.min(maxX, Math.max(minX, Math.round(anchor.endX - w)))
-      const below = Math.round(anchor.bottom + 4)
-      const above = Math.round(anchor.top - h - 4)
-      const top = below + h <= maxBottom ? below : Math.max(minTop, above)
-      setPos({ left, top })
-    }
-    update()
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    window.addEventListener('resize', update)
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', update)
-    }
-  }, [anchor.startX, anchor.endX, anchor.top, anchor.bottom, anchor.placement])
-
-  return (
-    <div
-      ref={ref}
-      role="toolbar"
-      aria-label={t('comment')}
-      className="commentQuickPill"
-      style={{ left: pos.left, top: pos.top }}
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
-      onFocusCapture={onFocusCapture}
-      onBlurCapture={(e) => onBlurCapture(e.relatedTarget, ref.current)}
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      <button
-        type="button"
-        className="commentQuickBtn"
-        disabled={busy}
-        aria-label={t('edit_comment')}
-        title={t('edit_comment')}
-        onClick={onEdit}
-      >
-        <Pencil size={13.5} strokeWidth={2.05} />
-      </button>
-      <button
-        type="button"
-        className="commentQuickBtn danger"
-        disabled={busy}
-        aria-label={t('delete_comment')}
-        title={t('delete_comment')}
-        onClick={onDelete}
-      >
-        <Trash2 size={13.5} strokeWidth={2.05} />
-      </button>
-    </div>
-  )
-}
-
 export function measureSelectionAnchor(s: Selection, r: Range): SelectionAnchor {
   const rects = Array.from(r.getClientRects()).filter((rc) => rc.width > 0 || rc.height > 0)
   const box = r.getBoundingClientRect()
@@ -2040,7 +1799,6 @@ export function Reader({
     }),
     [readerSpatial],
   )
-  const quickTarget = useCommentQuickTarget(!readonly && !writing && !editingNote && !selected && !view)
   function revealReaderNote(id: number, cardHeight?: number, forceCenter = false) {
     requestAnimationFrame(() => {
       const stageEl = scrollRef.current
@@ -2062,7 +1820,6 @@ export function Reader({
   function openComment(id: number, focusY?: number) {
     setActiveNoteId(id)
     setSidebarFocusY(focusY)
-    quickTarget.dismissNow()
     if (wide && messageNotes.length > 0) {
       setSidebarOpen(true)
       setView(undefined)
@@ -2073,21 +1830,12 @@ export function Reader({
   function selectSidebarNote(note: Note, cardHeight?: number) {
     setActiveNoteId(note.id)
     setSidebarFocusY(undefined)
-    quickTarget.dismissNow()
     revealReaderNote(note.id, cardHeight, false)
   }
-  const hoveredNote = useMemo(
-    () =>
-      quickTarget.target
-        ? messageNotes.find((n) => n.id === quickTarget.target!.noteId)
-        : undefined,
-    [messageNotes, quickTarget.target],
-  )
   useSettledSelection(
     !writing && !editingNote && !view,
     () => (root.current ? selection(root.current, m.body) : undefined),
     (next) => {
-      if (next) quickTarget.dismissNow()
       setSelected(next)
     },
   )
@@ -2156,18 +1904,6 @@ export function Reader({
     update((m.comments ?? []).filter((n) => n.id !== note.id))
     if (activeNoteId === note.id) setActiveNoteId(undefined)
     detach(note)
-  }
-  async function quickRemove(note: Note) {
-    if (busy) return
-    setBusy(true)
-    setError('')
-    try {
-      await remove(note)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
   }
   const activePick = editingNote
     ? {
@@ -2258,28 +1994,12 @@ export function Reader({
           onScroll={(e) => {
             railScrollSyncRef.current?.(e.currentTarget.scrollTop)
             setSelected(undefined)
-            quickTarget.dismissNow()
           }}
         >
           {children}
           <div
             className="markdown"
             ref={root}
-            onPointerMove={(e) => {
-              if (readonly || writing || editingNote || selected || view || e.buttons !== 0) return
-              const mark = (e.target as Element).closest<HTMLElement>('mark[data-notes]')
-              const ids = mark ? notesAt(mark) : undefined
-              if (mark && ids?.length) {
-                const targetId = ids[ids.length - 1]
-                quickTarget.enterSource(
-                  targetId,
-                  measureNoteMarksAnchor(root.current, 'data-notes', targetId, mark),
-                )
-              } else {
-                quickTarget.leaveSource()
-              }
-            }}
-            onPointerLeave={() => quickTarget.leaveSource()}
             onClick={(e) => {
               const mark = (e.target as Element).closest<HTMLElement>('mark[data-notes]')
               const ids = mark ? notesAt(mark) : undefined
@@ -2347,42 +2067,6 @@ export function Reader({
           />
         )}
       </div>
-      {hoveredNote && quickTarget.target && !activePick && (
-        <CommentQuickActions
-          anchor={quickTarget.target.anchor}
-          busy={busy}
-          onPointerEnter={quickTarget.enterPill}
-          onPointerLeave={quickTarget.leavePill}
-          onFocusCapture={quickTarget.focusPill}
-          onBlurCapture={quickTarget.blurPill}
-          onEdit={() => {
-            rememberScroll()
-            const anchor = quickTarget.target!.anchor
-            quickTarget.dismissNow()
-            if (wide) {
-              setActiveNoteId(hoveredNote.id)
-              setSidebarOpen(true)
-              setView(undefined)
-              setSidebarFocusY(anchor.top)
-              setEditRequest((previous) => ({
-                id: hoveredNote.id,
-                token: (previous?.token ?? 0) + 1,
-              }))
-              return
-            }
-            setSelected(undefined)
-            setWriting(undefined)
-            setEditingNote({ note: hoveredNote, anchor })
-            setValue(hoveredNote.text)
-            setError('')
-          }}
-          onDelete={() => {
-            const toDelete = hoveredNote
-            quickTarget.dismissNow()
-            void quickRemove(toDelete)
-          }}
-        />
-      )}
       {error && !activePick && <p role="alert">{error}</p>}
       {activePick && !(wide && writing) && (
         <FloatingSelectionPopover
