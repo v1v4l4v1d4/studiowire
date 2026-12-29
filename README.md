@@ -112,11 +112,11 @@ Tested with ChatGPT 26.1209.41427, Codex CLI 0.177.4, Antigravity 2.40.0 and DSH
 Most users can install prebuilt binaries with `curl -fsSL https://sophist.dev/install.sh | sh` and run `studiowire up`. To build from source with Go 1.26.4, Node.js 24 and npm (ensure `~/.local/bin` is in your `PATH`):
 
 ```sh
-./scripts/build.sh
-mkdir -p ~/.local/bin
-install -S -m 755 bin/studiowire ~/.local/bin/studiowire
+./scripts/build.sh --install
 studiowire up --local
 ```
+
+For stable macOS folder permissions across local rebuilds, run `studiowire install --init-signing` once, then `studiowire up`. This creates a dedicated code-signing key in your login keychain. Confirm the keychain request for `codesign` and allow the folder on first access. Later installs and `up` at the managed path reuse that identity. Keep the key and installation path unchanged. To use an existing identity instead, set `STUDIOWIRE_CODESIGN_IDENTITY` to its exact name or fingerprint for each update.
 
 `studiowire up` backs up existing configuration under `~/.gemini/config`, configures the Antigravity [Sidecar](https://antigravity.google/docs/sidecars/) and [MCP server](https://antigravity.google/docs/mcp/) when Antigravity is installed, stages the DSH bridge plugin at `~/.local/share/studiowire/dsh-plugin`, and starts the `launchd` background service. Reopen Antigravity once after first install.
 

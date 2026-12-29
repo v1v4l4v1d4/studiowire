@@ -220,6 +220,8 @@ var english = map[string]string{
 	"接入请求无效或已过期":                           "This enrollment request is invalid or expired.",
 	"接入请求已过期或已取消，请重新运行 studiowire up":      "Enrollment expired or was cancelled. Run studiowire up again.",
 	"无法发起浏览器登录授权，请检查 Hub 地址或使用 --token":    "Could not start browser enrollment. Check the Hub URL or pass --token.",
+	"安装当前节点程序并复用本机签名身份":                    "Install this node binary using the local signing identity when available",
+	"在 macOS 登录钥匙串中初始化专用本机签名身份":            "Initialize a dedicated local signing identity in the macOS login keychain",
 	"一键配置本机 Agent、启动后台服务并接入控制台":            "Configure local agents, start the background service, and connect to the console",
 	"已就绪本机 Agent：%s":                       "Configured local agents: %s",
 	"提示：请打开或重启一次 Antigravity 以启用消息接收。":     "Tip: Open or restart Antigravity once to enable incoming messages.",

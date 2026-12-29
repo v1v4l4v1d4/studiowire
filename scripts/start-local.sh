@@ -10,6 +10,7 @@ job="$domain/$label"
 plist="$agents/$label.plist"
 bin="$HOME/.local/bin/studiowire"
 test -x "$bin"
+STUDIOWIRE_BIN_DIR="$HOME/.local/bin" "$bin" install >/dev/null
 if codex_bin="$(command -v codex 2>/dev/null)" && [ -n "$codex_bin" ]; then
   codex_prefix="$(dirname "$codex_bin"):"
 else

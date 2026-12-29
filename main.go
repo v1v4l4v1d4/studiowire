@@ -118,8 +118,34 @@ func run(home, dir string) error {
 	}
 	up := upCommand(home, dir)
 	status := statusCommand(home, dir)
-	root.AddCommand(up, status, codexCommand(home, dir), serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: i18n.Local("启动 Antigravity stdio MCP"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
+	root.AddCommand(installCommand(home), up, status, codexCommand(home, dir), serve, peers, send, link.NodeCommand(dir), &cobra.Command{Use: "mcp", Short: i18n.Local("启动 Antigravity stdio MCP"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return client.MCP(cmd.Context()) }})
 	return root.Execute()
+}
+
+func nodeInstallPath(home string) string {
+	return filepath.Join(env("STUDIOWIRE_BIN_DIR", filepath.Join(home, ".local", "bin")), "studiowire")
+}
+
+func installCommand(home string) *cobra.Command {
+	var initialize bool
+	cmd := &cobra.Command{
+		Use: "install", Args: cobra.NoArgs,
+		Short: i18n.Local("安装当前节点程序并复用本机签名身份"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			source, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			target := nodeInstallPath(home)
+			if err := setup.InstallNode(cmd.Context(), source, target, initialize); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), target)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&initialize, "init-signing", false, i18n.Local("在 macOS 登录钥匙串中初始化专用本机签名身份"))
+	return cmd
 }
 
 func resolveSelfBinary(home string) string {
@@ -162,6 +188,13 @@ func upCommand(home, dir string) *cobra.Command {
 			_ = os.Chmod(dir, 0700)
 
 			binPath := resolveSelfBinary(home)
+			// An older installer may have placed an ad-hoc build here. Leave
+			// source builds and package-manager paths outside our control.
+			if !noService && binPath == nodeInstallPath(home) {
+				if err := setup.InstallNode(ctx, binPath, binPath, false); err != nil {
+					return err
+				}
+			}
 			agyStatus, err := setup.ConfigureAntigravity(home, binPath, embeddedInboxScript)
 			if err != nil {
 				return err

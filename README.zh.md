@@ -108,11 +108,11 @@ Antigravity 的 `studio_peers()` 和 `studio_send` 来自用户级 MCP 服务 `s
 验证环境为 macOS、ChatGPT 26.1209.41427、Codex CLI 0.177.4、Antigravity 2.40.0 和 DSH 0.4.0-alpha.1。日常使用可直接执行 `curl -fsSL https://sophist.dev/install.sh | sh` 与 `studiowire up`。如需使用 Go 1.26.4、Node 24、npm 从源码构建（请先将 `~/.local/bin` 加入 PATH）：
 
 ```sh
-./scripts/build.sh
-mkdir -p ~/.local/bin
-install -S -m 755 bin/studiowire ~/.local/bin/studiowire
+./scripts/build.sh --install
 studiowire up --local
 ```
+
+要在本机更新后保留 macOS 文件夹授权，可执行一次 `studiowire install --init-signing`，再运行 `studiowire up`。这会在登录钥匙串创建专用代码签名密钥。首次签名时确认 `codesign` 用钥请求，首次访问时允许对应文件夹。保持密钥与安装路径不变，后续安装及在该路径运行 `up` 会复用签名身份。若使用已有证书，每次更新时将 `STUDIOWIRE_CODESIGN_IDENTITY` 设为完整身份名称或指纹。
 
 `studiowire up` 会自动备份 `~/.gemini/config` 下的既有文件，为已安装的 Antigravity 配置并启用 StudioWire 的 [Sidecar](https://antigravity.google/docs/sidecars/) 和 [MCP 服务](https://antigravity.google/docs/mcp/)，将 DSH 桥接插件释放至 `~/.local/share/studiowire/dsh-plugin`，并启动 `launchd` 后台服务。首次安装后重新打开一次 Antigravity 即可生效。
 
