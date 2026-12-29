@@ -2129,7 +2129,9 @@ dialog::backdrop {
   width: min(910px, 95vw);
 }
 .modal {
-  padding: 22px 25px;
+  --modal-pad-x: 25px;
+  --modal-pad-bottom: 22px;
+  padding: 22px var(--modal-pad-x) var(--modal-pad-bottom);
 }
 .modal header h2 {
   overflow-wrap: anywhere;

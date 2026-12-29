@@ -116,15 +116,19 @@ dialog.messageReader {
   overflow: visible;
   width: min(850px, 96vw);
 }
+dialog.messageReader:has(.noteSidebar) {
+  width: min(1138px, 96vw);
+}
 section.artifactPane.messageReader {
   min-width: 0;
 }
 .messageReader > .modal {
+  --modal-pad-bottom: 12px;
   display: flex;
   flex-direction: column;
   max-height: 90dvh;
   min-height: min(54dvh, 430px);
-  padding-bottom: 12px;
+  padding-bottom: var(--modal-pad-bottom);
 }
 section.artifactPane.messageReader > .modal {
   height: 100%;
@@ -212,7 +216,8 @@ header.inspectorHeader {
   align-items: center;
   justify-content: space-between;
   gap: 0;
-  padding-bottom: 10px;
+  margin-inline: calc(-1 * var(--modal-pad-x, 25px));
+  padding: 0 var(--modal-pad-x, 25px) 10px;
   border-bottom: 1px solid #00000018;
 }
 .inspectorLeadSlot {
@@ -504,7 +509,7 @@ a.inspectorMoreItem:hover {
 }
 .notePopover {
   position: fixed;
-  z-index: 20;
+  z-index: 26;
   border: var(--stroke);
   background: white;
   box-shadow: 2px 3px 0 var(--ink);
@@ -684,9 +689,11 @@ a.inspectorMoreItem:hover {
     border-radius: 0;
   }
   .messageReader > .modal {
+    --modal-pad-x: 16px;
+    --modal-pad-bottom: 14px;
     height: 100%;
     max-height: 100%;
-    padding: 14px 16px;
+    padding: 14px var(--modal-pad-x);
   }
   .notePopover.writing {
     left: 10px !important;
@@ -709,7 +716,7 @@ a.inspectorMoreItem:hover {
 }
 .inspectorContent.withSidebar {
   flex-direction: row;
-  gap: 14px;
+  gap: 0;
   align-items: stretch;
 }
 .inspectorContent > .readerStage,
@@ -718,16 +725,59 @@ a.inspectorMoreItem:hover {
   min-width: 0;
   min-height: 0;
 }
+.inspectorContent.withSidebar > .readerStage,
+.inspectorContent.withSidebar > .artifactShell {
+  margin-right: 14px;
+}
 .noteSidebar {
-  flex: 0 0 272px;
-  width: 272px;
-  min-width: 248px;
+  flex: 0 0 284px;
+  width: 284px;
+  min-width: 256px;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid #ece9ef;
-  padding-left: 14px;
+  margin-right: calc(-1 * var(--modal-pad-x, 18px));
+  margin-bottom: calc(-1 * var(--modal-pad-bottom, 14px));
+  padding: 10px 14px 12px 14px;
+  border: 0;
+  border-left: 1px solid #00000018;
+  border-radius: 0;
+  box-shadow: none;
   background: #fff;
+}
+dialog .noteSidebar {
+  border-bottom-right-radius: 20px;
+}
+@media (min-width: 1820px) and (min-height: 560px) {
+  .desk:has(> section.artifactPane .noteSidebar) {
+    --docked-rail-w: 296px;
+    width: min(1760px, calc(100% - var(--docked-rail-w)));
+    max-width: 1760px;
+    margin-left: auto;
+    margin-right: max(calc((100% - 1760px) / 2), var(--docked-rail-w));
+  }
+  .desk > section.artifactPane .inspectorContent.withSidebar > .readerStage,
+  .desk > section.artifactPane .inspectorContent.withSidebar > .artifactShell {
+    margin-right: 0;
+  }
+  .desk > section.artifactPane .noteSidebar {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 18;
+    flex: none;
+    width: 296px;
+    min-width: 296px;
+    margin: 0;
+    padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+      max(14px, env(safe-area-inset-bottom)) 14px;
+    border: 0;
+    border-left: 1px solid #dfdce6;
+    border-radius: 0;
+    background: #fff;
+    box-shadow: -2px 0 16px rgba(36, 34, 44, 0.04);
+  }
 }
 .noteSidebarHead {
   flex: none;
@@ -765,12 +815,34 @@ a.inspectorMoreItem:hover {
 .noteSidebar .noteListItems {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 9px 4px 8px 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
   scrollbar-width: thin;
+}
+.noteSidebar .noteListItems.spatial {
+  position: relative;
+  display: block;
+  padding: 0 4px 0 0;
+}
+.noteSpatialTrack {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.noteSidebar .noteListItems.spatial > .noteSpatialTrack {
+  display: block;
+}
+.noteSidebar .noteListItems.spatial .noteCard {
+  position: absolute;
+  left: 0;
+  right: 0;
 }
 .noteSidebar .noteCard {
   position: relative;

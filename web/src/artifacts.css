@@ -22,6 +22,9 @@ dialog.artifactViewer {
   max-height: calc(var(--view-height) * 0.94);
   overflow: hidden;
 }
+dialog.artifactViewer:has(.noteSidebar) {
+  width: min(1408px, 96vw);
+}
 section.artifactPane.artifactViewer {
   min-width: 0;
 }
@@ -83,15 +86,18 @@ section.artifactPane.artifactViewer {
     }
   }
   .artifactPane > .modal {
-    padding: 16px 18px 14px;
+    --modal-pad-x: 18px;
+    --modal-pad-bottom: 14px;
+    padding: 16px var(--modal-pad-x) var(--modal-pad-bottom);
   }
 }
 .artifactViewer > .modal {
+  --modal-pad-bottom: 14px;
   height: 100%;
   max-height: none;
   display: flex;
   flex-direction: column;
-  padding-bottom: 14px;
+  padding-bottom: var(--modal-pad-bottom);
 }
 .artifactViewer > .modal > header {
   flex: none;
@@ -639,9 +645,11 @@ iframe.artifactFrame {
     box-shadow: none;
   }
   .artifactViewer > .modal {
+    --modal-pad-x: 14px;
+    --modal-pad-bottom: calc(10px + env(safe-area-inset-bottom));
     height: 100%;
     max-height: 100%;
-    padding: 12px 14px calc(10px + env(safe-area-inset-bottom));
+    padding: 12px var(--modal-pad-x) var(--modal-pad-bottom);
   }
   .artifactMarkdown {
     font-size: 15px;

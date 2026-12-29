@@ -5270,3 +5270,292 @@ test('动态 Tab / Step 视图切换（innerHTML 替换与 display:none 隐藏�
   await expect(frame.locator('.sw-pin').nth(1)).toHaveText('2')
   await expect(sidebar.locator('.noteOffViewTag')).toHaveCount(0)
 })
+
+test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽屏吸浏览器右边缘零挤压 + 卡片与锚点水平齐平联动滚动', async ({
+  page,
+}) => {
+  const now = Date.now()
+  const room = {
+    id: 'r-rail',
+    name: '电话线',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 1486,
+    last_seen_id: 1486,
+    members: {
+      codex: { id: 'c', project: 'studiowire', path: '/work', title: 'Codex', state: 'idle' },
+      antigravity: { id: 'a', project: 'studiowire', path: '/work', title: 'Antigravity', state: 'idle' },
+    },
+  }
+  const introParagraphs = [
+    '两个点都特别好，我分开跟你汇报：',
+    '',
+    '### 一、先聊你的思考题：为什么网页/图片有数字圆点，文档没有？要不要统一？',
+    '1. 图片和 UI 框选是二维画布：没有“文字下划线”的概念，背景颜色又杂，如果不在框的左上角挂个圆点编号，很容易漏看，而且多条框选时也没法一眼跟列表对上号。',
+    '2. 文档与消息正文是一维流式文字：行距很紧，如果每段文字批注旁边都挂一个实心数字圆球，圆球会直接挡住上一行或前一个字，因此飞书文档、Notion 的文字批注都只用下划线与选中黄底。',
+    '3. 凡是划选文字的评论全部统一不显示数字圆点，平时只显示干净的浅色下划线，选中时变整块暖黄背景高亮；凡是框选视觉区域的评论统一保留小号精致数字圆点并与右侧卡片呼应。',
+    '',
+    '你看这种**「文字批注一律下划线无圆点、视觉框选保留编号并与右侧卡片呼应」**的统一方式合理吗？你觉得 OK 我们再按这个定。',
+    '',
+    '### 二、宽屏下「发评论 / 编辑评论」也直接放进右侧栏',
+    '既然宽屏右侧已经有评论栏了，选完内容点「评论」再弹个悬浮窗挡在正文中间确实多此一举！',
+    '',
+    ...Array.from(
+      { length: 16 },
+      (_, idx) =>
+        `- 补充段落 ${idx + 1}：宽屏下选中内容点评论后直接在右侧栏对应高度插入新草稿卡片，滚动正文时评论卡片同步保持水平跟随。`,
+    ),
+  ].join('\n')
+
+  const targetQuote1 = '「文字批注一律下划线无圆点、视觉框选保留编号并与右侧卡片呼应」'
+  const start1 = introParagraphs.indexOf(targetQuote1)
+  const end1 = start1 + targetQuote1.length
+
+  const targetQuote2 = '选完内容点「评论」再弹个悬浮窗挡在正文中间确实多此一举！'
+  const start2 = introParagraphs.indexOf(targetQuote2)
+  const end2 = start2 + targetQuote2.length
+
+  const messageComments: any[] = [
+    {
+      id: 901,
+      message_id: 1485,
+      from: 'user',
+      start: start1,
+      end: end1,
+      quote: targetQuote1,
+      line: 10,
+      last_line: 10,
+      text: '非常合理，就按这个来统一',
+      time: now - 200,
+    },
+    {
+      id: 902,
+      message_id: 1485,
+      from: 'user',
+      start: start2,
+      end: end2,
+      quote: targetQuote2,
+      line: 13,
+      last_line: 13,
+      text: 'OK，直接放进右侧栏体验顺很多',
+      time: now - 100,
+    },
+  ]
+
+  const tallHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>长文档滚动对齐演示</title>
+    <style>
+      body { margin: 0; padding: 28px 32px 120px; font: 15px/1.8 system-ui, sans-serif; color: #1f1c2e; background: #fff; }
+      .spacer-block { margin: 0 0 22px; padding: 14px 18px; border-radius: 10px; background: #f8f7fc; border: 1px solid #ece9f4; }
+      #mid-anchor { margin: 24px 0; padding: 16px 18px; border-radius: 10px; background: #fffdf5; border: 1px solid #edd98a; }
+    </style></head><body>
+    ${Array.from({ length: 5 }, (_, i) => `<div class="spacer-block">前置说明区块 #${i + 1}：此段无任何评论，右侧对应区域应保持干净留白。</div>`).join('')}
+    <p id="mid-anchor">核心结论：长网页滚动时右侧评论卡片应当与本段高亮文字始终处于同一水平高度。</p>
+    ${Array.from({ length: 14 }, (_, i) => `<div class="spacer-block">后续延伸说明区块 #${i + 1}：提供充足的页面纵向滚动空间以测试同步滚动。</div>`).join('')}
+  </body></html>`
+  const htmlPhrase = '右侧评论卡片应当与本段高亮文字始终处于同一水平高度'
+  const htmlComments: any[] = [
+    {
+      id: 910,
+      message_id: 1486,
+      from: 'user',
+      start: 0,
+      end: 0,
+      quote: htmlPhrase,
+      line: 0,
+      last_line: 0,
+      text: '确认网页 iframe 滚动时这里也严格水平跟随',
+      time: now - 50,
+      target_path: '/tmp/tall-align.html',
+      target_kind: 'html',
+      target_meta: JSON.stringify({ mode: 'text', selector: '#mid-anchor' }),
+    },
+  ]
+
+  const messages: any[] = [
+    {
+      id: 1485,
+      from: 'antigravity',
+      to: 'user',
+      body: introParagraphs,
+      status: 'posted',
+      time: now - 1000,
+      comments: messageComments,
+    },
+    {
+      id: 1486,
+      from: 'antigravity',
+      to: 'user',
+      body: '长网页对齐样例：[tall-align.html](/tmp/tall-align.html)',
+      status: 'posted',
+      time: now - 500,
+      comments: htmlComments,
+    },
+  ]
+
+  await page.setViewportSize({ width: 1560, height: 940 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'r-rail' }))
+    localStorage.setItem('studiowire.layout.v1', JSON.stringify({ sidebarCollapsed: true }))
+  })
+  await page.route(
+    (url) => url.pathname === '/api/rooms',
+    (route) => route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/r-rail/seen', (route) => route.fulfill({ json: { ok: true } }))
+  await page.route('**/api/rooms/r-rail/messages**', (route) => route.fulfill({ json: messages }))
+  await page.route('**/api/rooms/r-rail/artifact**', (route) =>
+    route.fulfill({
+      json: {
+        path: '/tmp/tall-align.html',
+        name: 'tall-align.html',
+        kind: 'html',
+        size: tallHtml.length,
+        mime: 'text/html',
+        content: tallHtml,
+        comments: htmlComments,
+      },
+    }),
+  )
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
+
+  // 1) 1560px (< 1820px): Open message #1485 in right split pane -> comment rail is flush inside pane with single 1px left border and NO inner rounded box!
+  await page.locator('article.line').first().getByRole('button', { name: /2 条评论/ }).click()
+  const pane = page.locator('section.artifactPane.messageReader')
+  await expect(pane).toBeVisible()
+  const sidebar = pane.locator('.noteSidebar')
+  await expect(sidebar).toBeVisible()
+
+  const paneLayout = await sidebar.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const sr = el.getBoundingClientRect()
+    const pr = el.closest('section.artifactPane')!.getBoundingClientRect()
+    return {
+      borderTopWidth: cs.borderTopWidth,
+      borderRightWidth: cs.borderRightWidth,
+      borderBottomWidth: cs.borderBottomWidth,
+      borderLeftWidth: cs.borderLeftWidth,
+      borderTopLeftRadius: cs.borderTopLeftRadius,
+      boxShadow: cs.boxShadow,
+      rightGap: Math.abs(pr.right - sr.right),
+      bottomGap: Math.abs(pr.bottom - sr.bottom),
+    }
+  })
+  expect(paneLayout.borderTopWidth).toBe('0px')
+  expect(paneLayout.borderRightWidth).toBe('0px')
+  expect(paneLayout.borderBottomWidth).toBe('0px')
+  expect(paneLayout.borderLeftWidth).toBe('1px')
+  expect(paneLayout.borderTopLeftRadius).toBe('0px')
+  expect(paneLayout.boxShadow).toBe('none')
+  expect(paneLayout.rightGap).toBeLessThanOrEqual(3)
+  expect(paneLayout.bottomGap).toBeLessThanOrEqual(3)
+
+  // First comment is halfway down the message with no comments above -> card #1 must sit horizontally level with mark #901!
+  await expect
+    .poll(async () => {
+      const markBox = await pane.locator('mark[data-notes~="901"]').first().boundingBox()
+      const cardBox = await sidebar.locator('.noteCard').first().boundingBox()
+      if (!markBox || !cardBox) return 999
+      return Math.abs(cardBox.y - markBox.y)
+    })
+    .toBeLessThanOrEqual(8)
+
+  const mark901At1560 = (await pane.locator('mark[data-notes~="901"]').first().boundingBox())!
+  expect(mark901At1560.y).toBeGreaterThan(280)
+
+  const tmpOutDir = join(process.cwd(), '..', '.tmp')
+  mkdirSync(tmpOutDir, { recursive: true })
+  await page.screenshot({ path: join(tmpOutDir, 'qa-rail-pane-flush-1560.png') })
+
+  // 2) 2560x1080 ultra-wide screen: comment rail docks flush to browser right edge (right === 2560) with ZERO width squeeze or shift on content!
+  await page.setViewportSize({ width: 2560, height: 1080 })
+  await expect
+    .poll(async () => {
+      const box = await sidebar.boundingBox()
+      return box ? Math.round(box.x + box.width) : 0
+    })
+    .toBe(2560)
+
+  const paneWithSidebar = (await pane.boundingBox())!
+  const chatWithSidebar = (await page.locator('main.chat').boundingBox())!
+  const dockedBox = (await sidebar.boundingBox())!
+  expect(Math.round(dockedBox.y)).toBe(0)
+  expect(Math.round(dockedBox.height)).toBe(1080)
+
+  // Horizontal alignment still holds in 2560px browser-right docked mode!
+  await expect
+    .poll(async () => {
+      const markBox = await pane.locator('mark[data-notes~="901"]').first().boundingBox()
+      const cardBox = await sidebar.locator('.noteCard').first().boundingBox()
+      if (!markBox || !cardBox) return 999
+      return Math.abs(cardBox.y - markBox.y)
+    })
+    .toBeLessThanOrEqual(8)
+
+  await page.screenshot({ path: join(tmpOutDir, 'qa-rail-docked-2560.png') })
+
+  // Collapse comment rail on 2560px -> content area must NOT shift or change width by even 1px!
+  await sidebar.locator('.noteSidebarCollapse').click()
+  await expect(sidebar).toHaveCount(0)
+  const paneWithoutSidebar = (await pane.boundingBox())!
+  const chatWithoutSidebar = (await page.locator('main.chat').boundingBox())!
+  expect(Math.abs(paneWithSidebar.width - paneWithoutSidebar.width)).toBeLessThanOrEqual(1)
+  expect(Math.abs(paneWithSidebar.x - paneWithoutSidebar.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(chatWithSidebar.width - chatWithoutSidebar.width)).toBeLessThanOrEqual(1)
+
+  // Re-open comment rail and scroll message down 180px -> comment card moves up in 1:1 horizontal sync!
+  await pane.getByRole('button', { name: '2 条评论', exact: true }).click()
+  await expect(sidebar).toBeVisible()
+  await pane.locator('.readerScroll').evaluate((el) => {
+    el.scrollTop = 180
+    el.dispatchEvent(new Event('scroll'))
+  })
+  await expect
+    .poll(async () => {
+      const markBox = await pane.locator('mark[data-notes~="901"]').first().boundingBox()
+      const cardBox = await sidebar.locator('.noteCard').first().boundingBox()
+      if (!markBox || !cardBox) return 999
+      return Math.abs(cardBox.y - markBox.y)
+    })
+    .toBeLessThanOrEqual(8)
+
+  // 3) 1960x980 (outer-margin utilization zone) + HTML iframe preview horizontal alignment & synced scroll!
+  await page.setViewportSize({ width: 1960, height: 980 })
+  await page.locator('article.line').nth(1).locator('.artifactLink').click()
+  const htmlPane = page.locator('section.artifactPane.artifactViewer')
+  await expect(htmlPane).toBeVisible()
+  const htmlSidebar = htmlPane.locator('.noteSidebar')
+  await expect(htmlSidebar).toBeVisible()
+  const htmlFrame = htmlPane.frameLocator('iframe.artifactFrame')
+  await expect(htmlFrame.locator('.sw-text-mark')).toHaveCount(1)
+
+  const htmlPaneBox = (await htmlPane.boundingBox())!
+  const htmlSideBox = (await htmlSidebar.boundingBox())!
+  expect(Math.round(htmlSideBox.x + htmlSideBox.width)).toBe(1960)
+  expect(htmlPaneBox.x + htmlPaneBox.width).toBeLessThanOrEqual(htmlSideBox.x - 10)
+
+  const readHtmlAlignDelta = async () => {
+    const iframeBox = await htmlPane.locator('iframe.artifactFrame').boundingBox()
+    const markBox = await htmlFrame.locator('.sw-text-mark').first().boundingBox()
+    const cardBox = await htmlSidebar.locator('.noteCard').first().boundingBox()
+    if (!iframeBox || !markBox || !cardBox) return 999
+    // Playwright frameLocator.boundingBox() returns page-viewport coordinates directly!
+    return Math.abs(cardBox.y - markBox.y)
+  }
+  await expect.poll(readHtmlAlignDelta).toBeLessThanOrEqual(8)
+
+  // Scroll inside the HTML iframe by 200px -> right-rail comment card glides up in horizontal lockstep!
+  const frameHandle = await htmlPane.locator('iframe.artifactFrame').elementHandle()
+  const childFrame = (await frameHandle!.contentFrame())!
+  await childFrame.evaluate(() => {
+    window.scrollTo(0, 200)
+  })
+  await expect.poll(readHtmlAlignDelta).toBeLessThanOrEqual(10)
+  await page.screenshot({ path: join(tmpOutDir, 'qa-rail-html-scroll-1960.png') })
+})

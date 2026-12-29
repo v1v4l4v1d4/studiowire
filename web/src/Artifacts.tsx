@@ -50,13 +50,16 @@ import {
   InspectorFloatDock,
   InspectorHeader,
   measureElementAnchor,
+  measureMarkDocAnchors,
   measureNoteMarksAnchor,
   measureSelectionAnchor,
   NoteList,
+  sameAnchorMap,
   useCommentQuickTarget,
   useWideComments,
   useSettledSelection,
   type InspectorMenuItem,
+  type NoteSpatialLayout,
   type SelectionAnchor,
 } from './Comments'
 import { InlineArtifactImage, MediaContext } from './Media'
@@ -558,6 +561,15 @@ export function ArtifactViewer({
   const [editRequest, setEditRequest] = useState<{ id: number; token: number }>()
   const [frameOrder, setFrameOrder] = useState<FrameOrderItem[]>([])
   const knownFrameOrderRef = useRef<Map<number, { y: number; x: number }>>(new Map())
+  const [frameDraftY, setFrameDraftY] = useState<number | undefined>(undefined)
+  const [frameDocHeight, setFrameDocHeight] = useState(0)
+  const frameScrollTopRef = useRef(0)
+  const railScrollSyncRef = useRef<((scrollTop: number) => void) | null>(null)
+  const [domSpatial, setDomSpatial] = useState<{
+    anchors: Record<number, number>
+    draftAnchor?: number
+    scrollHeight: number
+  }>({ anchors: {}, scrollHeight: 0 })
   const [frameVisibleState, setFrameVisibleState] = useState<{
     visibleIds: number[]
     markIds: number[]
@@ -721,6 +733,9 @@ export function ArtifactViewer({
     setEditRequest(undefined)
     knownFrameOrderRef.current.clear()
     setFrameOrder([])
+    setFrameDraftY(undefined)
+    setFrameDocHeight(0)
+    frameScrollTopRef.current = 0
     setFrameVisibleState(undefined)
     setRegionMode(false)
     setFrameEpoch(0)
@@ -995,6 +1010,9 @@ export function ArtifactViewer({
       setEditRequest(undefined)
       knownFrameOrderRef.current.clear()
       setFrameOrder([])
+      setFrameDraftY(undefined)
+      setFrameDocHeight(0)
+      frameScrollTopRef.current = 0
       setFrameVisibleState(undefined)
       setView(undefined)
       setValue('')
@@ -1105,6 +1123,14 @@ export function ArtifactViewer({
             setView(ids)
           }
         }
+      } else if (data.type === 'scroll') {
+        const nextScroll = Math.max(0, Math.round(Number(data.scrollTop) || 0))
+        frameScrollTopRef.current = nextScroll
+        if (typeof data.docHeight === 'number' && Number.isFinite(data.docHeight) && data.docHeight > 0) {
+          const nextH = Math.round(data.docHeight)
+          setFrameDocHeight((prev) => (Math.abs(prev - nextH) <= 1 ? prev : nextH))
+        }
+        railScrollSyncRef.current?.(nextScroll)
       } else if (data.type === 'note-order' && Array.isArray(data.orders)) {
         const nextOrder: FrameOrderItem[] = data.orders
           .map((item: any) => ({
@@ -1117,6 +1143,18 @@ export function ArtifactViewer({
           knownFrameOrderRef.current.set(item.id, { y: item.y, x: item.x })
         }
         setFrameOrder((prev) => (sameFrameOrder(prev, nextOrder) ? prev : nextOrder))
+        const nextDraftY =
+          typeof data.draftY === 'number' && Number.isFinite(data.draftY)
+            ? Math.max(0, Math.round(data.draftY))
+            : undefined
+        setFrameDraftY((prev) => (prev === nextDraftY ? prev : nextDraftY))
+        if (typeof data.docHeight === 'number' && Number.isFinite(data.docHeight) && data.docHeight > 0) {
+          const nextH = Math.round(data.docHeight)
+          setFrameDocHeight((prev) => (Math.abs(prev - nextH) <= 1 ? prev : nextH))
+        }
+        if (typeof data.scrollTop === 'number' && Number.isFinite(data.scrollTop)) {
+          frameScrollTopRef.current = Math.max(0, Math.round(data.scrollTop))
+        }
         const nextVisibleIds: number[] = Array.isArray(data.visibleIds)
           ? data.visibleIds
               .map(Number)
@@ -1938,6 +1976,199 @@ export function ArtifactViewer({
   }, [artifact, frameVisibleState, mode])
   const showSidebar =
     wide && Boolean(artifact && (artifact.comments.length > 0 || draft)) && sidebarOpen
+
+  const isHtmlPreview =
+    Boolean(artifact) &&
+    (artifact!.kind === 'url' || (artifact!.kind === 'html' && mode === 'preview'))
+  const isMarkdownPreview =
+    Boolean(artifact) && artifact!.kind === 'markdown' && mode === 'preview'
+
+  useLayoutEffect(() => {
+    if (!showSidebar || !artifact || isHtmlPreview) return
+    if (isMarkdownPreview) {
+      const stageEl = markdownScrollRef.current
+      const markEl = markdownRef.current
+      if (!stageEl || !markEl) return
+      const update = () => {
+        const measured = measureMarkDocAnchors(stageEl, markEl, 'data-artifact-notes')
+        let draftAnchor = measured.draftAnchor
+        if (draft && draftAnchor === undefined) {
+          const sr = stageEl.getBoundingClientRect()
+          draftAnchor = Math.max(0, Math.round(draft.anchor.top - sr.top + stageEl.scrollTop))
+        }
+        setDomSpatial((prev) =>
+          sameAnchorMap(prev.anchors, measured.anchors) &&
+          prev.draftAnchor === draftAnchor &&
+          Math.abs(prev.scrollHeight - measured.scrollHeight) <= 1
+            ? prev
+            : { anchors: measured.anchors, draftAnchor, scrollHeight: measured.scrollHeight },
+        )
+      }
+      update()
+      const ro = new ResizeObserver(update)
+      ro.observe(markEl)
+      ro.observe(stageEl)
+      return () => ro.disconnect()
+    }
+    if (sourceVisible) {
+      const stageEl = sourceRef.current
+      if (!stageEl) return
+      const update = () => {
+        const measured = measureMarkDocAnchors(stageEl, stageEl, 'data-artifact-notes')
+        const sr = stageEl.getBoundingClientRect()
+        for (const c of artifact.comments) {
+          if (measured.anchors[c.id] === undefined && c.line > 0) {
+            const lineEl = stageEl.querySelector<HTMLElement>(`#artifact-line-${c.line}`)
+            if (lineEl) {
+              measured.anchors[c.id] = Math.max(
+                0,
+                Math.round(lineEl.getBoundingClientRect().top - sr.top + stageEl.scrollTop),
+              )
+            }
+          }
+        }
+        let draftAnchor = measured.draftAnchor
+        if (draft && draftAnchor === undefined) {
+          draftAnchor = Math.max(0, Math.round(draft.anchor.top - sr.top + stageEl.scrollTop))
+        }
+        setDomSpatial((prev) =>
+          sameAnchorMap(prev.anchors, measured.anchors) &&
+          prev.draftAnchor === draftAnchor &&
+          Math.abs(prev.scrollHeight - measured.scrollHeight) <= 1
+            ? prev
+            : { anchors: measured.anchors, draftAnchor, scrollHeight: measured.scrollHeight },
+        )
+      }
+      update()
+      const ro = new ResizeObserver(update)
+      ro.observe(stageEl)
+      return () => ro.disconnect()
+    }
+    if (artifact.kind === 'image') {
+      const stageEl = imageStageRef.current
+      if (!stageEl) return
+      const update = () => {
+        const sr = stageEl.getBoundingClientRect()
+        const anchors: Record<number, number> = {}
+        const els = stageEl.querySelectorAll<HTMLElement>('.artifactImageMark[data-note-id]')
+        for (const el of els) {
+          const id = Number(el.dataset.noteId)
+          if (!Number.isFinite(id) || id <= 0) continue
+          const rc = el.getBoundingClientRect()
+          if (rc.width <= 0 && rc.height <= 0) continue
+          anchors[id] = Math.max(0, Math.round(rc.top - sr.top))
+        }
+        let draftAnchor: number | undefined
+        if (draft) {
+          const draftEl = stageEl.querySelector<HTMLElement>('.artifactImageDraft')
+          const rc = draftEl?.getBoundingClientRect()
+          draftAnchor = Math.max(
+            0,
+            Math.round((rc && (rc.width > 0 || rc.height > 0) ? rc.top : draft.anchor.top) - sr.top),
+          )
+        }
+        const sh = stageEl.clientHeight || Math.round(sr.height)
+        setDomSpatial((prev) =>
+          sameAnchorMap(prev.anchors, anchors) &&
+          prev.draftAnchor === draftAnchor &&
+          Math.abs(prev.scrollHeight - sh) <= 1
+            ? prev
+            : { anchors, draftAnchor, scrollHeight: sh },
+        )
+      }
+      update()
+      const ro = new ResizeObserver(update)
+      ro.observe(stageEl)
+      if (imageRef.current) ro.observe(imageRef.current)
+      return () => ro.disconnect()
+    }
+    setDomSpatial((prev) =>
+      Object.keys(prev.anchors).length === 0 && prev.draftAnchor === undefined
+        ? prev
+        : { anchors: {}, scrollHeight: 0 },
+    )
+  }, [
+    showSidebar,
+    artifact?.kind,
+    artifact?.content,
+    artifact?.comments,
+    isHtmlPreview,
+    isMarkdownPreview,
+    sourceVisible,
+    Boolean(draft),
+    imageZoom,
+    imagePan.x,
+    imagePan.y,
+    imageSrc,
+    thumbSrc,
+  ])
+
+  const artifactSpatialLayout = useMemo<NoteSpatialLayout | undefined>(() => {
+    if (!artifact) return undefined
+    if (isHtmlPreview) {
+      const anchors: Record<number, number> = {}
+      for (const item of frameOrder) anchors[item.id] = item.y
+      let draftAnchor = frameDraftY
+      if (draft && draftAnchor === undefined) {
+        const box = iframeRef.current?.getBoundingClientRect()
+        if (box) {
+          draftAnchor = Math.max(
+            0,
+            Math.round(draft.anchor.top - box.top + frameScrollTopRef.current),
+          )
+        }
+      }
+      return {
+        getStageEl: () => iframeRef.current,
+        getScrollTop: () => frameScrollTopRef.current,
+        anchors,
+        draftAnchor,
+        stageScrollHeight: frameDocHeight,
+        syncRef: railScrollSyncRef,
+      }
+    }
+    if (isMarkdownPreview) {
+      return {
+        getStageEl: () => markdownScrollRef.current,
+        getScrollTop: () => markdownScrollRef.current?.scrollTop ?? 0,
+        anchors: domSpatial.anchors,
+        draftAnchor: domSpatial.draftAnchor,
+        stageScrollHeight: domSpatial.scrollHeight,
+        syncRef: railScrollSyncRef,
+      }
+    }
+    if (sourceVisible) {
+      return {
+        getStageEl: () => sourceRef.current,
+        getScrollTop: () => sourceRef.current?.scrollTop ?? 0,
+        anchors: domSpatial.anchors,
+        draftAnchor: domSpatial.draftAnchor,
+        stageScrollHeight: domSpatial.scrollHeight,
+        syncRef: railScrollSyncRef,
+      }
+    }
+    if (artifact.kind === 'image') {
+      return {
+        getStageEl: () => imageStageRef.current,
+        getScrollTop: () => 0,
+        anchors: domSpatial.anchors,
+        draftAnchor: domSpatial.draftAnchor,
+        stageScrollHeight: domSpatial.scrollHeight,
+        syncRef: railScrollSyncRef,
+      }
+    }
+    return undefined
+  }, [
+    artifact,
+    isHtmlPreview,
+    isMarkdownPreview,
+    sourceVisible,
+    frameOrder,
+    frameDraftY,
+    frameDocHeight,
+    Boolean(draft),
+    domSpatial,
+  ])
   const draftIndex = useMemo(() => {
     if (!draft) return orderedArtifactNotes.length
     const draftMeta = parseMeta(draft.meta) || {}
@@ -2152,6 +2383,7 @@ export function ArtifactViewer({
                 onLeaveMark={quickTarget.leaveSource}
                 onClickMark={(noteId, anchor) => focusArtifactNote(noteId, anchor.top)}
                 onScrollClear={() => {
+                  if (sourceRef.current) railScrollSyncRef.current?.(sourceRef.current.scrollTop)
                   quickTarget.dismissNow()
                   setPick((old) => (old?.kind === artifact.kind ? undefined : old))
                 }}
@@ -2160,7 +2392,8 @@ export function ArtifactViewer({
               <div
                 className="artifactMarkdownScroll"
                 ref={markdownScrollRef}
-                onScroll={() => {
+                onScroll={(event) => {
+                  railScrollSyncRef.current?.(event.currentTarget.scrollTop)
                   quickTarget.dismissNow()
                   setPick((old) => (old?.kind === 'markdown' ? undefined : old))
                 }}
@@ -2627,10 +2860,19 @@ export function ArtifactViewer({
             offViewIds={offViewNoteIds}
             editRequest={editRequest}
             onConsumeEditRequest={() => setEditRequest(undefined)}
+            spatialLayout={artifactSpatialLayout}
             draft={
               wide && draft
                 ? {
                     quote: draft.visible || draft.quote,
+                    regionNumber:
+                      draft.isRegion ||
+                      isArtifactRegionNote(
+                        { target_meta: draft.meta, target_kind: draft.kind } as Note,
+                        artifact.kind,
+                      )
+                        ? Object.keys(regionNumbers).length + 1
+                        : undefined,
                     value,
                     busy,
                     error,

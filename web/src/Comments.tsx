@@ -443,6 +443,58 @@ function isCommentSubmitEnter(e: React.KeyboardEvent<HTMLTextAreaElement>): bool
   return !touchOnly
 }
 
+export type NoteSpatialLayout = {
+  getStageEl: () => HTMLElement | null
+  getScrollTop: () => number
+  anchors: Record<number, number>
+  draftAnchor?: number
+  stageScrollHeight?: number
+  syncRef?: { current: ((scrollTop: number) => void) | null }
+}
+
+export function sameAnchorMap(a: Record<number, number>, b: Record<number, number>) {
+  const ak = Object.keys(a)
+  const bk = Object.keys(b)
+  if (ak.length !== bk.length) return false
+  for (const k of ak) {
+    if (a[Number(k)] !== b[Number(k)]) return false
+  }
+  return true
+}
+
+export function measureMarkDocAnchors(
+  stageEl: HTMLElement | null,
+  markRoot: ParentNode | null,
+  attr: 'data-notes' | 'data-artifact-notes',
+): { anchors: Record<number, number>; draftAnchor?: number; scrollHeight: number } {
+  if (!stageEl || !markRoot) return { anchors: {}, scrollHeight: 0 }
+  const stageRect = stageEl.getBoundingClientRect()
+  const scrollTop = stageEl.scrollTop
+  const anchors: Record<number, number> = {}
+  let draftAnchor: number | undefined
+  const marks = markRoot.querySelectorAll<HTMLElement>(`mark[${attr}]`)
+  for (const mark of marks) {
+    const raw = mark.getAttribute(attr)
+    if (!raw) continue
+    const rect =
+      Array.from(mark.getClientRects()).find((rc) => rc.width > 0 || rc.height > 0) ||
+      mark.getBoundingClientRect()
+    if (rect.width <= 0 && rect.height <= 0) continue
+    const docY = Math.max(0, Math.round(rect.top - stageRect.top + scrollTop))
+    for (const token of raw.split(' ')) {
+      if (!token) continue
+      const id = Number(token)
+      if (!Number.isFinite(id)) continue
+      if (id === 0) {
+        if (draftAnchor === undefined) draftAnchor = docY
+      } else if (id > 0 && anchors[id] === undefined) {
+        anchors[id] = docY
+      }
+    }
+  }
+  return { anchors, draftAnchor, scrollHeight: stageEl.scrollHeight }
+}
+
 export function NoteList({
   title,
   notes,
@@ -463,6 +515,7 @@ export function NoteList({
   onConsumeEditRequest,
   regionNumbers,
   offViewIds,
+  spatialLayout,
 }: {
   title: string
   notes: Note[]
@@ -482,6 +535,7 @@ export function NoteList({
   focusY?: number
   draft?: {
     quote: string
+    regionNumber?: number
     value: string
     busy: boolean
     error?: string
@@ -494,6 +548,7 @@ export function NoteList({
   onConsumeEditRequest?: () => void
   regionNumbers?: Record<number, number>
   offViewIds?: Record<number, boolean>
+  spatialLayout?: NoteSpatialLayout
 }) {
   const [confirm, setConfirm] = useState(0)
   const [editingId, setEditingId] = useState(0)
@@ -505,8 +560,13 @@ export function NoteList({
   const [directBusy, setDirectBusy] = useState(false)
   const editAreaRef = useRef<HTMLTextAreaElement>(null)
   const draftAreaRef = useRef<HTMLTextAreaElement>(null)
+  const draftCardRef = useRef<HTMLElement>(null)
   const itemsRef = useRef<HTMLDivElement>(null)
+  const trackRef = useRef<HTMLDivElement>(null)
   const cardRefs = useRef<Record<number, HTMLElement | null>>({})
+  const lastRailWheelAtRef = useRef(0)
+  const wasSpatialRef = useRef(false)
+  const hadDraftRef = useRef(false)
   useLayoutEffect(() => {
     if (!editingId) return
     const el = editAreaRef.current
@@ -597,9 +657,189 @@ export function NoteList({
   const shown = notes.filter((c) =>
     (c.quote + ' ' + c.text).toLowerCase().includes(query.trim().toLowerCase()),
   )
+  const hasSpatialAnchor =
+    Boolean(spatialLayout) &&
+    ((Boolean(draft) && typeof spatialLayout!.draftAnchor === 'number') ||
+      shown.some(
+        (c) => !offViewIds?.[c.id] && typeof spatialLayout!.anchors[c.id] === 'number',
+      ))
+  const useSpatial = Boolean(inline && !query.trim() && hasSpatialAnchor)
+
+  useLayoutEffect(() => {
+    const syncTarget = spatialLayout?.syncRef
+    if (syncTarget) {
+      syncTarget.current = (stageScrollTop: number) => {
+        const scroller = itemsRef.current
+        if (!useSpatial || !scroller) return
+        if (performance.now() - lastRailWheelAtRef.current < 260) return
+        scroller.scrollTop = Math.max(0, stageScrollTop)
+      }
+    }
+    return () => {
+      if (syncTarget) syncTarget.current = null
+    }
+  }, [spatialLayout?.syncRef, useSpatial])
+
+  useLayoutEffect(() => {
+    const scroller = itemsRef.current
+    const track = trackRef.current
+    if (!scroller || !track) return
+    if (!useSpatial || !spatialLayout) {
+      wasSpatialRef.current = false
+      hadDraftRef.current = Boolean(draft)
+      track.style.height = ''
+      if (draftCardRef.current) draftCardRef.current.style.top = ''
+      for (const el of Object.values(cardRefs.current)) {
+        if (el) el.style.top = ''
+      }
+      return
+    }
+
+    const recompute = (ensureDraftVisible = false) => {
+      const stageEl = spatialLayout.getStageEl()
+      const itemsRect = scroller.getBoundingClientRect()
+      const stageRect = stageEl?.getBoundingClientRect()
+      const stageOffset = stageRect ? Math.round(stageRect.top - itemsRect.top) : 0
+      const itemsHeight = scroller.clientHeight || Math.round(itemsRect.height) || 0
+      const stageViewHeight =
+        stageEl?.clientHeight || (stageRect ? Math.round(stageRect.height) : itemsHeight)
+      const stageDocHeight =
+        spatialLayout.stageScrollHeight ||
+        stageEl?.scrollHeight ||
+        stageViewHeight
+      const maxStageScroll = Math.max(0, stageDocHeight - stageViewHeight)
+      const bottomLimit = Math.max(60, maxStageScroll + itemsHeight - 8)
+
+      const entries: { el: HTMLElement; height: number; idealY?: number; isDraft?: boolean }[] = []
+      const insertAt = Math.max(0, Math.min(shown.length, draftIndex ?? shown.length))
+      const pushDraft = () => {
+        const el = draftCardRef.current
+        if (!draft || !el) return
+        const rawY = spatialLayout.draftAnchor
+        entries.push({
+          el,
+          height: el.offsetHeight || 156,
+          idealY:
+            typeof rawY === 'number' && Number.isFinite(rawY)
+              ? Math.max(6, Math.round(rawY + stageOffset))
+              : undefined,
+          isDraft: true,
+        })
+      }
+      shown.forEach((c, idx) => {
+        if (idx === insertAt) pushDraft()
+        const el = cardRefs.current[c.id]
+        if (!el) return
+        const rawY = offViewIds?.[c.id] ? undefined : spatialLayout.anchors[c.id]
+        entries.push({
+          el,
+          height: el.offsetHeight || 104,
+          idealY:
+            typeof rawY === 'number' && Number.isFinite(rawY)
+              ? Math.max(6, Math.round(rawY + stageOffset))
+              : undefined,
+        })
+      })
+      if (insertAt >= shown.length) pushDraft()
+
+      const GAP = 10
+      const placed = entries.map((e) => ({ ...e, top: 0 }))
+      let cursor = 6
+      for (const p of placed) {
+        p.top = p.idealY !== undefined ? Math.max(cursor, p.idealY) : cursor
+        cursor = p.top + p.height + GAP
+      }
+      if (placed.length > 0) {
+        const last = placed[placed.length - 1]
+        if (last.top + last.height > bottomLimit) {
+          let ceiling = bottomLimit
+          for (let i = placed.length - 1; i >= 0; i--) {
+            const p = placed[i]
+            const maxTop = ceiling - p.height
+            if (p.top > maxTop) p.top = Math.max(6, maxTop)
+            ceiling = p.top - GAP
+          }
+          let minTop = 6
+          for (const p of placed) {
+            if (p.top < minTop) p.top = minTop
+            minTop = p.top + p.height + GAP
+          }
+        }
+      }
+      let maxBottom = 0
+      let draftPlaced: { top: number; height: number } | undefined
+      for (const p of placed) {
+        const rounded = Math.round(p.top)
+        p.el.style.top = `${rounded}px`
+        maxBottom = Math.max(maxBottom, rounded + p.height)
+        if (p.isDraft) draftPlaced = { top: rounded, height: p.height }
+      }
+      const trackHeight = Math.max(
+        itemsHeight,
+        Math.round(maxBottom + 10),
+        Math.round(maxStageScroll + itemsHeight),
+      )
+      track.style.height = `${trackHeight}px`
+
+      if (!wasSpatialRef.current) {
+        wasSpatialRef.current = true
+        scroller.scrollTop = Math.max(0, spatialLayout.getScrollTop())
+      }
+      if (ensureDraftVisible && draftPlaced) {
+        const stageScroll = Math.max(0, spatialLayout.getScrollTop())
+        let targetScroll = scroller.scrollTop
+        if (Math.abs(targetScroll - stageScroll) > itemsHeight * 0.5) {
+          targetScroll = stageScroll
+        }
+        if (draftPlaced.top + draftPlaced.height > targetScroll + itemsHeight - 8) {
+          targetScroll = Math.max(0, draftPlaced.top + draftPlaced.height - itemsHeight + 12)
+        }
+        if (draftPlaced.top < targetScroll + 6) {
+          targetScroll = Math.max(0, draftPlaced.top - 6)
+        }
+        scroller.scrollTop = targetScroll
+      }
+    }
+
+    const draftJustOpened = Boolean(draft) && !hadDraftRef.current
+    hadDraftRef.current = Boolean(draft)
+    recompute(draftJustOpened)
+
+    const ro = new ResizeObserver(() => recompute(false))
+    ro.observe(scroller)
+    const stageEl = spatialLayout.getStageEl()
+    if (stageEl) ro.observe(stageEl)
+    if (draftCardRef.current) ro.observe(draftCardRef.current)
+    for (const c of shown) {
+      const el = cardRefs.current[c.id]
+      if (el) ro.observe(el)
+    }
+    const onWinResize = () => recompute(false)
+    window.addEventListener('resize', onWinResize)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', onWinResize)
+    }
+  }, [
+    useSpatial,
+    spatialLayout,
+    shown.map((c) => `${c.id}:${c.text.length}:${offViewIds?.[c.id] ? 1 : 0}`).join(','),
+    Boolean(draft),
+    draftIndex,
+    editingId,
+    confirm,
+  ])
+
   const draftCard = draft ? (
-    <section className="noteCard noteDraftCard active" key="draft">
-      <blockquote>{draft.quote}</blockquote>
+    <section ref={draftCardRef} className="noteCard noteDraftCard active" key="draft">
+      <div className="noteQuoteRow">
+        {draft.regionNumber !== undefined && (
+          <span className="noteRegionBadge" aria-hidden="true">
+            {draft.regionNumber}
+          </span>
+        )}
+        <blockquote>{draft.quote}</blockquote>
+      </div>
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -649,10 +889,17 @@ export function NoteList({
         />
       )}
       {error && <p role="alert">{error}</p>}
-      <div className="noteListItems" ref={itemsRef}>
+      <div
+        className={'noteListItems' + (useSpatial ? ' spatial' : '')}
+        ref={itemsRef}
+        onWheel={() => {
+          lastRailWheelAtRef.current = performance.now()
+        }}
+      >
         {!shown.length && !(inline && draftCard && !query.trim()) && (
           <p className="noteEmpty">{query.trim() ? t('no_comments') : t('no_comments_yet')}</p>
         )}
+        <div className="noteSpatialTrack" ref={trackRef}>
         {shown.map((c, index) => (
         <Fragment key={c.id}>
         {inline && draftCard && index === (draftIndex ?? shown.length) && draftCard}
@@ -809,6 +1056,7 @@ export function NoteList({
         </Fragment>
       ))}
         {inline && draftCard && (draftIndex ?? shown.length) >= shown.length && draftCard}
+        </div>
       </div>
       {directComment && (
         <form
@@ -845,7 +1093,7 @@ export function NoteList({
   const collapseDisabled = Boolean(draft || editingId > 0)
   if (inline)
     return (
-      <aside className="noteList noteSidebar" aria-label={title}>
+      <div role="complementary" className="noteList noteSidebar" aria-label={title}>
         <header className="noteSidebarHead">
           <h3>
             {title} ({notes.length})
@@ -864,7 +1112,7 @@ export function NoteList({
           </button>
         </header>
         {content}
-      </aside>
+      </div>
     )
   return (
     <Modal title={title} close={close} className="noteList">
@@ -1198,7 +1446,11 @@ export function useWideComments(container: { current: HTMLElement | null }, thre
       return
     }
     const update = () => {
-      const next = el.getBoundingClientRect().width >= threshold
+      const dockedWide =
+        window.innerWidth >= 1820 &&
+        window.innerHeight >= 560 &&
+        Boolean(el.closest('.desk > section.artifactPane'))
+      const next = dockedWide || el.getBoundingClientRect().width >= threshold
       setWide((prev) => (prev === next ? prev : next))
     }
     update()
@@ -1617,6 +1869,53 @@ export function Reader({
     () => (writing ? [...messageNotes, { ...writing, id: 0 }] : messageNotes),
     [messageNotes, writing],
   )
+  const railScrollSyncRef = useRef<((scrollTop: number) => void) | null>(null)
+  const [readerSpatial, setReaderSpatial] = useState<{
+    anchors: Record<number, number>
+    draftAnchor?: number
+    scrollHeight: number
+  }>({ anchors: {}, scrollHeight: 0 })
+  useLayoutEffect(() => {
+    if (!showSidebar) return
+    const stageEl = scrollRef.current
+    const markEl = root.current
+    if (!stageEl || !markEl) return
+    const update = () => {
+      const measured = measureMarkDocAnchors(stageEl, markEl, 'data-notes')
+      let draftAnchor = measured.draftAnchor
+      if (writing && draftAnchor === undefined) {
+        const sr = stageEl.getBoundingClientRect()
+        draftAnchor = Math.max(0, Math.round(writing.anchor.top - sr.top + stageEl.scrollTop))
+      }
+      setReaderSpatial((prev) =>
+        sameAnchorMap(prev.anchors, measured.anchors) &&
+        prev.draftAnchor === draftAnchor &&
+        Math.abs(prev.scrollHeight - measured.scrollHeight) <= 1
+          ? prev
+          : {
+              anchors: measured.anchors,
+              draftAnchor,
+              scrollHeight: measured.scrollHeight,
+            },
+      )
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(markEl)
+    ro.observe(stageEl)
+    return () => ro.disconnect()
+  }, [showSidebar, raw, m.body, marks, Boolean(writing)])
+  const readerSpatialLayout = useMemo<NoteSpatialLayout>(
+    () => ({
+      getStageEl: () => scrollRef.current,
+      getScrollTop: () => scrollRef.current?.scrollTop ?? 0,
+      anchors: readerSpatial.anchors,
+      draftAnchor: readerSpatial.draftAnchor,
+      stageScrollHeight: readerSpatial.scrollHeight,
+      syncRef: railScrollSyncRef,
+    }),
+    [readerSpatial],
+  )
   const quickTarget = useCommentQuickTarget(!readonly && !writing && !editingNote && !selected && !view)
   useEffect(() => {
     if (activeNoteId === undefined) return
@@ -1821,7 +2120,8 @@ export function Reader({
         <div
           className="readerScroll"
           ref={scrollRef}
-          onScroll={() => {
+          onScroll={(e) => {
+            railScrollSyncRef.current?.(e.currentTarget.scrollTop)
             setSelected(undefined)
             quickTarget.dismissNow()
           }}
@@ -1894,6 +2194,7 @@ export function Reader({
             pending={queued}
             editRequest={editRequest}
             onConsumeEditRequest={() => setEditRequest(undefined)}
+            spatialLayout={readerSpatialLayout}
             draft={
               wide && writing
                 ? {
