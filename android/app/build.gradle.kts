@@ -22,8 +22,8 @@ android {
         applicationId = "com.studiowire.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "1.9.2"
+        versionCode = 34
+        versionName = "1.9.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["usesCleartext"] = providers.gradleProperty("testCleartext").getOrElse("false")
         buildConfigField("String", "GIT_COMMIT", "\"" + commit + (if (modified) "-dirty" else "") + "\"")
