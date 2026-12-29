@@ -184,6 +184,11 @@ func TestLocalhostPreviewWhitelistProxyAndLifecycle(t *testing.T) {
 		`href="` + base + `/sub"`,
 		`id="sw-preview-harness"`,
 		fmt.Sprintf(`var BASE=%q, PORT=%d;`, base, port),
+		`Array.isArray(data.activeIds)`,
+		`bridge.onSelectTextAt`,
+		`bridge.onOpenPin(hit.id)`,
+		`textHint`,
+		`OBSERVED_ATTRS`,
 	} {
 		if !strings.Contains(htmlBody, needle) {
 			t.Fatalf("rewritten HTML missing %s:\n%s", needle, htmlBody)

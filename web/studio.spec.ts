@@ -1818,10 +1818,13 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
     await viewer.getByRole('button', { name: '保存评论' }).click()
     await expect(viewer.getByLabel('输入评论')).toHaveCount(0)
     await expect(viewer.locator('.dockCountBadge')).toHaveText('2')
-    // Exit region mode and hover the circular numbered pin (2) on .card: quick edit/delete capsule sits right beside the pin.
+    // Exit region mode: text comment uses .sw-text-mark underline without .sw-pin; region comment on .card has circular numbered pin (1).
     await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
     await expect(frame.locator('html')).not.toHaveClass(/sw-region/)
-    const cardPin = frame.locator('.sw-pin').nth(1)
+    await expect(frame.locator('.sw-text-mark')).toHaveCount(1)
+    await expect(frame.locator('.sw-pin')).toHaveCount(1)
+    const cardPin = frame.locator('.sw-pin').first()
+    await expect(cardPin).toHaveText('1')
     await cardPin.hover()
     const quickPill = viewer.locator('.commentQuickPill')
     await expect(quickPill).toBeVisible()
@@ -2782,7 +2785,8 @@ test('长消息、Markdown/源码与 HTML 预览滚动到底部添加评论后�
     await htmlViewer.getByLabel('输入评论').fill('HTML 底部文字批注')
     await htmlViewer.getByRole('button', { name: '保存评论' }).click()
     await expect(htmlViewer.getByLabel('输入评论')).toHaveCount(0)
-    await expect(frame.locator('.sw-pin')).toHaveCount(1)
+    await expect(frame.locator('.sw-pin')).toHaveCount(0)
+    await expect(frame.locator('.sw-text-mark')).toHaveCount(1)
     const afterTextScrollY = await sec45!.evaluate(() => window.scrollY)
     expect(Math.abs(afterTextScrollY - htmlBottomScroll)).toBeLessThanOrEqual(4)
 
@@ -2792,7 +2796,9 @@ test('长消息、Markdown/源码与 HTML 预览滚动到底部添加评论后�
     await htmlViewer.getByLabel('输入评论').fill('HTML 底部区块批注')
     await htmlViewer.getByRole('button', { name: '保存评论' }).click()
     await expect(htmlViewer.getByLabel('输入评论')).toHaveCount(0)
-    await expect(frame.locator('.sw-pin')).toHaveCount(2)
+    await expect(frame.locator('.sw-pin')).toHaveCount(1)
+    await expect(frame.locator('.sw-pin').first()).toHaveText('1')
+    await expect(frame.locator('.sw-region-box')).toHaveCount(1)
     const afterRegionScrollY = await sec45!.evaluate(() => window.scrollY)
     expect(Math.abs(afterRegionScrollY - htmlBottomScroll)).toBeLessThanOrEqual(4)
   } finally {
@@ -4933,4 +4939,334 @@ test('HTML 跨标签文字评论刷新原位恢复、两态高亮与宽屏飞书
     expect(rect.width).toBeGreaterThan(8)
   }
   expect(info.topRects[0].top).not.toBe(info.topRects[info.topRects.length - 1].top)
+})
+
+test('动态 Tab / Step 视图切换（innerHTML 替换与 display:none 隐藏）：切走零残影 + 右栏标记「当前视图未显示」+ 切回原位恢复与行内编辑防护', async ({
+  page,
+}) => {
+  const now = Date.now()
+  const room = {
+    id: 'r-tabs',
+    name: '动态步骤架构评审',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 1,
+    last_seen_id: 1,
+    members: { codex: { id: 'c', project: 'p', path: '/work', title: 'Codex', state: 'idle' } },
+  }
+  const messages: any[] = [
+    {
+      id: 1,
+      from: 'codex',
+      to: 'user',
+      body: '请评审交互式架构页：[架构步骤演练](file:///tmp/steps-demo.html)',
+      status: 'posted',
+      time: now - 1000,
+      comments: [],
+    },
+  ]
+  const comments: any[] = []
+  let nextCommentId = 1
+
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>沙箱调度步骤演示</title><style>
+    *{box-sizing:border-box}
+    body{margin:0;padding:20px 22px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#faf9f5;color:#1f2430}
+    .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}
+    .step-btn{text-align:left;padding:13px 14px;border-radius:12px;border:1.5px solid #d5ded8;background:#f4f8f5;cursor:pointer}
+    .step-btn.active{border:2px solid #1967d2;background:#eef6ff}
+    .step-no{font-size:11px;font-weight:800;color:#0b7a5c;letter-spacing:.4px;margin-bottom:4px}
+    .step-btn h4{margin:0 0 4px;font-size:15px}
+    .step-btn p{margin:0;font-size:12.5px;color:#5f6775;line-height:1.45}
+    .stage-card{display:grid;grid-template-columns:1.35fr 1fr;gap:18px;padding:20px;border-radius:14px;border:1.5px solid #d8e0da;background:#fff}
+    .stage-main h2{margin:0 0 12px;font-size:19px;line-height:1.4;color:#0c3b2e}
+    .stage-main p{margin:0 0 14px;font-size:14.5px;line-height:1.75;color:#2c3240}
+    .callout{padding:11px 13px;border-radius:10px;background:#eaf6ef;color:#184e3b;font-size:13px;line-height:1.6}
+    .spec-box{padding:14px 16px;border-radius:12px;border:1px solid #e6e8ee;background:#fcfcfd}
+    .spec-box h5{margin:0 0 10px;font-size:13.5px}
+    .spec-row{display:flex;justify-content:space-between;padding:7px 0;border-top:1px dashed #eceef2;font-size:12.5px}
+    .subtabs{margin-top:16px;padding:16px 18px;border-radius:14px;border:1.5px solid #e2e0ea;background:#fff}
+    .subtab-bar{display:flex;gap:8px;margin-bottom:12px}
+    .subtab-btn{padding:6px 12px;border-radius:8px;border:1px solid #d0cde0;background:#f7f6fb;font-size:12.5px;font-weight:600;cursor:pointer}
+    .subtab-btn.active{background:#24222c;color:#fff;border-color:#24222c}
+    .subtab-panel.hidden-tab{display:none}
+    .arch-box{padding:12px 14px;border-radius:10px;border:1.5px solid #cbd5e1;background:#f8fafc;font-size:13.5px;line-height:1.6}
+  </style></head><body>
+    <div class="steps">
+      <button type="button" id="btn-step-1" class="step-btn" onclick="setStep(1)">
+        <div class="step-no">STEP 01</div><h4>谁来接收消息？</h4><p>写入即返回，Worker 为 0 也能收</p>
+      </button>
+      <button type="button" id="btn-step-2" class="step-btn active" onclick="setStep(2)">
+        <div class="step-no">STEP 02</div><h4>谁来唤醒干活？</h4><p>共享 Worker 短租抢单 + 退让</p>
+      </button>
+      <button type="button" id="btn-step-3" class="step-btn" onclick="setStep(3)">
+        <div class="step-no">STEP 03</div><h4>何时分配沙箱？</h4><p>纯聊天零容器，工具才按需派发</p>
+      </button>
+    </div>
+    <div id="step-stage" class="stage-card"></div>
+    <div class="subtabs">
+      <div class="subtab-bar">
+        <button type="button" id="tab-btn-arch" class="subtab-btn active" onclick="setTab('arch')">租约拓扑视图 (display切换)</button>
+        <button type="button" id="tab-btn-metrics" class="subtab-btn" onclick="setTab('metrics')">压测指标视图 (display:none)</button>
+      </div>
+      <div id="tab-panel-arch" class="subtab-panel">
+        <div id="tab-arch-box" class="arch-box">租约心跳面板：无状态 Worker 每 3s 续租一次，超时自动释放归还队列。</div>
+      </div>
+      <div id="tab-panel-metrics" class="subtab-panel hidden-tab">
+        <div id="tab-metrics-box" class="arch-box">压测吞吐面板：单机每秒处理 1800 次终态回执，同时保留 共享 Worker 短租抢单 对照词。</div>
+      </div>
+    </div>
+    <script>
+      var STEPS = {
+        1: {
+          title: 'Step 1 · 网关落库即返回 ACK，零活跃 Worker 也能可靠收信',
+          desc: '入站请求先写入持久化事件表并推进房间游标，无需等待任何容器冷启动即可向客户端返回确认。',
+          tip: '通俗理解：收信与干活彻底解耦，突发流量绝不丢消息。',
+          rows: [['入站延迟', '< 12ms 落库即回'], ['容器依赖', '零容器可接单']]
+        },
+        2: {
+          title: 'Step 2 · 共享 Worker 池短租抢单！遇到重活自动退让升级',
+          desc: '空闲 Worker 通过乐观锁抢占待处理回合，持有 5 秒短租约执行轻量推理；若触发文件写入则平稳移交沙箱节点。',
+          tip: '通俗理解：共享 Worker 短租抢单既省去冷启动，又保证同一会话严格串行不撞车。',
+          rows: [['抢单租约', '5s 心跳自动续期'], ['并发隔离', '同会话单活串行']]
+        },
+        3: {
+          title: 'Step 3 · 纯对话不分配沙箱！直接调模型或远端 HTTP',
+          desc: 'Worker 先组装当前一代上下文，加上最多 500ms 预算的记忆召回，然后发给大模型接口，全部在服务端链路完成。',
+          tip: '通俗理解：整个过程既不需要拉起 Docker 容器，也不会碰任何执行节点磁盘。',
+          rows: [['沙箱分配', '完全不需要，不建容器'], ['本地工具怎么写', '随回执同事务一次写库']]
+        }
+      };
+      function setStep(n) {
+        [1, 2, 3].forEach(function (k) {
+          document.getElementById('btn-step-' + k).classList.toggle('active', k === n);
+        });
+        var s = STEPS[n];
+        var rowsHtml = s.rows.map(function (r) {
+          return '<div class="spec-row"><span>' + r[0] + '</span><strong>' + r[1] + '</strong></div>';
+        }).join('');
+        document.getElementById('step-stage').innerHTML =
+          '<div class="stage-main">' +
+            '<h2 id="step-heading">' + s.title + '</h2>' +
+            '<p id="step-desc">' + s.desc + '</p>' +
+            '<div id="step-callout" class="callout">' + s.tip + '</div>' +
+          '</div>' +
+          '<div id="step-spec" class="spec-box"><h5>这一步的硬性保障</h5>' + rowsHtml + '</div>';
+      }
+      function setTab(name) {
+        document.getElementById('tab-btn-arch').classList.toggle('active', name === 'arch');
+        document.getElementById('tab-btn-metrics').classList.toggle('active', name === 'metrics');
+        document.getElementById('tab-panel-arch').classList.toggle('hidden-tab', name !== 'arch');
+        document.getElementById('tab-panel-metrics').classList.toggle('hidden-tab', name !== 'metrics');
+      }
+      setStep(2);
+    </script>
+  </body></html>`
+
+  await page.setViewportSize({ width: 1680, height: 980 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'r-tabs' }))
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/r-tabs/messages**', (route) => route.fulfill({ json: messages }))
+  await page.route('**/api/rooms/r-tabs/artifact**', (route) =>
+    route.fulfill({
+      json: {
+        path: '/tmp/steps-demo.html',
+        name: 'steps-demo.html',
+        kind: 'html',
+        size: html.length,
+        mime: 'text/html',
+        content: html,
+        comments,
+      },
+    }),
+  )
+  await page.route('**/api/rooms/r-tabs/comments/update', (route) => {
+    const body = route.request().postDataJSON()
+    const hit = comments.find((c) => c.id === body.id)
+    if (hit) hit.text = body.text
+    messages[0].comments = [...comments]
+    return route.fulfill({ json: hit || {} })
+  })
+  await page.route('**/api/rooms/r-tabs/comments', (route) => {
+    if (route.request().method() !== 'POST') return route.fulfill({ json: {} })
+    const body = route.request().postDataJSON()
+    const note = {
+      id: nextCommentId++,
+      message_id: body.message_id,
+      from: 'user',
+      start: 0,
+      end: 0,
+      quote: body.quote,
+      line: 0,
+      last_line: 0,
+      text: body.text,
+      time: now + comments.length * 100,
+      target_path: body.target_path,
+      target_kind: body.target_kind,
+      target_meta: body.target_meta,
+    }
+    comments.push(note)
+    messages[0].comments = [...comments]
+    return route.fulfill({ json: note })
+  })
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
+  await page.locator('article.line .artifactLink').click()
+  await expect(page.locator('iframe.artifactFrame')).toBeVisible()
+  const expandBtn = page.getByRole('button', { name: '弹窗展开', exact: true })
+  if (await expandBtn.count()) await expandBtn.click()
+  const viewer = page.locator('dialog.artifactViewer[open]')
+  await expect(viewer).toBeVisible()
+  const frame = viewer.frameLocator('iframe.artifactFrame')
+  await expect(frame.locator('#step-heading')).toContainText('Step 2')
+
+  const activeContentFrame = async () => {
+    const handle = await viewer.locator('iframe.artifactFrame').elementHandle()
+    return (await handle!.contentFrame())!
+  }
+
+  // 1) Text comment on Step 2 via wide-screen inline draft card (no modal dialog blocking content).
+  const child = await activeContentFrame()
+  await child.evaluate(() => {
+    const p = document.querySelector('#step-desc')!
+    const textNode = p.firstChild!
+    const raw = textNode.nodeValue || ''
+    const phrase = '持有 5 秒短租约执行轻量推理'
+    const start = raw.indexOf(phrase)
+    const range = document.createRange()
+    range.setStart(textNode, start)
+    range.setEnd(textNode, start + phrase.length)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  await expect(viewer.locator('.notePopover')).toBeVisible()
+  await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+  await expect(page.locator('dialog.noteList[open]')).toHaveCount(0)
+  await expect(viewer.locator('.notePopover.writing')).toHaveCount(0)
+
+  const sidebar = viewer.locator('.noteSidebar')
+  await expect(sidebar).toBeVisible()
+  const collapseBtn = sidebar.locator('.noteSidebarCollapse')
+  // Collapse button (») is disabled while a draft is active so the draft cannot be stranded.
+  await expect(collapseBtn).toBeDisabled()
+  const draftArea = sidebar.locator('.noteDraftCard').getByLabel('输入评论')
+  await expect(draftArea).toBeFocused()
+  await draftArea.type('5 秒短租约在高负载下建议可配置')
+  await draftArea.press('Shift+Enter')
+  await draftArea.type('默认维持 5s 即可')
+  await draftArea.press('Enter')
+  await expect(sidebar.locator('.noteDraftCard')).toHaveCount(0)
+  await expect(collapseBtn).toBeEnabled()
+
+  // 2) Add two Region comments on Step 2:
+  //    - Region #1 on #step-callout (inside JS innerHTML-swapped #step-stage)
+  //    - Region #2 on #tab-arch-box (inside display:none-switched #tab-panel-arch)
+  await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
+  await frame.locator('#step-callout').click()
+  await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+  await expect(collapseBtn).toBeDisabled()
+  await sidebar.locator('.noteDraftCard').getByLabel('输入评论').fill('这里的通俗解释框加个闪电小图标')
+  await sidebar.locator('.noteDraftCard').getByLabel('输入评论').press('Enter')
+  await expect(sidebar.locator('.noteDraftCard')).toHaveCount(0)
+
+  await frame.locator('#tab-arch-box').click()
+  await viewer.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+  await sidebar.locator('.noteDraftCard').getByLabel('输入评论').fill('心跳周期 3s 标注一下重试次数')
+  await sidebar.locator('.noteDraftCard').getByLabel('输入评论').press('Enter')
+  await expect(sidebar.locator('.noteDraftCard')).toHaveCount(0)
+  await viewer.getByRole('button', { name: '框选区域', exact: true }).click()
+
+  // Verify region numbering 1, 2 matches between canvas .sw-pin and right-rail .noteRegionBadge!
+  await expect
+    .poll(async () =>
+      frame.locator('.sw-text-mark').evaluateAll((els) => ({
+        rects: els.length,
+        ids: [...new Set(els.map((el) => (el as HTMLElement).dataset.noteId))],
+      })),
+    )
+    .toEqual({ rects: expect.any(Number), ids: ['1'] })
+  expect(await frame.locator('.sw-text-mark[data-note-id="1"]').count()).toBeGreaterThanOrEqual(1)
+  await expect(frame.locator('.sw-region-box')).toHaveCount(2)
+  await expect(frame.locator('.sw-pin')).toHaveCount(2)
+  await expect(frame.locator('.sw-pin').nth(0)).toHaveText('1')
+  await expect(frame.locator('.sw-pin').nth(1)).toHaveText('2')
+  const cards = sidebar.locator('.noteCard')
+  await expect(cards).toHaveCount(3)
+  await expect(sidebar.locator('.noteRegionBadge')).toHaveText(['1', '2'])
+  await expect(sidebar.locator('.noteOffViewTag')).toHaveCount(0)
+
+  // 3) Inline edit via quick-edit pill on pin #1: disables collapse (»), updates in place, and consumes editRequest!
+  await frame.locator('.sw-pin').first().hover()
+  const quickPill = viewer.locator('.commentQuickPill')
+  await expect(quickPill).toBeVisible()
+  await quickPill.getByRole('button', { name: '编辑评论', exact: true }).click()
+  await expect(collapseBtn).toBeDisabled()
+  const editArea = sidebar.getByLabel('输入评论')
+  await expect(editArea).toBeFocused()
+  await editArea.fill('这里的通俗解释框加个闪电小图标（已确认）')
+  await editArea.press('Enter')
+  await expect(editArea).toHaveCount(0)
+  await expect(collapseBtn).toBeEnabled()
+  await expect(sidebar).toContainText('这里的通俗解释框加个闪电小图标（已确认）')
+
+  // Collapse and re-open right rail: consumed editRequest must NOT re-open inline editing!
+  await collapseBtn.click()
+  await expect(sidebar).toHaveCount(0)
+  await viewer.getByRole('button', { name: '3 条评论', exact: true }).click()
+  await expect(sidebar).toBeVisible()
+  await expect(sidebar.getByLabel('输入评论')).toHaveCount(0)
+
+  // Activate card #2 (region 1) for clear visual highlight and save QA screenshot #1 (Step 2 active).
+  await cards.nth(1).click()
+  await expect(cards.nth(1)).toHaveClass(/active/)
+  await expect(frame.locator('.sw-region-box.active')).toHaveCount(1)
+  const tmpOutDir = join(process.cwd(), '..', '.tmp')
+  mkdirSync(tmpOutDir, { recursive: true })
+  await page.screenshot({ path: join(tmpOutDir, 'qa-tab-step2-active.png') })
+
+  // 4) Switch JS innerHTML panel from STEP 02 -> STEP 03 AND switch display:none subtab to metrics!
+  await frame.locator('#btn-step-3').click()
+  await expect(frame.locator('#step-heading')).toContainText('Step 3')
+  await frame.locator('#tab-btn-metrics').click()
+  await expect(frame.locator('#tab-metrics-box')).toBeVisible()
+
+  // ZERO ghost .sw-text-mark, .sw-region-box, or .sw-pin on Step 3 canvas!
+  await expect(frame.locator('.sw-text-mark')).toHaveCount(0)
+  await expect(frame.locator('.sw-region-box')).toHaveCount(0)
+  await expect(frame.locator('.sw-pin')).toHaveCount(0)
+
+  // Right comment rail keeps all 3 comments listed and marks each with "当前视图未显示"!
+  await expect(cards).toHaveCount(3)
+  await expect(sidebar.locator('.noteOffViewTag')).toHaveCount(3)
+  await expect(sidebar.locator('.noteOffViewTag').first()).toHaveText('当前视图未显示')
+  await page.screenshot({ path: join(tmpOutDir, 'qa-tab-step3-hidden.png') })
+
+  // 5) Switch back to STEP 02 and arch subtab -> all marks & pins automatically reappear and "当前视图未显示" clears!
+  await frame.locator('#btn-step-2').click()
+  await frame.locator('#tab-btn-arch').click()
+  await expect(frame.locator('#step-heading')).toContainText('Step 2')
+  await expect
+    .poll(async () =>
+      frame.locator('.sw-text-mark').evaluateAll((els) => [
+        ...new Set(els.map((el) => (el as HTMLElement).dataset.noteId)),
+      ]),
+    )
+    .toEqual(['1'])
+  expect(await frame.locator('.sw-text-mark[data-note-id="1"]').count()).toBeGreaterThanOrEqual(1)
+  await expect(frame.locator('.sw-region-box')).toHaveCount(2)
+  await expect(frame.locator('.sw-pin')).toHaveCount(2)
+  await expect(frame.locator('.sw-pin').nth(0)).toHaveText('1')
+  await expect(frame.locator('.sw-pin').nth(1)).toHaveText('2')
+  await expect(sidebar.locator('.noteOffViewTag')).toHaveCount(0)
 })

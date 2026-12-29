@@ -22,7 +22,66 @@
 (function () {
   'use strict'
 
-  var state = { regionMode: false, marks: [], lastHtml: null, drag: null, draftBox: null, pageTitle: '', activeNoteId: null }
+  var state = { regionMode: false, marks: [], lastHtml: null, drag: null, draftBox: null, pageTitle: '', activeNoteId: null, lastOrderSig: '' }
+  var renderingMarks = false
+  var rafPending = 0
+  var bodyObserver = null
+  var observedBody = null
+  var OBSERVED_ATTRS = ['class', 'style', 'hidden', 'open', 'aria-selected', 'aria-hidden', 'data-active', 'data-state', 'data-tab', 'data-step']
+
+  function isInsideOverlay(node) {
+    if (!node) return false
+    if (node.id === 'sw-overlay-root') return true
+    var el = node.nodeType === 1 ? node : node.parentElement
+    return !!(el && el.closest && el.closest('#sw-overlay-root,.sw-overlay'))
+  }
+
+  function scheduleRenderMarks() {
+    if (rafPending) return
+    rafPending = window.requestAnimationFrame(function () {
+      rafPending = 0
+      if (state.marks.length || state.draftBox) renderMarks()
+    })
+  }
+
+  function ensureBodyObserver() {
+    if (!window.MutationObserver || !document.body) return
+    if (bodyObserver && observedBody === document.body) return
+    if (bodyObserver) {
+      try { bodyObserver.disconnect() } catch (_) {}
+    }
+    observedBody = document.body
+    bodyObserver = new MutationObserver(function (records) {
+      if (renderingMarks || (!state.marks.length && !state.draftBox)) return
+      var relevant = false
+      for (var i = 0; i < records.length; i++) {
+        var rec = records[i]
+        if (isInsideOverlay(rec.target)) continue
+        if (rec.type === 'childList') {
+          var hasUserNode = false
+          for (var a = 0; a < rec.addedNodes.length; a++) {
+            if (!isInsideOverlay(rec.addedNodes[a])) { hasUserNode = true; break }
+          }
+          if (!hasUserNode) {
+            for (var r = 0; r < rec.removedNodes.length; r++) {
+              if (!isInsideOverlay(rec.removedNodes[r])) { hasUserNode = true; break }
+            }
+          }
+          if (!hasUserNode) continue
+        }
+        relevant = true
+        break
+      }
+      if (relevant) scheduleRenderMarks()
+    })
+    bodyObserver.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: OBSERVED_ATTRS,
+    })
+  }
 
   function post(type, data) {
     var msg = data || {}
@@ -119,11 +178,11 @@
   function clip01(n) { return Math.max(0, Math.min(1, n)) }
   function round(n) { return Math.round(n * 100000) / 100000 }
 
-  function attachPin(root, index, mark, left, top, active) {
+  function attachPin(root, pinNumber, mark, left, top, active) {
     var pin = document.createElement('button')
     pin.type = 'button'
     pin.className = 'sw-pin' + (active ? ' active' : '')
-    pin.textContent = String(mark.number || index + 1)
+    pin.textContent = String(pinNumber)
     pin.style.left = Math.max(2, Math.min(root.clientWidth - 26, left - 9)) + 'px'
     pin.style.top = Math.max(2, Math.min(root.clientHeight - 26, top - 11)) + 'px'
     if (mark.quote) pin.title = String(mark.quote).slice(0, 120)
@@ -147,15 +206,111 @@
 
   function collapseWhitespace(raw) { return String(raw || '').replace(/\s+/g, ' ').trim() }
 
+  function hasVisibleStyleChain(el, cache) {
+    if (!el || el.nodeType !== 1) return false
+    if (cache && cache.has(el)) return cache.get(el)
+    var ok = true
+    if (
+      el.id === 'sw-overlay-root' ||
+      (el.classList && el.classList.contains('sw-overlay')) ||
+      /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(el.tagName) ||
+      el.hasAttribute('hidden')
+    ) {
+      ok = false
+    } else if (
+      el.parentElement &&
+      el.parentElement.tagName === 'DETAILS' &&
+      !el.parentElement.open &&
+      el.tagName !== 'SUMMARY'
+    ) {
+      ok = false
+    } else {
+      var cs = window.getComputedStyle(el)
+      if (
+        !cs ||
+        cs.display === 'none' ||
+        cs.visibility === 'hidden' ||
+        cs.visibility === 'collapse' ||
+        parseFloat(cs.opacity) === 0
+      ) {
+        ok = false
+      } else {
+        if (
+          el !== document.body &&
+          el !== document.documentElement &&
+          ((cs.overflowX && cs.overflowX !== 'visible') || (cs.overflowY && cs.overflowY !== 'visible'))
+        ) {
+          var cr = el.getBoundingClientRect()
+          if (
+            (cs.overflowX && cs.overflowX !== 'visible' && cr.width <= 0) ||
+            (cs.overflowY && cs.overflowY !== 'visible' && cr.height <= 0)
+          ) {
+            ok = false
+          }
+        }
+        if (ok && el !== document.documentElement && el.parentElement) {
+          ok = hasVisibleStyleChain(el.parentElement, cache)
+        }
+      }
+    }
+    if (cache) cache.set(el, ok)
+    return ok
+  }
+
+  function isRectClippedByAncestors(rect, el) {
+    if (!rect || rect.width <= 0 || rect.height <= 0) return true
+    var left = rect.left, top = rect.top, right = rect.right, bottom = rect.bottom
+    var cur = el ? (el.nodeType === 1 ? el.parentElement : el.parentElement) : null
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement) {
+      var cs = window.getComputedStyle(cur)
+      if (cs) {
+        var ox = cs.overflowX, oy = cs.overflowY
+        if ((ox && ox !== 'visible') || (oy && oy !== 'visible')) {
+          var cr = cur.getBoundingClientRect()
+          if (ox && ox !== 'visible') {
+            if (cr.width <= 0) return true
+            if (ox === 'hidden' || ox === 'clip') {
+              left = Math.max(left, cr.left)
+              right = Math.min(right, cr.right)
+            }
+          }
+          if (oy && oy !== 'visible') {
+            if (cr.height <= 0) return true
+            if (oy === 'hidden' || oy === 'clip') {
+              top = Math.max(top, cr.top)
+              bottom = Math.min(bottom, cr.bottom)
+            }
+          }
+          if (right <= left || bottom <= top) return true
+        }
+      }
+      cur = cur.parentElement
+    }
+    return false
+  }
+
+  function isElementVisible(el) {
+    if (!hasVisibleStyleChain(el, null)) return false
+    var er = el.getBoundingClientRect()
+    return er.width > 0 && er.height > 0 && !isRectClippedByAncestors(er, el)
+  }
+
+  function isPureMediaElement(el) {
+    if (!el || el.nodeType !== 1) return false
+    var tag = String(el.tagName || '').toUpperCase()
+    if (tag === 'IMG' || tag === 'SVG' || tag === 'CANVAS' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'PICTURE') return true
+    return !!(el.closest && el.closest('svg'))
+  }
+
   function normalizedText(container) {
     var chars = [], map = [], pending = null
     if (!container) return { text: '', map: map }
+    var cache = typeof WeakMap === 'function' ? new WeakMap() : null
+    if (container.nodeType === 1 && !hasVisibleStyleChain(container, cache)) return { text: '', map: map }
     var walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
       acceptNode: function (node) {
         var parent = node.parentElement
-        if (!parent || parent.closest('script,style,noscript,template,.sw-overlay')) return NodeFilter.FILTER_REJECT
-        var style = window.getComputedStyle(parent)
-        if (style.display === 'none' || style.visibility === 'hidden') return NodeFilter.FILTER_REJECT
+        if (!parent || !hasVisibleStyleChain(parent, cache)) return NodeFilter.FILTER_REJECT
         return NodeFilter.FILTER_ACCEPT
       },
     })
@@ -176,56 +331,72 @@
     return { text: chars.join(''), map: map }
   }
 
-  function findNormalizedRange(container, needle, textOffset) {
+  function elementVisibleText(el) {
+    if (!el || el.nodeType !== 1 || el === document.documentElement || isPureMediaElement(el)) return ''
+    return collapseWhitespace(normalizedText(el).text)
+  }
+
+  function textHintFor(el) {
+    if (!el || el === document.body || el === document.documentElement) return ''
+    var txt = elementVisibleText(el)
+    return txt ? txt.slice(0, 36) : ''
+  }
+
+  function rangeRects(range) {
+    var out = [], rects = range.getClientRects()
+    var anchor = range.commonAncestorContainer
+    var anchorEl = anchor && anchor.nodeType === 1 ? anchor : (anchor ? anchor.parentElement : null)
+    for (var i = 0; i < rects.length; i++) {
+      var rc = rects[i]
+      if (rc.width > 0 && rc.height > 0 && !isRectClippedByAncestors(rc, anchorEl)) out.push(rc)
+    }
+    return out
+  }
+
+  function findNormalizedRange(container, needle, textOffset, mustIntersectEl) {
     var normalized = normalizedText(container)
-    var from = 0, best = -1, bestDistance = Infinity
+    var from = 0, bestRange = null, bestDistance = Infinity
     while (from <= normalized.text.length - needle.length) {
       var idx = normalized.text.indexOf(needle, from)
       if (idx < 0) break
-      if (typeof textOffset === 'number' && isFinite(textOffset)) {
-        var distance = Math.abs(idx - textOffset)
-        if (distance < bestDistance) { bestDistance = distance; best = idx }
-      } else { best = idx; break }
-      from = idx + Math.max(1, needle.length)
+      var first = normalized.map[idx], last = normalized.map[idx + needle.length - 1]
+      if (first && last) {
+        var candidate = document.createRange()
+        candidate.setStart(first.node, first.offset)
+        candidate.setEnd(last.node, last.offset + 1)
+        var intersectsOk = true
+        if (mustIntersectEl) {
+          try { intersectsOk = candidate.intersectsNode(mustIntersectEl) } catch (_) { intersectsOk = false }
+        }
+        if (intersectsOk && rangeRects(candidate).length > 0) {
+          if (typeof textOffset === 'number' && isFinite(textOffset)) {
+            var distance = Math.abs(idx - textOffset)
+            if (distance < bestDistance) { bestDistance = distance; bestRange = candidate }
+          } else {
+            return candidate
+          }
+        }
+      }
+      from = idx + 1
     }
-    if (best < 0 || !normalized.map[best] || !normalized.map[best + needle.length - 1]) return null
-    var first = normalized.map[best], last = normalized.map[best + needle.length - 1]
-    var range = document.createRange()
-    range.setStart(first.node, first.offset)
-    range.setEnd(last.node, last.offset + 1)
-    return range
+    return bestRange
   }
 
   function locateQuote(quote, meta) {
     var needle = collapseWhitespace(quote)
     if (!needle || !document.body) return null
-    var containers = []
-    if (meta && typeof meta.selector === 'string' && meta.selector) {
-      try {
-        var matched = document.querySelector(meta.selector)
-        if (matched && matched !== document.documentElement) containers.push(matched)
-      } catch (_) {}
-    }
-    if (containers.indexOf(document.body) < 0) containers.push(document.body)
     var offset = meta && typeof meta.textOffset === 'number' && isFinite(meta.textOffset) ? meta.textOffset : undefined
-    for (var i = 0; i < containers.length; i++) {
-      var range = findNormalizedRange(containers[i], needle, offset)
-      if (range) return range
+    var hasScopedSelector = meta && typeof meta.selector === 'string' && meta.selector && meta.selector !== 'body' && meta.selector !== 'html'
+    if (hasScopedSelector) {
+      var scopedEl = null
+      try { scopedEl = document.querySelector(meta.selector) } catch (_) { scopedEl = null }
+      if (!scopedEl || scopedEl === document.documentElement) return null
+      if (!hasVisibleStyleChain(scopedEl, null)) return null
+      var scopedRange = findNormalizedRange(scopedEl, needle, offset, null)
+      if (scopedRange) return scopedRange
+      return findNormalizedRange(document.body, needle, offset, scopedEl)
     }
-    return null
-  }
-
-  function rangeRects(range) {
-    var out = [], rects = range.getClientRects()
-    for (var i = 0; i < rects.length; i++) {
-      var rc = rects[i]
-      if (rc.width > 0 && rc.height > 0) out.push(rc)
-    }
-    if (!out.length) {
-      var box = range.getBoundingClientRect()
-      if (box.width > 0 && box.height > 0) out.push(box)
-    }
-    return out
+    return findNormalizedRange(document.body, needle, offset, null)
   }
 
   function normalizedOffsetForRange(normalized, range) {
@@ -236,103 +407,137 @@
     return normalized.map.length
   }
 
-  function fallbackDocumentRect(meta) {
-    if (!meta || typeof meta.x !== 'number' || typeof meta.y !== 'number' || typeof meta.w !== 'number' || typeof meta.h !== 'number') return null
-    if (!isFinite(meta.x) || !isFinite(meta.y) || !isFinite(meta.w) || !isFinite(meta.h) || meta.w <= 0 || meta.h <= 0) return null
-    return { left: meta.x, top: meta.y, width: meta.w, height: meta.h }
-  }
-
   function renderMarks() {
-    var savedX = window.scrollX
-    var savedY = window.scrollY
-    var root = overlayRoot()
-    root.innerHTML = ''
-    root.style.width = '0'
-    root.style.height = '0'
-    var size = documentSize()
-    root.style.width = size.width + 'px'
-    root.style.height = size.height + 'px'
-    state.marks.forEach(function (mark, index) {
-      var meta = mark.meta
-      if (typeof meta === 'string') {
-        try { meta = JSON.parse(meta) } catch (_) { meta = null }
-      }
-      var active = state.activeNoteId !== null && state.activeNoteId !== undefined && Number(state.activeNoteId) === Number(mark.id)
-      var hasRegion = meta && meta.mode !== 'text' && [meta.x, meta.y, meta.w, meta.h].every(function (n) { return typeof n === 'number' && Number.isFinite(n) }) && meta.w > 0 && meta.h > 0
-      if (hasRegion) {
-        var boxLeft, boxTop, boxWidth, boxHeight
-        var matchedEl = null
-        if (meta.element && typeof meta.selector === 'string' && meta.selector) {
-          try { matchedEl = document.querySelector(meta.selector) } catch (_) { matchedEl = null }
+    renderingMarks = true
+    try {
+      var savedX = window.scrollX
+      var savedY = window.scrollY
+      var root = overlayRoot()
+      root.innerHTML = ''
+      root.style.width = '0'
+      root.style.height = '0'
+      var size = documentSize()
+      root.style.width = size.width + 'px'
+      root.style.height = size.height + 'px'
+      var markIds = [], regionPins = []
+      state.marks.forEach(function (mark) {
+        var numId = Number(mark.id)
+        if (isFinite(numId) && numId > 0) markIds.push(numId)
+        var meta = mark.meta
+        if (typeof meta === 'string') {
+          try { meta = JSON.parse(meta) } catch (_) { meta = null }
         }
-        if (matchedEl && matchedEl !== document.body && matchedEl !== document.documentElement) {
-          var er = matchedEl.getBoundingClientRect()
-          if (er.width > 0 && er.height > 0) {
+        if (meta && meta.mode === 'whole') return
+        var active = state.activeNoteId !== null && state.activeNoteId !== undefined && Number(state.activeNoteId) === Number(mark.id)
+        var hasRegion = meta && meta.mode !== 'text' && meta.mode !== 'source' && [meta.x, meta.y, meta.w, meta.h].every(function (n) { return typeof n === 'number' && Number.isFinite(n) }) && meta.w > 0 && meta.h > 0
+        if (hasRegion) {
+          var hasSelector = typeof meta.selector === 'string' && meta.selector && meta.selector !== 'body' && meta.selector !== 'html'
+          var matchedEl = null
+          if (hasSelector) {
+            try { matchedEl = document.querySelector(meta.selector) } catch (_) { matchedEl = null }
+            if (!matchedEl || matchedEl === document.documentElement) return
+            if (matchedEl !== document.body && !isElementVisible(matchedEl)) return
+          }
+          var boxLeft, boxTop, boxWidth, boxHeight
+          if (meta.element && matchedEl && matchedEl !== document.body && matchedEl !== document.documentElement) {
+            var er = matchedEl.getBoundingClientRect()
             boxLeft = er.left + window.scrollX
             boxTop = er.top + window.scrollY
             boxWidth = er.width
             boxHeight = er.height
+          } else {
+            var x = clip01(meta.x), y = clip01(meta.y)
+            var w = Math.min(1 - x, clip01(meta.w)), h = Math.min(1 - y, clip01(meta.h))
+            boxLeft = x * size.width
+            boxTop = y * size.height
+            boxWidth = Math.max(4, w * size.width)
+            boxHeight = Math.max(4, h * size.height)
           }
+          var hint = meta && typeof meta.textHint === 'string' ? collapseWhitespace(meta.textHint) : ''
+          if (hint) {
+            var quotePrefix = collapseWhitespace(mark.quote).slice(0, 36)
+            var probeTarget = matchedEl
+            if (!probeTarget || probeTarget === document.body || probeTarget === document.documentElement) {
+              var cx = boxLeft + boxWidth / 2 - window.scrollX
+              var cy = boxTop + boxHeight / 2 - window.scrollY
+              if (cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight) {
+                var hitEl = document.elementFromPoint(cx, cy)
+                if (hitEl && !isInsideOverlay(hitEl)) probeTarget = hitEl
+              }
+            }
+            var curText = probeTarget && probeTarget !== document.documentElement ? elementVisibleText(probeTarget) : elementVisibleText(document.body)
+            if (!curText) return
+            var matchesTarget = curText.indexOf(hint) >= 0 || (quotePrefix && curText.indexOf(quotePrefix) >= 0)
+            if (!matchesTarget && !matchedEl && probeTarget && probeTarget.parentElement && probeTarget.parentElement !== document.documentElement) {
+              var parentText = elementVisibleText(probeTarget.parentElement)
+              if (parentText && (parentText.indexOf(hint) >= 0 || (quotePrefix && parentText.indexOf(quotePrefix) >= 0))) {
+                matchesTarget = true
+              }
+            }
+            if (!matchesTarget) return
+          }
+          var box = document.createElement('div')
+          box.className = 'sw-region-box' + (active ? ' active' : '')
+          box.setAttribute('data-note-id', String(mark.id))
+          box.style.left = boxLeft + 'px'
+          box.style.top = boxTop + 'px'
+          box.style.width = boxWidth + 'px'
+          box.style.height = boxHeight + 'px'
+          root.appendChild(box)
+          regionPins.push({ mark: mark, left: boxLeft, top: boxTop, active: active })
+          return
         }
-        if (boxWidth === undefined) {
-          var x = clip01(meta.x), y = clip01(meta.y)
-          var w = Math.min(1 - x, clip01(meta.w)), h = Math.min(1 - y, clip01(meta.h))
-          boxLeft = x * size.width
-          boxTop = y * size.height
-          boxWidth = Math.max(4, w * size.width)
-          boxHeight = Math.max(4, h * size.height)
-        }
-        var box = document.createElement('div')
-        box.className = 'sw-region-box' + (active ? ' active' : '')
-        box.setAttribute('data-note-id', String(mark.id))
-        box.style.left = boxLeft + 'px'
-        box.style.top = boxTop + 'px'
-        box.style.width = boxWidth + 'px'
-        box.style.height = boxHeight + 'px'
-        root.appendChild(box)
-        attachPin(root, index, mark, boxLeft, boxTop, active)
-        return
-      }
-      var range = locateQuote(mark.quote, meta)
-      var rects = range ? rangeRects(range).map(function (rc) {
-        return { left: rc.left + window.scrollX, top: rc.top + window.scrollY, width: rc.width, height: rc.height }
-      }) : []
-      if (!rects.length) {
-        var fallback = fallbackDocumentRect(meta)
-        if (fallback) rects.push(fallback)
-      }
-      rects.forEach(function (rect) {
-        var glow = document.createElement('div')
-        glow.className = 'sw-text-mark' + (active ? ' active' : '')
-        glow.setAttribute('data-note-id', String(mark.id))
-        glow.style.left = rect.left + 'px'
-        glow.style.top = rect.top + 'px'
-        glow.style.width = rect.width + 'px'
-        glow.style.height = rect.height + 'px'
-        root.appendChild(glow)
+        var range = locateQuote(mark.quote, meta)
+        var rects = range ? rangeRects(range).map(function (rc) {
+          return { left: rc.left + window.scrollX, top: rc.top + window.scrollY, width: rc.width, height: rc.height }
+        }) : []
+        rects.forEach(function (rect) {
+          var glow = document.createElement('div')
+          glow.className = 'sw-text-mark' + (active ? ' active' : '')
+          glow.setAttribute('data-note-id', String(mark.id))
+          glow.style.left = rect.left + 'px'
+          glow.style.top = rect.top + 'px'
+          glow.style.width = rect.width + 'px'
+          glow.style.height = rect.height + 'px'
+          root.appendChild(glow)
+        })
       })
-    })
-    if (state.draftBox) {
-      var draft = document.createElement('div')
-      draft.className = 'sw-draft-box'
-      draft.style.left = state.draftBox.x + 'px'
-      draft.style.top = state.draftBox.y + 'px'
-      draft.style.width = Math.max(4, state.draftBox.w) + 'px'
-      draft.style.height = Math.max(4, state.draftBox.h) + 'px'
-      root.appendChild(draft)
-    }
-    var orderNodes = root.querySelectorAll('[data-note-id]')
-    var seen = {}, orders = []
-    for (var oi = 0; oi < orderNodes.length; oi++) {
-      var el = orderNodes[oi], id = Number(el.getAttribute('data-note-id')), rect = el.getBoundingClientRect()
-      if (!isFinite(id) || !id || seen[id] || rect.width <= 0 || rect.height <= 0) continue
-      seen[id] = true
-      orders.push({ id: id, y: rect.top + window.scrollY, x: rect.left + window.scrollX })
-    }
-    orders.sort(function (a, b) { return a.y - b.y || a.x - b.x || a.id - b.id })
-    post('note-order', { orders: orders })
-    if (window.scrollX !== savedX || window.scrollY !== savedY) {
-      window.scrollTo(savedX, savedY)
+      regionPins.sort(function (a, b) {
+        return (a.top - b.top) || (a.left - b.left) || ((Number(a.mark.id) || 0) - (Number(b.mark.id) || 0))
+      })
+      for (var rpi = 0; rpi < regionPins.length; rpi++) {
+        var rp = regionPins[rpi]
+        attachPin(root, rp.mark.number || (rpi + 1), rp.mark, rp.left, rp.top, rp.active)
+      }
+      if (state.draftBox) {
+        var draft = document.createElement('div')
+        draft.className = 'sw-draft-box'
+        draft.style.left = state.draftBox.x + 'px'
+        draft.style.top = state.draftBox.y + 'px'
+        draft.style.width = Math.max(4, state.draftBox.w) + 'px'
+        draft.style.height = Math.max(4, state.draftBox.h) + 'px'
+        root.appendChild(draft)
+      }
+      var orderNodes = root.querySelectorAll('[data-note-id]')
+      var seen = {}, orders = [], visibleIds = []
+      for (var oi = 0; oi < orderNodes.length; oi++) {
+        var el = orderNodes[oi], id = Number(el.getAttribute('data-note-id')), rect = el.getBoundingClientRect()
+        if (!isFinite(id) || id <= 0 || seen[id] || rect.width <= 0 || rect.height <= 0) continue
+        seen[id] = true
+        orders.push({ id: id, y: Math.round(rect.top + window.scrollY), x: Math.round(rect.left + window.scrollX) })
+      }
+      orders.sort(function (a, b) { return a.y - b.y || a.x - b.x || a.id - b.id })
+      for (var vi = 0; vi < orders.length; vi++) visibleIds.push(orders[vi].id)
+      var orderSig = JSON.stringify({ orders: orders, visibleIds: visibleIds, markIds: markIds })
+      if (orderSig !== state.lastOrderSig) {
+        state.lastOrderSig = orderSig
+        post('note-order', { orders: orders, visibleIds: visibleIds, markIds: markIds })
+      }
+      if (window.scrollX !== savedX || window.scrollY !== savedY) {
+        window.scrollTo(savedX, savedY)
+      }
+    } finally {
+      renderingMarks = false
     }
   }
 
@@ -390,6 +595,7 @@
         })
       }
     })
+    ensureBodyObserver()
     try { document.dispatchEvent(new Event('DOMContentLoaded')) } catch (_) {}
   }
 
@@ -523,10 +729,16 @@
       renderMarks()
       var a = documentPoint(left, top, size)
       var b = documentPoint(Math.max(start.x, event.clientX), Math.max(start.y, event.clientY), size)
-      var startEl = document.elementFromPoint(start.x, start.y) || document.body
+      var centerEl = document.elementFromPoint(left + Math.abs(dx) / 2, top + Math.abs(dy) / 2)
+      var startEl = document.elementFromPoint(start.x, start.y)
+      if (!startEl || startEl === document.body || startEl === document.documentElement || isInsideOverlay(startEl)) {
+        startEl = centerEl && !isInsideOverlay(centerEl) ? centerEl : (startEl || document.body)
+      }
       var startTag = openTagFor(startEl)
+      var startHint = textHintFor(startEl)
       var meta = { x: round(a.x), y: round(a.y), w: round(b.x - a.x), h: round(b.y - a.y), selector: selectorFor(startEl) }
       if (startTag) meta.tag = startTag
+      if (startHint) meta.textHint = startHint
       var rect = {
         left: left,
         top: top,
@@ -545,10 +757,12 @@
       var p = documentPoint(r.left, r.top, size)
       var q = documentPoint(r.right, r.bottom, size)
       var elTag = openTagFor(el)
+      var elHint = textHintFor(el)
       var elMeta = {
         x: round(p.x), y: round(p.y), w: round(Math.max(0, q.x - p.x)), h: round(Math.max(0, q.y - p.y)), selector: selectorFor(el), element: true,
       }
       if (elTag) elMeta.tag = elTag
+      if (elHint) elMeta.textHint = elHint
       postRegion(quoteFor(el), elMeta, r)
     }
   }, true)
@@ -631,9 +845,11 @@
       if (html !== state.lastHtml) {
         state.lastHtml = html
         state.draftBox = null
+        state.lastOrderSig = ''
         renderUserHtml(html)
       }
       if (!data.regionMode || data.clearDraft) state.draftBox = null
+      ensureBodyObserver()
       // Re-append the overlay root in case the user document replaced body children.
       var root = overlayRoot()
       if (!root.isConnected) document.documentElement.appendChild(root)
@@ -659,10 +875,17 @@
     }
   })
 
+  document.addEventListener('toggle', function (event) {
+    if (!isInsideOverlay(event.target) && (state.marks.length || state.draftBox)) scheduleRenderMarks()
+  }, true)
+  document.addEventListener('transitionend', function (event) {
+    if (!isInsideOverlay(event.target) && (state.marks.length || state.draftBox)) scheduleRenderMarks()
+  }, true)
   window.addEventListener('resize', function () {
-    if (state.marks.length) renderMarks()
+    if (state.marks.length || state.draftBox) renderMarks()
   })
 
+  ensureBodyObserver()
   post('ready')
 })()
 </script>

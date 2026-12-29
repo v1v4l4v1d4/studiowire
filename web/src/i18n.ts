@@ -199,6 +199,7 @@ const messages = {
   sent_comments: ['Attached comments', '随消息发送的评论'],
   message_comments: ['Message comments', '消息评论'],
   comments_panel: ['Comments', '评论'],
+  comment_off_view: ['Not in current view', '当前视图未显示'],
   search_comments: ['Search quotes or comments', '搜索原文或评论'],
   no_comments: ['No matching comments', '没有匹配的评论'],
   detach: ['Remove from draft', '从本次发送移除'],

@@ -88,6 +88,24 @@ type ImageRegion = { x: number; y: number; w: number; h: number }
 
 type SourceRange = { id: number; start: number; end: number }
 
+type FrameOrderItem = { id: number; y: number; x: number }
+
+function sameFrameOrder(a: FrameOrderItem[], b: FrameOrderItem[]) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].y !== b[i].y || a[i].x !== b[i].x) return false
+  }
+  return true
+}
+
+function sameNumberArray(a: number[], b: number[]) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 function clamp01(value: number) {
   return Math.max(0, Math.min(1, value))
 }
@@ -118,15 +136,19 @@ function isArtifactRegionNote(note: Note, kind?: string) {
 function sortedArtifactNotes(
   artifact: Artifact | undefined,
   frameOrder: { id: number; y: number; x: number }[],
+  knownOrder?: ReadonlyMap<number, { y: number; x: number }>,
 ) {
   if (!artifact) return []
   const orderMap = new Map(frameOrder.map((item, index) => [item.id, index]))
   const rank = (note: Note) => {
     const meta = parseMeta(note.target_meta) || {}
     const whole = meta.mode === 'whole' || meta.mode === 'preview' ? 1 : 0
+    const known = knownOrder?.get(note.id)
     return {
       whole,
       order: orderMap.get(note.id),
+      knownY: known?.y,
+      knownX: known?.x,
       y: typeof meta.y === 'number' && Number.isFinite(meta.y) ? meta.y : Number.MAX_SAFE_INTEGER,
       x: typeof meta.x === 'number' && Number.isFinite(meta.x) ? meta.x : Number.MAX_SAFE_INTEGER,
       time: typeof meta.time === 'number' && Number.isFinite(meta.time) ? meta.time : Number.MAX_SAFE_INTEGER,
@@ -144,6 +166,16 @@ function sortedArtifactNotes(
     ) {
       return (ra.order ?? Number.MAX_SAFE_INTEGER) - (rb.order ?? Number.MAX_SAFE_INTEGER)
     }
+    if (
+      (artifact.kind === 'html' || artifact.kind === 'url') &&
+      (ra.knownY !== undefined || rb.knownY !== undefined)
+    ) {
+      return (
+        (ra.knownY ?? Number.MAX_SAFE_INTEGER) - (rb.knownY ?? Number.MAX_SAFE_INTEGER) ||
+        (ra.knownX ?? Number.MAX_SAFE_INTEGER) - (rb.knownX ?? Number.MAX_SAFE_INTEGER) ||
+        ra.id - rb.id
+      )
+    }
     if (artifact.kind === 'image' && (ra.y !== rb.y || ra.x !== rb.x)) {
       return ra.y - rb.y || ra.x - rb.x
     }
@@ -155,10 +187,14 @@ function sortedArtifactNotes(
   })
 }
 
-function artifactRegionNumbers(artifact: Artifact | undefined, frameOrder: { id: number; y: number; x: number }[]) {
+function artifactRegionNumbers(
+  artifact: Artifact | undefined,
+  frameOrder: { id: number; y: number; x: number }[],
+  knownOrder?: ReadonlyMap<number, { y: number; x: number }>,
+) {
   const map: Record<number, number> = {}
   let next = 0
-  for (const note of sortedArtifactNotes(artifact, frameOrder)) {
+  for (const note of sortedArtifactNotes(artifact, frameOrder, knownOrder)) {
     if (isArtifactRegionNote(note, artifact?.kind)) map[note.id] = ++next
   }
   return map
@@ -520,7 +556,12 @@ export function ArtifactViewer({
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarFocusY, setSidebarFocusY] = useState<number>()
   const [editRequest, setEditRequest] = useState<{ id: number; token: number }>()
-  const [frameOrder, setFrameOrder] = useState<{ id: number; y: number; x: number }[]>([])
+  const [frameOrder, setFrameOrder] = useState<FrameOrderItem[]>([])
+  const knownFrameOrderRef = useRef<Map<number, { y: number; x: number }>>(new Map())
+  const [frameVisibleState, setFrameVisibleState] = useState<{
+    visibleIds: number[]
+    markIds: number[]
+  }>()
   const [frameEpoch, setFrameEpoch] = useState(0)
   const [frameReload, setFrameReload] = useState(0)
   const [frameBootSrc, setFrameBootSrc] = useState('')
@@ -612,7 +653,7 @@ export function ArtifactViewer({
     [artifact, quickTarget.target],
   )
   function openArtifactComments() {
-    if (wide && artifact && artifact.comments.length > 0) {
+    if (wide && artifact && (artifact.comments.length > 0 || Boolean(draft))) {
       setSidebarOpen(true)
       setView(undefined)
     } else {
@@ -677,7 +718,10 @@ export function ArtifactViewer({
     setActiveNoteId(undefined)
     setSidebarOpen(true)
     setSidebarFocusY(undefined)
+    setEditRequest(undefined)
+    knownFrameOrderRef.current.clear()
     setFrameOrder([])
+    setFrameVisibleState(undefined)
     setRegionMode(false)
     setFrameEpoch(0)
     setFrameReload(0)
@@ -807,7 +851,10 @@ export function ArtifactViewer({
 
   useEffect(() => {
     if (!artifact || (artifact.kind !== 'markdown' && artifact.kind !== 'html')) return
-    if (mode !== 'preview') setFrameEpoch(0)
+    if (mode !== 'preview') {
+      setFrameEpoch(0)
+      setFrameVisibleState(undefined)
+    }
   }, [artifact?.kind, mode])
 
   useLayoutEffect(() => {
@@ -823,7 +870,7 @@ export function ArtifactViewer({
   }, [presentation])
 
   const regionNumbers = useMemo(
-    () => artifactRegionNumbers(artifact, frameOrder),
+    () => artifactRegionNumbers(artifact, frameOrder, knownFrameOrderRef.current),
     [artifact, frameOrder],
   )
   const htmlMarks = useMemo(
@@ -945,6 +992,10 @@ export function ArtifactViewer({
       setPick(undefined)
       setDraft(undefined)
       setEditingNote(undefined)
+      setEditRequest(undefined)
+      knownFrameOrderRef.current.clear()
+      setFrameOrder([])
+      setFrameVisibleState(undefined)
       setView(undefined)
       setValue('')
       setError('')
@@ -1055,14 +1106,33 @@ export function ArtifactViewer({
           }
         }
       } else if (data.type === 'note-order' && Array.isArray(data.orders)) {
-        setFrameOrder(
-          data.orders
-            .map((item: any) => ({
-              id: Number(item.id),
-              y: Number(item.y) || 0,
-              x: Number(item.x) || 0,
-            }))
-            .filter((item: any) => Number.isFinite(item.id) && item.id > 0),
+        const nextOrder: FrameOrderItem[] = data.orders
+          .map((item: any) => ({
+            id: Number(item.id),
+            y: Math.round(Number(item.y) || 0),
+            x: Math.round(Number(item.x) || 0),
+          }))
+          .filter((item: FrameOrderItem) => Number.isFinite(item.id) && item.id > 0)
+        for (const item of nextOrder) {
+          knownFrameOrderRef.current.set(item.id, { y: item.y, x: item.x })
+        }
+        setFrameOrder((prev) => (sameFrameOrder(prev, nextOrder) ? prev : nextOrder))
+        const nextVisibleIds: number[] = Array.isArray(data.visibleIds)
+          ? data.visibleIds
+              .map(Number)
+              .filter((id: number) => Number.isFinite(id) && id > 0)
+          : nextOrder.map((item) => item.id)
+        const nextMarkIds: number[] = Array.isArray(data.markIds)
+          ? data.markIds
+              .map(Number)
+              .filter((id: number) => Number.isFinite(id) && id > 0)
+          : nextVisibleIds
+        setFrameVisibleState((prev) =>
+          prev &&
+          sameNumberArray(prev.visibleIds, nextVisibleIds) &&
+          sameNumberArray(prev.markIds, nextMarkIds)
+            ? prev
+            : { visibleIds: nextVisibleIds, markIds: nextMarkIds },
         )
       }
     }
@@ -1598,8 +1668,10 @@ export function ArtifactViewer({
     setImageRegion(undefined)
     setDraft(undefined)
     setEditingNote(undefined)
+    setEditRequest(undefined)
     setValue('')
     setError('')
+    iframeRef.current?.contentWindow?.postMessage({ type: 'sw-clear-selection' }, '*')
   }
 
   async function editComment(target: Note, nextText: string) {
@@ -1720,6 +1792,10 @@ export function ArtifactViewer({
     setArtifact((old) =>
       old ? { ...old, comments: [...old.comments.filter((item) => item.id !== note.id), note] } : old,
     )
+    if (wide) {
+      setSidebarOpen(true)
+      setView(undefined)
+    }
     queue(note)
     onChanged()
   }
@@ -1744,6 +1820,7 @@ export function ArtifactViewer({
     setPick(undefined)
     setDraft(undefined)
     setEditingNote(undefined)
+    setFrameVisibleState(undefined)
     setFrameEpoch(0)
     if (previewSrc) setFrameBootSrc(previewSrc)
     setFrameReload((n) => n + 1)
@@ -1756,6 +1833,7 @@ export function ArtifactViewer({
     setPick(undefined)
     setDraft(undefined)
     setEditingNote(undefined)
+    setFrameVisibleState(undefined)
     setError('')
     const seq = ++navFetchSeq.current
     const params = new URLSearchParams({ path: cur.path })
@@ -1833,9 +1911,31 @@ export function ArtifactViewer({
     ? artifact.comments.filter((note) => !view?.length || view.includes(note.id))
     : []
   const orderedArtifactNotes = useMemo(
-    () => sortedArtifactNotes(artifact, frameOrder),
+    () => sortedArtifactNotes(artifact, frameOrder, knownFrameOrderRef.current),
     [artifact, frameOrder],
   )
+  const offViewNoteIds = useMemo<Record<number, boolean> | undefined>(() => {
+    if (
+      !artifact ||
+      !frameVisibleState ||
+      !(artifact.kind === 'url' || (artifact.kind === 'html' && mode === 'preview'))
+    ) {
+      return undefined
+    }
+    const visibleSet = new Set(frameVisibleState.visibleIds)
+    const evaluatedSet = new Set(frameVisibleState.markIds)
+    const out: Record<number, boolean> = {}
+    let hasAny = false
+    for (const note of artifact.comments) {
+      const meta = parseMeta(note.target_meta)
+      if (meta?.mode === 'whole') continue
+      if (evaluatedSet.has(note.id) && !visibleSet.has(note.id)) {
+        out[note.id] = true
+        hasAny = true
+      }
+    }
+    return hasAny ? out : undefined
+  }, [artifact, frameVisibleState, mode])
   const showSidebar =
     wide && Boolean(artifact && (artifact.comments.length > 0 || draft)) && sidebarOpen
   const draftIndex = useMemo(() => {
@@ -2524,7 +2624,9 @@ export function ArtifactViewer({
             attach={readonly ? undefined : queue}
             pending={queued}
             regionNumbers={regionNumbers}
+            offViewIds={offViewNoteIds}
             editRequest={editRequest}
+            onConsumeEditRequest={() => setEditRequest(undefined)}
             draft={
               wide && draft
                 ? {
@@ -2557,6 +2659,7 @@ export function ArtifactViewer({
           activeId={activeNoteId}
           onSelect={(note) => setActiveNoteId(note.id)}
           regionNumbers={regionNumbers}
+          offViewIds={offViewNoteIds}
           close={() => setView(undefined)}
           remove={readonly ? undefined : remove}
           edit={readonly ? undefined : editComment}
@@ -2623,12 +2726,17 @@ export function ArtifactViewer({
         onKeyDown={(event) => {
           if (
             event.key === 'Escape' &&
-            !draft &&
-            !editingNote &&
             !view &&
             !infoOpen &&
             !document.querySelector('dialog[open]')
           ) {
+            if (draft || editingNote) {
+              if (!busy) {
+                event.stopPropagation()
+                cancelDraft()
+              }
+              return
+            }
             event.stopPropagation()
             onClose()
           }
@@ -2645,7 +2753,11 @@ export function ArtifactViewer({
   return (
     <Modal
       title={title}
-      close={onClose}
+      close={() => {
+        if (busy) return
+        if (draft || editingNote) cancelDraft()
+        else onClose()
+      }}
       wide
       className="artifactViewer"
       customHeader={headerNode}

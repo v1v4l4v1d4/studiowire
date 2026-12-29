@@ -460,7 +460,9 @@ export function NoteList({
   draft,
   draftIndex,
   editRequest,
+  onConsumeEditRequest,
   regionNumbers,
+  offViewIds,
 }: {
   title: string
   notes: Note[]
@@ -489,7 +491,9 @@ export function NoteList({
   }
   draftIndex?: number
   editRequest?: { id: number; token: number }
+  onConsumeEditRequest?: () => void
   regionNumbers?: Record<number, number>
+  offViewIds?: Record<number, boolean>
 }) {
   const [confirm, setConfirm] = useState(0)
   const [editingId, setEditingId] = useState(0)
@@ -528,6 +532,7 @@ export function NoteList({
     setConfirm(0)
     setEditingId(target.id)
     setEditText(target.text)
+    onConsumeEditRequest?.()
   }, [editRequest?.token])
   useEffect(() => {
     if (!activeId) return
@@ -645,7 +650,9 @@ export function NoteList({
       )}
       {error && <p role="alert">{error}</p>}
       <div className="noteListItems" ref={itemsRef}>
-        {!shown.length && <p className="noteEmpty">{query.trim() ? t('no_comments') : t('no_comments_yet')}</p>}
+        {!shown.length && !(inline && draftCard && !query.trim()) && (
+          <p className="noteEmpty">{query.trim() ? t('no_comments') : t('no_comments_yet')}</p>
+        )}
         {shown.map((c, index) => (
         <Fragment key={c.id}>
         {inline && draftCard && index === (draftIndex ?? shown.length) && draftCard}
@@ -654,7 +661,11 @@ export function NoteList({
           ref={(el) => {
             cardRefs.current[c.id] = el
           }}
-          className={'noteCard' + (activeId === c.id || editingId === c.id ? ' active' : '')}
+          className={
+            'noteCard' +
+            (activeId === c.id || editingId === c.id ? ' active' : '') +
+            (offViewIds?.[c.id] ? ' offView' : '')
+          }
           onClick={(e) => {
             if (!onSelect) return
             if ((e.target as Element).closest('button,textarea,input,a,form')) return
@@ -681,6 +692,9 @@ export function NoteList({
                   <span className="noteKind">{c.target_kind || 'file'}</span>
                 )}{' '}
                 · {t('message_number', c.message_id)}
+                {offViewIds?.[c.id] && (
+                  <span className="noteOffViewTag">{t('comment_off_view')}</span>
+                )}
               </>
             ) : (
               <>
@@ -828,6 +842,7 @@ export function NoteList({
       )}
     </>
   )
+  const collapseDisabled = Boolean(draft || editingId > 0)
   if (inline)
     return (
       <aside className="noteList noteSidebar" aria-label={title}>
@@ -840,7 +855,10 @@ export function NoteList({
             className="icon noteSidebarCollapse"
             aria-label={t('collapse')}
             title={t('collapse')}
-            onClick={close}
+            disabled={collapseDisabled}
+            onClick={() => {
+              if (!collapseDisabled) close()
+            }}
           >
             <span aria-hidden="true">»</span>
           </button>
@@ -1170,19 +1188,32 @@ export function measureSelectionAnchor(s: Selection, r: Range): SelectionAnchor 
 
 export function useWideComments(container: { current: HTMLElement | null }, threshold = 660) {
   const [wide, setWide] = useState(false)
+  const observedRef = useRef<{ el: HTMLElement | null; cleanup?: () => void }>({ el: null })
   useLayoutEffect(() => {
     const el = container.current
-    if (!el) return
-    const update = () => setWide(el.getBoundingClientRect().width >= threshold)
+    if (observedRef.current.el === el) return
+    observedRef.current.cleanup?.()
+    if (!el) {
+      observedRef.current = { el: null }
+      return
+    }
+    const update = () => {
+      const next = el.getBoundingClientRect().width >= threshold
+      setWide((prev) => (prev === next ? prev : next))
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(el)
     window.addEventListener('resize', update)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', update)
+    observedRef.current = {
+      el,
+      cleanup: () => {
+        observer.disconnect()
+        window.removeEventListener('resize', update)
+      },
     }
-  }, [threshold, container.current])
+  })
+  useEffect(() => () => observedRef.current.cleanup?.(), [])
   return wide
 }
 
@@ -1639,6 +1670,7 @@ export function Reader({
     rememberScroll()
     setWriting(undefined)
     setEditingNote(undefined)
+    setEditRequest(undefined)
     setSelected(undefined)
     setValue('')
     setError('')
@@ -1861,6 +1893,7 @@ export function Reader({
             attach={readonly ? undefined : queue}
             pending={queued}
             editRequest={editRequest}
+            onConsumeEditRequest={() => setEditRequest(undefined)}
             draft={
               wide && writing
                 ? {
