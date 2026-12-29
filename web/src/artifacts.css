@@ -200,6 +200,8 @@ section.artifactPane.artifactViewer {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 10px 0 16px;
   outline: none;
   color: #292532;
@@ -207,6 +209,13 @@ section.artifactPane.artifactViewer {
   font: 13px/1.72 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   tab-size: 2;
   overscroll-behavior: contain;
+}
+.artifactSource::-webkit-scrollbar,
+.artifactMarkdownScroll::-webkit-scrollbar,
+.artifactStageVideo::-webkit-scrollbar,
+.artifactStageAudio::-webkit-scrollbar,
+.artifactComposer blockquote::-webkit-scrollbar {
+  display: none;
 }
 .artifactSourceInner {
   width: max-content;
@@ -273,6 +282,8 @@ section.artifactPane.artifactViewer {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 22px 28px 30px;
   background: #fff;
   overscroll-behavior: contain;
@@ -456,6 +467,8 @@ iframe.artifactFrame {
   gap: 8px;
   padding: 16px 18px 10px;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   background: #f6f4ef;
 }
 .artifactVideo {
@@ -476,6 +489,8 @@ iframe.artifactFrame {
   justify-content: center;
   padding: 20px 18px;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   background: #f6f4ef;
 }
 .artifactAudioCard {
@@ -583,6 +598,8 @@ iframe.artifactFrame {
   margin: 0;
   max-height: 4.2em;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 5px 9px;
   border-left: 3px solid #efb60c;
   border-radius: 0 6px 6px 0;

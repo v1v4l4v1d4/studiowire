@@ -5466,6 +5466,26 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
     })
     .toBeLessThanOrEqual(8)
 
+  // Verify scrollbars are hidden across studio message list (.feed), Reader (.readerScroll), comment list (.noteListItems), and HTML artifact iframe!
+  const scrollbars = await page.evaluate(() => {
+    const check = (sel: string) => {
+      const el = document.querySelector<HTMLElement>(sel)!
+      const cs = getComputedStyle(el)
+      return {
+        scrollbarWidth: cs.scrollbarWidth,
+        gutterPx: el.offsetWidth - el.clientWidth,
+      }
+    }
+    return {
+      feed: check('.feed'),
+      reader: check('.readerScroll'),
+      notes: check('.noteSidebar .noteListItems'),
+    }
+  })
+  expect(scrollbars.feed).toEqual({ scrollbarWidth: 'none', gutterPx: 0 })
+  expect(scrollbars.reader).toEqual({ scrollbarWidth: 'none', gutterPx: 0 })
+  expect(scrollbars.notes).toEqual({ scrollbarWidth: 'none', gutterPx: 0 })
+
   const mark901At1560 = (await pane.locator('mark[data-notes~="901"]').first().boundingBox())!
   expect(mark901At1560.y).toBeGreaterThan(280)
 
@@ -5553,6 +5573,16 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
   // Scroll inside the HTML iframe by 200px -> right-rail comment card glides up in horizontal lockstep!
   const frameHandle = await htmlPane.locator('iframe.artifactFrame').elementHandle()
   const childFrame = (await frameHandle!.contentFrame())!
+  const iframeScrollbar = await childFrame.evaluate(() => ({
+    htmlScrollbarWidth: getComputedStyle(document.documentElement).scrollbarWidth,
+    bodyScrollbarWidth: getComputedStyle(document.body).scrollbarWidth,
+    gutterPx: window.innerWidth - document.documentElement.clientWidth,
+  }))
+  expect(iframeScrollbar).toEqual({
+    htmlScrollbarWidth: 'none',
+    bodyScrollbarWidth: 'none',
+    gutterPx: 0,
+  })
   await childFrame.evaluate(() => {
     window.scrollTo(0, 200)
   })

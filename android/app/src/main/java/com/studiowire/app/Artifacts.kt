@@ -1135,6 +1135,8 @@ private fun ArtifactHtmlStage(
                 factory = { ctx ->
                     ArtifactWebView(ctx).apply {
                         setBackgroundColor(android.graphics.Color.WHITE)
+                        isVerticalScrollBarEnabled = false
+                        isHorizontalScrollBarEnabled = false
                         settings.javaScriptEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
@@ -1999,6 +2001,8 @@ internal fun composeAndroidArtifactHtml(rawHtml: String): String {
 }
 
 private const val ANDROID_HTML_HARNESS_HEAD = """<style id="sw-base">
+html,body,*{scrollbar-width:none;-ms-overflow-style:none}
+html::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{display:none}
 html.sw-region,html.sw-region *{user-select:none!important;-webkit-user-select:none!important;touch-action:pinch-zoom!important}
 .sw-overlay{position:absolute;left:0;top:0;pointer-events:none;z-index:2147483647}
 .sw-box,.sw-region-box{position:absolute;box-sizing:border-box;border:2px solid #e9a400;border-radius:6px;background:rgba(255,220,98,.22);pointer-events:none}

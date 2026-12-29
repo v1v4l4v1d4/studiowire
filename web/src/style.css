@@ -836,8 +836,12 @@ h1 {
   padding: 0 26px;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   overflow-anchor: none;
+}
+.feed::-webkit-scrollbar {
+  display: none;
 }
 .stream,
 .composer {
@@ -1058,7 +1062,15 @@ h1 {
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 0.2em 0;
+}
+.markdown .katex-display::-webkit-scrollbar,
+.markdown .katex::-webkit-scrollbar,
+.markdown pre::-webkit-scrollbar,
+.markdown table::-webkit-scrollbar {
+  display: none;
 }
 .markdown .katex:not(.katex-display > .katex) {
   display: inline-block;
@@ -1090,6 +1102,8 @@ h1 {
 .markdown table {
   display: block;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   max-width: 100%;
 }
 .markdown pre {

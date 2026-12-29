@@ -202,11 +202,20 @@ section.artifactPane.messageReader > .modal > header h2 {
 }
 .readerScroll {
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   flex: 1 1 auto;
   min-height: 0;
   overflow-wrap: anywhere;
   padding: 14px 6px 24px 0;
   overscroll-behavior: contain;
+}
+.readerScroll::-webkit-scrollbar,
+.noteListItems::-webkit-scrollbar,
+.notePopover::-webkit-scrollbar,
+.notePopover blockquote::-webkit-scrollbar,
+.noteList blockquote::-webkit-scrollbar {
+  display: none;
 }
 
 /* Unified single-row Inspector Header: Title + (i) + >=24px min safety gap + [...] + [X] */
@@ -518,6 +527,8 @@ a.inspectorMoreItem:hover {
   justify-content: center;
   max-height: 80dvh;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 .notePopover.writing {
   padding: 14px;
@@ -533,6 +544,8 @@ a.inspectorMoreItem:hover {
   color: #655530;
   max-height: 9em;
   overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   overflow-wrap: anywhere;
 }
 .notePopover blockquote {
@@ -660,7 +673,8 @@ a.inspectorMoreItem:hover {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding-right: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 .noteEmpty {
   margin: 14px 0 8px;
@@ -817,16 +831,17 @@ dialog .noteSidebar {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 9px 4px 8px 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: 9px 0 8px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  scrollbar-width: thin;
 }
 .noteSidebar .noteListItems.spatial {
   position: relative;
   display: block;
-  padding: 0 4px 0 0;
+  padding: 0;
 }
 .noteSpatialTrack {
   position: relative;

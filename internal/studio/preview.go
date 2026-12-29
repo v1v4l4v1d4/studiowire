@@ -686,6 +686,8 @@ func injectPreviewHarness(rawHTML, basePrefix string, port int) string {
 func buildPreviewHarnessSnippet(basePrefix string, port int) string {
 	baseJSON, _ := json.Marshal(basePrefix)
 	return fmt.Sprintf(`<style id="sw-preview-style">
+html,body,*{scrollbar-width:none;-ms-overflow-style:none}
+html::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{display:none}
 html.sw-region,html.sw-region *{cursor:crosshair!important;user-select:none!important;-webkit-user-select:none!important;touch-action:pinch-zoom!important}
 html.sw-region .sw-pin{cursor:pointer!important}
 .sw-overlay{position:absolute;left:0;top:0;pointer-events:none;z-index:2147483647}
