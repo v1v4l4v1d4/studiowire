@@ -16,8 +16,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.InetAddress
@@ -58,6 +61,225 @@ class ViewerBehaviorTest {
     }
 
     @Test
+    fun roomSignalsSurviveUnchangedResponsesAndReportOnceWhileVisible() {
+        val context = rule.activity
+        val hub = Hub(context, server.origin)
+        val account = Account("reader@example.com", listOf(Node("node-1", "test", true)), false)
+        rule.setContent {
+            MaterialTheme {
+                Studio(hub, account, HubProfile(server.origin), {}, {}, {}, "")
+            }
+        }
+        rule.waitUntil(5000) { server.roomRequests.size >= 2 }
+        assertEquals(listOf("", "abc"), server.roomRequests.take(2))
+        rule.onNodeWithContentDescription(context.getString(R.string.room_working)).assertExists()
+        rule.onNodeWithContentDescription(context.getString(R.string.room_unread)).assertExists()
+        assertTrue(server.seenRequests.isEmpty())
+        rule.onNodeWithText(server.room.name).performClick()
+        rule.waitUntil(5000) { server.seenRequests.isNotEmpty() }
+        rule.onNodeWithContentDescription(context.getString(R.string.studio_list)).performClick()
+        rule.onAllNodesWithContentDescription(context.getString(R.string.room_unread)).assertCountEquals(0)
+        rule.onAllNodesWithText(server.room.name).onLast().performClick()
+        val scenario = rule.activityRule.scenario
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        Thread.sleep(150)
+        val stopped = server.roomRequests.size
+        Thread.sleep(1800)
+        assertEquals(stopped, server.roomRequests.size)
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        rule.waitUntil(5000) { server.roomRequests.size > stopped }
+        rule.waitForIdle()
+        assertEquals(listOf(101L), server.seenRequests.toList())
+        assertEquals("abc", server.roomRequests.last())
+    }
+
+    private fun pinFixture(id: Long) = Pin(id, "message", messageId = 6 + id, kind = "message", title = "Pin-$id")
+
+    @Test
+    fun oldPinOpensSeparatelyAndCanBeUnpinnedAndPinnedAgain() {
+        val context = rule.activity
+        val api = Hub(context, server.origin).Api("node-1", ImageCache())
+        val pin = pinFixture(1).copy(title = "Codex #7 · 创建客户资料")
+        val label = "创建客户资料"
+        var room by mutableStateOf(server.room.copy(pins = listOf(pin)))
+        val drawer = context.getSharedPreferences("pin_drawer", 0)
+        val key = api.pinDrawerKey(room.id)
+        drawer.edit().remove(key).apply()
+        var mount by mutableStateOf(0)
+        rule.setContent {
+            androidx.compose.runtime.key(mount) {
+                Chat(room, api, "pin-test", "", {}, {}, null, {}, {}, {}, onPinsChanged = { room = it })
+            }
+        }
+
+        rule.onNodeWithContentDescription(context.getString(R.string.pin_collapse)).performClick()
+        rule.runOnIdle {
+            assertTrue(drawer.getBoolean(key, false))
+            mount++
+        }
+        rule.onNodeWithText(label).assertDoesNotExist()
+        rule.onNodeWithContentDescription(context.getString(R.string.pin_expand))
+            .assertWidthIsEqualTo(58.dp).assertHeightIsEqualTo(29.dp).performClick()
+        val close = context.getString(R.string.close_reader)
+        val more = context.getString(R.string.viewer_more_actions)
+        fun open() {
+            rule.onNodeWithText(label).assertWidthIsEqualTo(72.dp).performClick()
+            rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isNotEmpty() }
+        }
+        open()
+        rule.onNodeWithContentDescription(close).performClick()
+        open()
+        assertEquals(1L, server.olderRequests.get())
+        rule.onNodeWithContentDescription(more).performClick()
+        rule.onNodeWithText(context.getString(R.string.unpin)).performClick()
+        rule.waitUntil(5_000) { room.pins.isEmpty() }
+        assertEquals("pins/delete", server.pinRequests.single().first)
+        assertEquals(1L, server.pinRequests.single().second.getLong("id"))
+        server.pinReply = listOf(pin)
+        rule.onNodeWithContentDescription(more).performClick()
+        rule.onNodeWithText(context.getString(R.string.pin)).performClick()
+        rule.waitUntil(5_000) { room.pins == listOf(pin) }
+        assertEquals("pins", server.pinRequests.last().first)
+        assertEquals(7L, server.pinRequests.last().second.getLong("message_id"))
+        assertEquals("Codex #7 · Older message", server.pinRequests.last().second.getString("title"))
+        rule.onNodeWithContentDescription(close).performClick()
+        rule.onNodeWithText(label).assertIsDisplayed()
+        assertEquals(1L, server.olderRequests.get())
+    }
+
+    @Test
+    fun drawerScrollsAfterFivePinsAndRestoresArtifactMenu() {
+        val context = rule.activity
+        val api = Hub(context, server.origin).Api("node-1", ImageCache())
+        val document = Pin(6, "artifact", 101, "/tmp/plan.md", "doc", "codex", line = 5, endLine = 8, title = "plan.md")
+        val messages = (1L..5L).map(::pinFixture)
+        var room by mutableStateOf(server.room.copy(pins = messages + document))
+        context.getSharedPreferences("pin_drawer", 0).edit().remove(api.pinDrawerKey(room.id)).apply()
+        rule.setContent {
+            Chat(room, api, "scroll-test", "", {}, {}, null, {}, {}, {}, onPinsChanged = { room = it })
+        }
+        val widths = listOf(72, 66, 76, 68, 74)
+        val rows = messages.mapIndexed { index, pin ->
+            rule.onNodeWithText(pin.title).assertIsDisplayed().assertWidthIsEqualTo(widths[index].dp).assertHeightIsEqualTo(29.dp)
+                .fetchSemanticsNode().boundsInRoot
+        }
+        val footer = rule.onNodeWithContentDescription(context.getString(R.string.pin_collapse))
+            .assertWidthIsEqualTo(46.dp).assertHeightIsEqualTo(23.dp).fetchSemanticsNode().boundsInRoot
+        (rows + footer).zipWithNext().forEach { (above, below) ->
+            assertEquals(above.bottom, below.top, 0.5f)
+            assertEquals(above.right, below.right, 0.5f)
+        }
+        rule.onNodeWithText(document.title).assertIsNotDisplayed()
+        rule.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText(messages.first().title))).performScrollToIndex(5)
+        rule.onNodeWithText(document.title).assertWidthIsEqualTo(64.dp).performClick()
+        val more = hasContentDescription(context.getString(R.string.viewer_more_actions)) and isEnabled()
+        rule.waitUntil(5_000) { rule.onAllNodes(more).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(more).performClick()
+        server.pinReply = messages
+        rule.onNodeWithText(context.getString(R.string.unpin)).performClick()
+        rule.waitUntil(5_000) { room.pins == messages }
+        assertEquals(6L, server.pinRequests.single().second.getLong("id"))
+        rule.onNode(more).performClick()
+        server.pinReply = messages + document
+        rule.onNodeWithText(context.getString(R.string.pin)).performClick()
+        rule.waitUntil(5_000) { room.pins == messages + document }
+        val body = server.pinRequests.last().second
+        assertEquals("artifact", body.getString("target_type"))
+        assertEquals(document.path, body.getString("path"))
+        assertEquals(document.sender, body.getString("sender"))
+        assertEquals(document.kind, body.getString("kind"))
+        assertEquals(document.line, body.getInt("line"))
+        assertEquals(document.endLine, body.getInt("end_line"))
+    }
+
+    @Test
+    fun activeTicketExtendsLeftAndLeavesThreeOpenNotches() {
+        val pins = (1L..3L).map(::pinFixture)
+        val selected = pins.last()
+        rule.setContent {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.screen(Paper)) {
+                PinDrawer(pins, server.origin, selected.toEntry(), {})
+            }
+        }
+        val ticket = rule.onNodeWithText(selected.title).assertWidthIsEqualTo(81.dp)
+            .captureToImage().toPixelMap()
+        for (i in 1..3) {
+            assertEquals(Paper.toArgb(), ticket[0, ticket.height * i / 4].toArgb())
+        }
+        assertEquals(0xFFFBDE92.toInt(), ticket[ticket.width - 1, ticket.height / 2].toArgb())
+        val second = rule.onNodeWithText(pins[1].title).captureToImage().toPixelMap()
+        assertEquals(0xFF4F4643.toInt(), second[second.width - 1, second.height / 2].toArgb())
+    }
+
+    @Test
+    fun pinManagerReordersOnDropRemovesAndOpens() {
+        val context = rule.activity
+        val api = Hub(context, server.origin).Api("node-1", ImageCache())
+        val pins = listOf(pinFixture(1).copy(title = "Codex #7 · 创建客户资料"), pinFixture(2), pinFixture(3))
+        var room by mutableStateOf(server.room.copy(pins = pins))
+        var opened: Pin? = null
+        rule.setContent {
+            MemberEditor(api, room, listOf(room), {}, { room = it }, { opened = it }, {})
+        }
+        val membersTab = rule.onNodeWithText(context.getString(R.string.agent_members))
+        val pinsTab = rule.onNodeWithText(context.getString(R.string.pin) + " (3)")
+        membersTab.assertIsSelected()
+        pinsTab.assertIsNotSelected().performClick()
+        pinsTab.assertIsSelected()
+        membersTab.assertIsNotSelected()
+        rule.onNodeWithText(pins.first().title).assertIsDisplayed()
+        fun grip(pin: Pin) = rule.onNodeWithContentDescription(context.getString(R.string.pin_drag, pin.title))
+        val distance = grip(pins.last()).fetchSemanticsNode().boundsInRoot.top -
+            grip(pins.first()).fetchSemanticsNode().boundsInRoot.top
+        val next = listOf(pins[1], pins[2], pins[0])
+        server.pinReply = next
+        grip(pins.first()).performTouchInput { swipe(center, center + Offset(0f, distance), 450L) }
+        rule.waitUntil(5_000) { room.pins == next }
+        assertEquals("pins/reorder", server.pinRequests.single().first)
+        assertEquals("[2,3,1]", server.pinRequests.single().second.getJSONArray("ids").toString())
+        server.pinReply = next.drop(1)
+        rule.onNodeWithContentDescription(context.getString(R.string.remove_named, next.first().title)).performClick()
+        rule.waitUntil(5_000) { room.pins == next.drop(1) }
+        assertEquals(2L, server.pinRequests.last().second.getLong("id"))
+        rule.onNodeWithText(next.last().title).performClick()
+        rule.runOnIdle { assertEquals(next.last(), opened) }
+    }
+
+    @Test
+    fun clearDraftRemovesAttachmentsCommentsAndStickyMention() {
+        val id = "clear-draft"
+        val prefs = rule.activity.getSharedPreferences("mentions", 0)
+        prefs.edit().putString(id, "codex").apply()
+        lateinit var draft: Draft
+        rule.setContent {
+            draft = rememberDraft(server.room, id)
+            Composer(server.room, draft, androidx.compose.ui.Modifier, id) { _, _, _, _ -> error("Unexpected send") }
+        }
+        val clear = rule.onNodeWithContentDescription(rule.activity.getString(R.string.clear_draft))
+        rule.runOnIdle {
+            assertTrue(draft.field.text.isNotEmpty())
+            draft.comments = listOf(Note(3, 7, "codex", 0, 1, 1, 1, "A", "Check"))
+            draft.photos = listOf(Photo("pending.mp4", kind = "video", compressing = true))
+            draft.expanded = true
+        }
+        clear.performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.clear_draft_question)).assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.cancel)).performClick()
+        rule.runOnIdle {
+            assertEquals("@Codex ", draft.field.text.toString())
+            assertTrue(draft.comments.size == 1 && draft.photos.single().compressing && draft.expanded)
+            assertEquals("codex", prefs.getString(id, null))
+        }
+        clear.performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.clear)).performClick()
+        rule.runOnIdle {
+            assertTrue(draft.field.text.isEmpty() && draft.photos.isEmpty() && draft.comments.isEmpty())
+            assertTrue(!prefs.contains(id) && !draft.expanded)
+        }
+        clear.assertDoesNotExist()
+    }
+
+    @Test
     fun longMessageReaderPreservesBottomScrollOnCommentSave() {
         val context = rule.activity
         val hub = Hub(context, server.origin)
@@ -74,10 +296,10 @@ class ViewerBehaviorTest {
                     notice = "",
                     menu = {},
                     edit = {},
-                    waitingElsewhere = false,
+                    otherStatus = null,
                     archive = {},
                     refresh = { currentRoom = currentRoom.copy(revision = currentRoom.revision + 1) },
-                    read = {},
+                    afterAction = {},
                 )
             }
         }
@@ -676,10 +898,15 @@ class ViewerBehaviorTest {
             rule.waitUntil(3_000) {
                 rule.onAllNodesWithText(refreshLabel).fetchSemanticsNodes().isNotEmpty()
             }
+            val pinTop = rule.onNodeWithText(context.getString(R.string.pin)).fetchSemanticsNode().boundsInRoot.top
+            assertTrue(pinTop < rule.onNodeWithText(refreshLabel).fetchSemanticsNode().boundsInRoot.top)
             rule.onNodeWithText(refreshLabel).performClick()
+            // A JS callback submitted to the outgoing document can be lost during navigation.
+            // Wait for the refreshed fixture on the same WebView before inspecting its body.
             rule.waitUntil(5_000) {
-                evalJs(htmlWebView!!, "document.body ? document.body.innerText : ''").contains("v2")
+                rule.runOnUiThread { htmlWebView!!.title == "Dark Demo v2" }
             }
+            assertTrue(evalJs(htmlWebView!!, "document.body ? document.body.innerText : ''").contains("v2"))
             rule.waitForIdle()
             assertEquals("Manual HTML refresh with changed content must load once (total=2)", 2, htmlWebView!!.loadCount)
 
@@ -994,6 +1221,11 @@ private class FakeHubServer : AutoCloseable {
     private val pool = Executors.newCachedThreadPool()
     private val nextCommentId = AtomicLong(1L)
     val darkHtmlVersion = AtomicLong(1L)
+    val olderRequests = AtomicLong()
+    val roomRequests = CopyOnWriteArrayList<String>()
+    val seenRequests = CopyOnWriteArrayList<Long>()
+    val pinRequests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
+    @Volatile var pinReply = emptyList<Pin>()
     @Volatile var artifactOpenGate: CountDownLatch? = null
     @Volatile var markdownGate: CountDownLatch? = null
     val comments = CopyOnWriteArrayList<JSONObject>()
@@ -1133,6 +1365,33 @@ private class FakeHubServer : AutoCloseable {
 
         var contentType = "application/json; charset=utf-8"
         val respBytes: ByteArray = when {
+            path.endsWith("/rooms") && method == "GET" -> {
+                val digest = queryParam("digest")
+                roomRequests.add(digest)
+                if (digest == "abc") """{"unchanged":true,"digest":"abc"}""".toByteArray()
+                else """{"rooms":[
+                    {"id":"room-1","name":"测试工作室","revision":1,"last_incoming_id":101,"last_seen_id":0,
+                     "members":{"codex":{"id":"c1","project":"test","state":"idle"}}},
+                    {"id":"room-2","name":"Other","members":{"codex":{"id":"c2","state":"working"}}}
+                    ],"digest":"abc","sidecar":true,"binary_upload":true}""".toByteArray()
+            }
+            path.endsWith("/rooms/room-1/seen") && method == "POST" -> {
+                seenRequests.add(JSONObject(String(bodyBytes)).getLong("id"))
+                """{"last_seen_id":101}""".toByteArray()
+            }
+            path.endsWith("/messages") && method == "GET" && queryParam("before") == "8" -> {
+                olderRequests.incrementAndGet()
+                """[{"id":7,"time":1,"from":"codex","to":"user","body":"Older message","status":"posted"}]""".toByteArray()
+            }
+            "/rooms/room-1/pins" in path && method == "POST" -> {
+                pinRequests.add(path.substringAfter("/room-1/") to JSONObject(String(bodyBytes)))
+                val pins = JSONArray()
+                for (pin in pinReply) pins.put(JSONObject().put("id", pin.id).put("title", pin.title)
+                    .put("target_type", pin.targetType).put("message_id", pin.messageId).put("kind", pin.kind)
+                    .put("sender", pin.sender).put("path", pin.path).put("line", pin.line).put("end_line", pin.endLine))
+                JSONObject().put("id", room.id).put("name", room.name).put("members", JSONObject())
+                    .put("revision", room.revision + pinRequests.size).put("pins", pins).toString().toByteArray()
+            }
             path.endsWith("/messages") && method == "GET" -> {
                 val msgComments = JSONArray()
                 comments.forEach { msgComments.put(it) }

@@ -199,6 +199,10 @@
     <string name="artifact_load_failed">Could not open this file.</string>
     <string name="file_line_info">%1$s · %2$s · Line %3$s · Message #%4$d</string>
     <string name="file_kind_info">%1$s · %2$s · [%3$s] · Message #%4$d</string>
+    <string name="room_question">Question awaiting your answer</string>
+    <string name="room_delivery">Delivery issue</string>
+    <string name="room_working">Agent working</string>
+    <string name="room_unread">New unread message</string>
     <string name="question_wait">Waiting for your answer</string>
     <string name="question_title">Codex is waiting for you</string>
     <string name="question_soft">Codex has a question</string>
@@ -223,4 +227,24 @@
     <string name="question_next">Next request</string>
     <string name="question_private">Only available on the desktop</string>
     <string name="edit_comment">Edit comment</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">Unpin</string>
+    <string name="agent_members">Agent Members</string>
+    <string name="clear_draft">Clear draft</string>
+    <string name="clear_draft_question">Clear current draft?</string>
+    <string name="clear">Clear</string>
+    <string name="pin_list_empty">No pins yet. Pin a message or file from its More menu.</string>
+    <string name="pin_message_missing">This pinned message is no longer available.</string>
+    <string name="pin_expand">Show pins</string>
+    <string name="pin_collapse">Hide pins</string>
+    <string name="pin_drag">Drag to reorder %1$s</string>
+    <string name="pin_up">Move up</string>
+    <string name="pin_down">Move down</string>
+    <string name="pin_message">Message</string>
+    <string name="pin_doc">Document</string>
+    <string name="pin_web">Web</string>
+    <string name="pin_code">Code</string>
+    <string name="pin_image">Image</string>
+    <string name="pin_video">Video</string>
+    <string name="pin_audio">Audio</string>
 </resources>

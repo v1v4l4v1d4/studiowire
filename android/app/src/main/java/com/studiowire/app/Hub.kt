@@ -20,15 +20,21 @@ data class Node(val id: String, val name: String, val online: Boolean)
 data class Account(val email: String, val nodes: List<Node>, val google: Boolean,
                    val name: String = "", val avatar: String = "")
 data class Session(val id: String, val project: String, val path: String, val title: String, val projectId: String,
-                   val state: String = "idle", val stateDetail: String = "")
+                   val state: String = "idle", val stateDetail: String = "",
+                   val deliveryError: Boolean = false, val deliveryDetail: String = "")
 data class Project(val id: String, val name: String, val path: String, val sessions: List<Session>, val existingOnly: Boolean = false)
 data class Catalog(val id: String, val available: Boolean, val canCreate: Boolean, val error: String, val projects: List<Project>)
 data class QuestionOption(val label: String, val description: String)
 data class Question(val title: String, val custom: Boolean, val options: List<QuestionOption>)
 data class Prompt(val id: String, val kind: String, val blocking: Boolean, val questions: List<Question>)
+data class Pin(val id: Long, val targetType: String, val messageId: Long = 0L,
+               val path: String = "", val kind: String, val sender: String = "", val mediaId: String = "",
+               val line: Int = 0, val endLine: Int = 0, val title: String, val position: Int = 0, val time: Long = 0L)
+
 data class Room(val id: String, val name: String, val members: Map<String, Session>, val archived: Boolean,
-                val revision: Long, val incoming: Long, val prompts: List<Prompt> = emptyList())
-data class Rooms(val list: List<Room>, val sidecar: Boolean)
+                val revision: Long, val incoming: Long, val prompts: List<Prompt> = emptyList(),
+                val pins: List<Pin> = emptyList(), val lastSeen: Long? = null)
+data class Rooms(val list: List<Room>, val sidecar: Boolean, val digest: String = "")
 data class Attachment(val id: String, val name: String, val path: String = "", val kind: String = "") {
     val resolvedKind: String get() = resolveAttachmentKind(kind, id, name)
 }
@@ -52,7 +58,8 @@ private fun <T> JSONArray?.objects(parse: (JSONObject) -> T): List<T> =
 
 private fun session(j: JSONObject) = Session(j.getString("id"), j.optString("project"), j.optString("path"),
     j.optString("title"), j.optString("project_id"),
-    j.optString("state", "idle").ifBlank { "idle" }, j.optString("state_detail"))
+    j.optString("state", "idle").ifBlank { "idle" }, j.optString("state_detail"),
+    j.optBoolean("delivery_error"), j.optString("delivery_detail"))
 
 private fun prompt(p: JSONObject) = Prompt(p.getString("id"), p.getString("kind"), p.getBoolean("blocking"),
     p.optJSONArray("questions").objects { q ->
@@ -61,12 +68,19 @@ private fun prompt(p: JSONObject) = Prompt(p.getString("id"), p.getString("kind"
         })
     })
 
+private fun pin(j: JSONObject) = Pin(
+    j.getLong("id"), j.getString("target_type"), j.optLong("message_id"),
+    j.optString("path"), j.getString("kind"), j.optString("sender"), j.optString("media_id"),
+    j.optInt("line"), j.optInt("end_line"), j.getString("title"), j.optInt("position"), j.optLong("time"),
+)
+
 private fun room(j: JSONObject): Room {
     val members = j.getJSONObject("members")
     return Room(j.getString("id"), j.getString("name"),
         members.keys().asSequence().sortedBy { agents.indexOf(it) }.associateWith { session(members.getJSONObject(it)) },
         j.optBoolean("archived"), j.optLong("revision"), j.optLong("last_incoming_id"),
-        j.optJSONArray("prompts").objects(::prompt))
+        j.optJSONArray("prompts").objects(::prompt), j.optJSONArray("pins").objects(::pin),
+        if (j.has("last_seen_id")) j.getLong("last_seen_id") else null)
 }
 
 private fun delivery(j: JSONObject) = Delivery(j.getString("to"), j.getString("status"), j.optString("detail"))
@@ -192,10 +206,20 @@ class Hub(context: Context, val origin: String) {
 
         private fun roomPath(id: String) = base + "rooms/" + Uri.encode(id)
 
-        suspend fun rooms(): Rooms {
-            val j = json(base + "rooms")
+        suspend fun rooms(previous: Rooms? = null): Rooms {
+            val digest = previous?.digest.orEmpty()
+            val query = if (digest.isEmpty()) "" else "?digest=" + Uri.encode(digest)
+            val j = json(base + "rooms" + query)
+            if (j.optBoolean("unchanged")) {
+                check(previous != null && digest.isNotEmpty() && digest == j.getString("digest"))
+                return previous
+            }
             binaryUpload = j.optBoolean("binary_upload")
-            return Rooms(j.optJSONArray("rooms").objects(::room), j.optBoolean("sidecar"))
+            return Rooms(j.getJSONArray("rooms").objects(::room), j.optBoolean("sidecar"), j.optString("digest"))
+        }
+
+        suspend fun markSeen(id: String, incoming: Long) {
+            json(roomPath(id) + "/seen", JSONObject().put("id", incoming))
         }
         suspend fun catalog() = withContext(Dispatchers.Default) {
             json(base + "sessions").optJSONArray("agents").objects { a ->
@@ -223,6 +247,24 @@ class Hub(context: Context, val origin: String) {
             if (changes.length() > 0) result = room(json(roomPath(old.id) + "/members", body.put("changes", changes)))
             return result
         }
+        fun pinDrawerKey(roomId: String) = "$origin|$nodeId|$roomId"
+
+        suspend fun addPin(roomId: String, target: Pin): Room {
+            val body = JSONObject().put("target_type", target.targetType).put("title", target.title)
+            if (target.messageId > 0) body.put("message_id", target.messageId)
+            if (target.targetType == "artifact") {
+                body.put("path", target.path).put("kind", target.kind).put("sender", target.sender)
+                    .put("media_id", target.mediaId).put("line", target.line).put("end_line", target.endLine)
+            }
+            return room(json(roomPath(roomId) + "/pins", body))
+        }
+
+        suspend fun deletePin(roomId: String, pinId: Long): Room =
+            room(json(roomPath(roomId) + "/pins/delete", JSONObject().put("id", pinId)))
+
+        suspend fun reorderPins(roomId: String, ids: List<Long>): Room =
+            room(json(roomPath(roomId) + "/pins/reorder", JSONObject().put("ids", JSONArray(ids))))
+
         suspend fun archiveOrDelete(r: Room) {
             json(roomPath(r.id) + if (r.archived) "/delete" else "/archive", JSONObject())
         }

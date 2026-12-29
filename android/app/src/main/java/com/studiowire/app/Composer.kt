@@ -31,8 +31,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -129,9 +131,39 @@ private fun ToolButton(label: String, click: () -> Unit, enabled: Boolean = true
         contentAlignment = Alignment.Center) { icon() }
 }
 
+@Composable
+private fun ClearDraftButton(tint: Color, clear: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    Box {
+        val label = stringResource(R.string.clear_draft)
+        ToolButton(label, { confirm = true }) {
+            WireIcon(R.drawable.ic_eraser, label, 21, tint)
+        }
+        DropdownMenu(expanded = confirm, onDismissRequest = { confirm = false },
+            offset = DpOffset((-64).dp, 4.dp), shape = RoundedCornerShape(14.dp),
+            containerColor = Color.White, border = stroke, shadowElevation = 4.dp) {
+            Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.clear_draft_question), Modifier.padding(top = 4.dp),
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ confirm = false }) { Text(stringResource(R.string.cancel), color = Muted) }
+                    Button({
+                        confirm = false
+                        clear()
+                    }, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = Color.White)) {
+                        Text(stringResource(R.string.clear))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String, String, String, List<Photo>) -> Unit) {
+fun Composer(room: Room, draft: Draft, modifier: Modifier, id: String, send: suspend (String, String, String, List<Photo>) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -149,12 +181,13 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
     val compressJobs = remember { mutableMapOf<String, Job>() }
     DisposableEffect(Unit) {
         onDispose {
-            compressJobs.values.forEach { it.cancel() }
+            compressJobs.values.toList().forEach { it.cancel() }
             compressJobs.clear()
         }
     }
     val hasCompressing = draft.photos.any { it.compressing }
-    val editing = focused || expanded || text.isNotEmpty() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty()
+    val hasDraft = text.isNotEmpty() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty()
+    val editing = focused || expanded || hasDraft
     val enabled = !draft.sending && !picking
     val valid = enabled && !hasCompressing && (mention.replace(body, "").isNotBlank() || draft.photos.isNotEmpty() || draft.comments.isNotEmpty())
     if (inspect) NoteList(stringResource(R.string.draft_comments), draft.comments, detach = draft::detach) { inspect = false }
@@ -255,6 +288,16 @@ fun Composer(room: Room, draft: Draft, modifier: Modifier, send: suspend (String
         val canAdd = enabled && draft.photos.size < MAX_IMAGES
         ToolButton(stringResource(R.string.add_photo), { picker.launch(arrayOf("*/*")) }, canAdd) {
             WireIcon(R.drawable.ic_paperclip, stringResource(R.string.add_photo), 21, if (canAdd) toolTint else toolTint.copy(alpha = .4f))
+        }
+        if (enabled && hasDraft) ClearDraftButton(toolTint) {
+            compressJobs.values.toList().forEach { it.cancel() }
+            compressJobs.clear()
+            context.getSharedPreferences("mentions", 0).edit { remove(id) }
+            draft.clear(null)
+            menu = false
+            inspect = false
+            dismissed = null
+            error = ""
         }
     }
     Column(modifier.fillMaxWidth().padding(10.dp, 6.dp, 12.dp, 12.dp)) {

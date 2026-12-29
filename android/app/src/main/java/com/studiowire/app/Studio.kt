@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.*
@@ -44,6 +45,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -149,17 +151,33 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var console by rememberSaveable { mutableStateOf(false) }
     var current by rememberSaveable(nodeId) { mutableStateOf("") }
-    var rooms by remember(nodeId) { mutableStateOf<Rooms?>(null) }
+    var rooms by remember(key) { mutableStateOf<Rooms?>(null) }
     var warning by remember(nodeId) { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
     var drawer by remember { mutableStateOf(false) }
     var editing by remember(nodeId) { mutableStateOf(false) }
-    var editTarget by remember { mutableStateOf<Room?>(null) }
+    var editTarget by remember(nodeId) { mutableStateOf<Room?>(null) }
+    var pendingPin by remember(nodeId, current) { mutableStateOf<Pin?>(null) }
     var confirm by remember { mutableStateOf<Room?>(null) }
     var leaving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val room = rooms?.list?.find { it.id == current }
     val read = remember(key) { mutableStateMapOf<String, Long>() }
+    val reported = remember(key) { mutableMapOf<String, Long>() }
+    var fastUntil by remember(key) { mutableLongStateOf(0L) }
+    fun afterAction() {
+        fastUntil = SystemClock.elapsedRealtime() + 6000L
+        reload++
+    }
+    fun applyPins(updated: Room) {
+        val currentRooms = rooms ?: return
+        // A pin mutation returns stored members, without the live states or questions from polling.
+        rooms = currentRooms.copy(digest = "", list = currentRooms.list.map { item ->
+            if (item.id != updated.id || item.revision > updated.revision) item
+            else item.copy(pins = updated.pins, revision = updated.revision)
+        })
+        reload++
+    }
     fun select(n: Node) {
         selected = n.id
         prefs.edit().putString(prefix + "node", n.id).apply()
@@ -172,23 +190,46 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
             while (true) { delay(10000); refresh() }
         }
     }
-    LaunchedEffect(nodeId, node?.online, reload, current, lifecycle, console) {
+    LaunchedEffect(api, node?.online, reload, lifecycle, console) {
         if (console || node?.online != true) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 try {
-                    val data = api.rooms()
-                    val editor = prefs.edit()
-                    for (r in data.list) if (r.id !in read) {
-                        read[r.id] = prefs.getLong(key + r.id, r.incoming)
-                        editor.putLong(key + r.id, read.getValue(r.id))
+                    val data = api.rooms(rooms)
+                    if (data !== rooms) {
+                        for (r in data.list) if (r.id !in read) {
+                            // Seed only old nodes with no server cursor from their existing history.
+                            val baseline = r.lastSeen ?: r.incoming
+                            read[r.id] = prefs.getLong(key + r.id, baseline)
+                            if (r.lastSeen == null) prefs.edit().putLong(key + r.id, read.getValue(r.id)).apply()
+                        }
+                        rooms = data
+                        if (current.isNotEmpty() && data.list.none { it.id == current }) current = ""
                     }
-                    editor.apply()
-                    rooms = data
-                    if (current.isNotEmpty() && data.list.none { it.id == current }) current = ""
                     warning = ""
-                } catch (e: Exception) { warning = e.notice(context) }
-                delay(if (current.isEmpty() || warning.isNotEmpty()) 5500 else 1600)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { warning = e.notice(context) }
+                delay(rooms?.list.orEmpty().pollDelay(SystemClock.elapsedRealtime() < fastUntil))
+            }
+        }
+    }
+    LaunchedEffect(api, room?.id, room?.incoming, room?.lastSeen, room?.archived, lifecycle,
+        node?.online, console, drawer, editing) {
+        if (room == null || room.archived || node?.online != true || console || drawer || editing) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val incoming = room.incoming
+            if (incoming > (read[room.id] ?: 0L)) {
+                read[room.id] = incoming
+                prefs.edit().putLong(key + room.id, incoming).apply()
+            }
+            if (room.lastSeen != null && incoming > room.lastSeen && incoming > (reported[room.id] ?: 0L)) {
+                reported[room.id] = incoming
+                // Finish the one receipt even if the user changes rooms immediately.
+                scope.launch {
+                    try { api.markSeen(room.id, incoming) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* Old Hubs may reject this endpoint. Keep the local cursor. */ }
+                }
             }
         }
     }
@@ -239,14 +280,11 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
     }
     if (room != null) key(key, current) {
         Chat(room, api, key + room.id, notice, modifier = Modifier.backPage(back),
-            waitingElsewhere = list.any { it.id != room.id && it.prompts.any { p -> p.blocking } },
+            onPinsChanged = ::applyPins, pendingPin = pendingPin, onPinHandled = { pendingPin = null },
+            otherStatus = list.filterNot { it.id == room.id }.mapNotNull { it.status(read[it.id] ?: 0L) }
+                .minByOrNull { it.signal },
             menu = { drawer = true }, edit = { editor(room) },
-            archive = { confirm = room }, refresh = { reload++ }, read = { id ->
-                if (id > (read[room.id] ?: 0L)) {
-                    read[room.id] = id
-                    prefs.edit().putLong(key + room.id, id).apply()
-                }
-            })
+            archive = { confirm = room }, refresh = { reload++ }, afterAction = ::afterAction)
     }
     if (drawer && node != null) {
         val slide = rememberBackMotion { drawer = false }
@@ -294,8 +332,14 @@ fun Studio(hub: Hub, account: Account, profile: HubProfile, manageProfiles: () -
         NodeConsole(hub, account, profile, manageProfiles, error, refresh,
             close = { console = false }, requestLogout = { leaving = true })
     }
-    if (editing) MemberEditor(api, editTarget, list, { editing = false }) { saved ->
-        rooms = Rooms(listOf(saved) + list.filterNot { it.id == saved.id }, rooms?.sidecar == true)
+    if (editing) MemberEditor(api, editTarget, list, { editing = false },
+        onPinsChanged = ::applyPins,
+        openPin = { pin -> editing = false; pendingPin = pin },
+    ) { saved ->
+        val latest = rooms?.list.orEmpty()
+        val prior = latest.firstOrNull { it.id == saved.id }
+        val result = if (prior != null && prior.revision > saved.revision) prior.copy(name = saved.name) else saved
+        rooms = Rooms(listOf(result) + latest.filterNot { it.id == saved.id }, rooms?.sidecar == true)
         editing = false
         open(saved.id)
         reload++
@@ -499,14 +543,14 @@ private fun CreateButton(modifier: Modifier = Modifier, action: () -> Unit) {
 
 private fun LazyListScope.roomRows(rooms: List<Room>, selected: String?, read: Map<String, Long>, open: (String) -> Unit) {
     items(rooms.filterNot { it.archived }, key = { it.id }) {
-        RoomRow(it, selected, it.incoming > (read[it.id] ?: it.incoming), open)
+        RoomRow(it, selected, it.status(read[it.id] ?: 0L), open)
     }
     val archived = rooms.filter { it.archived }
     if (archived.isNotEmpty()) item("archive") {
         var visible by rememberSaveable { mutableStateOf(archived.any { it.id == selected }) }
         Column {
             TextButton({ visible = !visible }) { Text((if (visible) stringResource(R.string.hide_archived) else stringResource(R.string.show_archived)) + "  ${archived.size}") }
-            if (visible) archived.forEach { RoomRow(it, selected, false, open) }
+            if (visible) archived.forEach { RoomRow(it, selected, null, open) }
         }
     }
 }
@@ -558,7 +602,7 @@ private fun GroupAvatar(ids: List<String>, homeCard: Boolean, haloColor: Color) 
 }
 
 @Composable
-private fun RoomRow(r: Room, selected: String?, unread: Boolean, open: (String) -> Unit) {
+private fun RoomRow(r: Room, selected: String?, status: RoomStatus?, open: (String) -> Unit) {
     val sub = r.members.values.map { it.project }.filter { it.isNotBlank() }.distinct().joinToString(" × ")
     val style = when {
         r.id == selected -> Modifier.panel(Color.White, 11)
@@ -580,7 +624,6 @@ private fun RoomRow(r: Room, selected: String?, unread: Boolean, open: (String) 
             if (sub.isNotBlank() && !sub.equals(r.name, true)) Text(sub, fontSize = 11.sp, lineHeight = 15.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
         }
-        if (r.prompts.any { it.blocking }) Text("●", color = Color(0xFFE59400), fontSize = 13.sp)
-        else if (unread || r.prompts.isNotEmpty()) Text("●", color = Green, fontSize = 11.sp)
+        RoomBadge(status, Modifier.padding(start = 4.dp))
     }
 }

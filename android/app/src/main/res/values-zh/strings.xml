@@ -197,6 +197,10 @@
     <string name="artifact_load_failed">无法打开该文件。</string>
     <string name="file_line_info">%1$s · %2$s · 第 %3$s 行 · 消息 #%4$d</string>
     <string name="file_kind_info">%1$s · %2$s · [%3$s] · 消息 #%4$d</string>
+    <string name="room_question">有问题待回答</string>
+    <string name="room_delivery">消息投递异常</string>
+    <string name="room_working">Agent 工作中</string>
+    <string name="room_unread">有未读新消息</string>
     <string name="question_wait">等待你回答</string>
     <string name="question_title">Codex 等你回答</string>
     <string name="question_soft">Codex 有个问题</string>
@@ -221,4 +225,24 @@
     <string name="question_next">下一项</string>
     <string name="question_private">仅可在桌面端处理</string>
     <string name="edit_comment">编辑评论</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">取消 Pin</string>
+    <string name="agent_members">Agent 成员</string>
+    <string name="clear_draft">清空草稿</string>
+    <string name="clear_draft_question">清空当前草稿？</string>
+    <string name="clear">清空</string>
+    <string name="pin_list_empty">还没有 Pin。可以从消息或文件详情的更多菜单中添加。</string>
+    <string name="pin_message_missing">找不到这条已 Pin 的消息。</string>
+    <string name="pin_expand">展开书签</string>
+    <string name="pin_collapse">收起书签</string>
+    <string name="pin_drag">拖动调整 %1$s 的顺序</string>
+    <string name="pin_up">上移</string>
+    <string name="pin_down">下移</string>
+    <string name="pin_message">消息</string>
+    <string name="pin_doc">文档</string>
+    <string name="pin_web">网页</string>
+    <string name="pin_code">代码</string>
+    <string name="pin_image">图片</string>
+    <string name="pin_video">视频</string>
+    <string name="pin_audio">音频</string>
 </resources>

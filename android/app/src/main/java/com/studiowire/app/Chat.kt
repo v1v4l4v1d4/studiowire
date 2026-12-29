@@ -51,6 +51,7 @@ import io.noties.markwon.Markwon
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -172,7 +173,8 @@ internal sealed interface InspectorEntry {
 
 @Composable
 fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit, edit: () -> Unit,
-         waitingElsewhere: Boolean, archive: () -> Unit, refresh: () -> Unit, read: (Long) -> Unit, modifier: Modifier = Modifier) {
+         otherStatus: RoomStatus?, archive: () -> Unit, refresh: () -> Unit, afterAction: () -> Unit, modifier: Modifier = Modifier,
+         onPinsChanged: (Room) -> Unit = {}, pendingPin: Pin? = null, onPinHandled: () -> Unit = {}) {
     val context = LocalContext.current
     var mine by rememberSaveable { mutableStateOf(false) }
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
@@ -180,6 +182,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
         DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.LONG).withLocale(locale)
     }
     val partialDelivery = stringResource(R.string.partial_delivery)
+    val missingPinMessage = stringResource(R.string.pin_message_missing)
     val feed = remember(mine) { Timeline() }
     val scroll = key(mine) { rememberLazyListState() }
     val scope = rememberCoroutineScope()
@@ -188,6 +191,35 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
     val keyboard = LocalSoftwareKeyboardController.current
     val markdown = rememberMarkdown()
     var inspectorStack by remember { mutableStateOf(listOf<InspectorEntry>()) }
+    val pinnedMessages = remember(id) { mutableStateMapOf<Long, Message>() }
+    var pinLookup by remember { mutableStateOf<Job?>(null) }
+    fun openInspector(entry: InspectorEntry) {
+        pinLookup?.cancel()
+        focus.clearFocus()
+        keyboard?.hide()
+        if (entry is InspectorEntry.MessageDetail &&
+            feed.messages.none { it.id == entry.id } && entry.id !in pinnedMessages) {
+            // Never merge this detached page into Timeline: older() must keep its contiguous cursor.
+            pinLookup = scope.launch {
+                try {
+                    val message = api.history(room.id, false, entry.id + 1).firstOrNull { it.id == entry.id }
+                        ?: throw HubError(missingPinMessage)
+                    pinnedMessages[entry.id] = message
+                    inspectorStack = listOf(entry)
+                } catch (e: Exception) {
+                    Toast.makeText(context, e.notice(context), Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            inspectorStack = listOf(entry)
+        }
+    }
+    LaunchedEffect(pendingPin) {
+        if (pendingPin != null) {
+            onPinHandled()
+            openInspector(pendingPin.toEntry())
+        }
+    }
     var batch by remember { mutableStateOf<List<Note>?>(null) }
     var activeToolsId by remember { mutableStateOf<Long?>(null) }
     val atBottom by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset < 36 } }
@@ -202,9 +234,6 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             feed.error = ""
             if (follow && feed.messages.isNotEmpty()) scroll.requestScrollToItem(0)
         } catch (e: Exception) { feed.error = e.notice(context) }
-    }
-    LaunchedEffect(atBottom, feed.messages.firstOrNull()?.id, mine) {
-        if (atBottom && !mine) feed.messages.firstOrNull { it.from != "user" }?.let { read(it.id) }
     }
     fun older() {
         val first = feed.messages.lastOrNull() ?: return
@@ -247,17 +276,11 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                                 showTools = activeToolsId == m.id,
                                 onToggleTools = { activeToolsId = if (activeToolsId == m.id) null else m.id },
                                 inspect = { batch = m.batch }, highlight = {
-                                    focus.clearFocus()
-                                    keyboard?.hide()
-                                    inspectorStack = listOf(InspectorEntry.MessageDetail(m.id, it))
+                                    openInspector(InspectorEntry.MessageDetail(m.id, it))
                                 }, openArtifact = { req ->
-                                    focus.clearFocus()
-                                    keyboard?.hide()
-                                    inspectorStack = listOf(InspectorEntry.Artifact(req))
+                                    openInspector(InspectorEntry.Artifact(req))
                                 }, open = {
-                                    focus.clearFocus()
-                                    keyboard?.hide()
-                                    inspectorStack = listOf(InspectorEntry.MessageDetail(m.id, null))
+                                    openInspector(InspectorEntry.MessageDetail(m.id))
                                 }) {
                                 draft.insert(m.from)
                                 keyboard?.show()
@@ -270,9 +293,15 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
                         }
                     }
                 }
-                Header(room, waitingElsewhere, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive) { agent ->
-                    draft.insert(agent)
-                    keyboard?.show()
+                Column(Modifier.align(Alignment.TopEnd), horizontalAlignment = Alignment.End) {
+                    Header(room, otherStatus, mine, { mine = it }, { focus.clearFocus(); menu() }, edit, archive) { agent ->
+                        draft.insert(agent)
+                        keyboard?.show()
+                    }
+                    if (room.pins.isNotEmpty()) PinDrawer(
+                        room.pins, api.pinDrawerKey(room.id), inspectorStack.lastOrNull(),
+                        open = { openInspector(it.toEntry()) },
+                    )
                 }
                 if (!atBottom) Row(Modifier.align(Alignment.BottomEnd).padding(12.dp)
                     .panel(Sun, 14).clickable { scope.launch { scroll.scrollToItem(0) } }.padding(14.dp, 11.dp),
@@ -283,13 +312,13 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             }
         }
         if (!room.archived) key(id, room.id) {
-            Questions(room, api, draft.expanded, refresh)
+            Questions(room, api, draft.expanded, afterAction)
         }
         if (room.archived) Text(stringResource(R.string.read_only), Modifier.fillMaxWidth().background(Paper).padding(16.dp), color = Muted)
-        else Composer(room, draft, if (draft.expanded) Modifier.weight(1f) else Modifier) { key, to, body, images ->
+        else Composer(room, draft, if (draft.expanded) Modifier.weight(1f) else Modifier, id) { key, to, body, images ->
             val msg = api.send(room.id, key, to, body, images, draft.comments)
             feed.merge(listOf(msg))
-            refresh()
+            afterAction()
             scroll.requestScrollToItem(0)
             if (msg.receipt.status == "failed" && draft.comments.isNotEmpty()) {
                 draft.resetKey()
@@ -300,7 +329,7 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
     val closeAll: () -> Unit = { inspectorStack = emptyList() }
     val resolvedStack = inspectorStack.filter { entry ->
         when (entry) {
-            is InspectorEntry.MessageDetail -> feed.messages.any { it.id == entry.id }
+            is InspectorEntry.MessageDetail -> feed.messages.any { it.id == entry.id } || entry.id in pinnedMessages
             is InspectorEntry.Artifact -> true
         }
     }
@@ -308,6 +337,8 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
         InspectorStackHost(
             stack = resolvedStack,
             messages = feed.messages,
+            pinnedMessages = pinnedMessages,
+            onPinsChanged = onPinsChanged,
             api = api,
             room = room,
             draft = draft,
@@ -316,7 +347,9 @@ fun Chat(room: Room, api: Hub.Api, id: String, notice: String, menu: () -> Unit,
             onPopTo = { targetSize -> inspectorStack = inspectorStack.take(targetSize) },
             onCloseAll = closeAll,
             onMessageNotesUpdated = { msg, notes ->
-                feed.merge(listOf(msg.copy(comments = notes)))
+                val updated = msg.copy(comments = notes)
+                if (msg.id in pinnedMessages) pinnedMessages[msg.id] = updated
+                if (feed.messages.any { it.id == msg.id }) feed.merge(listOf(updated))
                 refresh()
             },
             onArtifactChanged = {
@@ -341,6 +374,8 @@ internal fun InspectorStackHost(
     onCloseAll: () -> Unit,
     onMessageNotesUpdated: (Message, List<Note>) -> Unit,
     onArtifactChanged: () -> Unit,
+    pinnedMessages: Map<Long, Message> = emptyMap(),
+    onPinsChanged: (Room) -> Unit = {},
 ) {
     var topSelecting by remember { mutableStateOf(false) }
     LaunchedEffect(stack.size) {
@@ -380,7 +415,7 @@ internal fun InspectorStackHost(
                             .then(if (!isTop) Modifier.clearAndSetSemantics {} else Modifier),
                     ) {
                         when (entry) {
-                            is InspectorEntry.MessageDetail -> messages.firstOrNull { it.id == entry.id }?.let { message ->
+                            is InspectorEntry.MessageDetail -> (messages.firstOrNull { it.id == entry.id } ?: pinnedMessages[entry.id])?.let { message ->
                                 MessageReader(
                                     m = message,
                                     api = api,
@@ -390,6 +425,7 @@ internal fun InspectorStackHost(
                                     inspect = { onInspectBatch(message.batch) },
                                     openArtifact = onPushArtifact,
                                     update = { notes -> onMessageNotesUpdated(message, notes) },
+                                    onPinsChanged = onPinsChanged,
                                     close = onCloseAll,
                                     onBack = popHere,
                                     inSharedDialog = true,
@@ -404,6 +440,7 @@ internal fun InspectorStackHost(
                                 draft = draft,
                                 onNavigate = onPushArtifact,
                                 onChanged = onArtifactChanged,
+                                onPinsChanged = onPinsChanged,
                                 close = onCloseAll,
                                 onBack = popHere,
                                 inSharedDialog = true,
@@ -496,7 +533,7 @@ private fun AgentStatusOrb(agent: String, state: String, detail: String, onPick:
 }
 
 @Composable
-private fun Header(room: Room, waitingElsewhere: Boolean, mine: Boolean, filter: (Boolean) -> Unit, menu: () -> Unit, edit: () -> Unit,
+private fun Header(room: Room, otherStatus: RoomStatus?, mine: Boolean, filter: (Boolean) -> Unit, menu: () -> Unit, edit: () -> Unit,
                    archive: () -> Unit, onMention: (String) -> Unit) {
     var dropdown by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
@@ -504,8 +541,7 @@ private fun Header(room: Room, waitingElsewhere: Boolean, mine: Boolean, filter:
         IconButton(menu) {
             Box {
                 WireIcon(R.drawable.ic_menu, stringResource(R.string.studio_list), tint = Ink)
-                if (waitingElsewhere) Box(Modifier.align(Alignment.TopEnd).offset(3.dp, (-3).dp)
-                    .size(9.dp).background(Color(0xFFFFBD30), CircleShape).border(1.dp, Ink, CircleShape))
+                RoomBadge(otherStatus, Modifier.align(Alignment.TopEnd).offset(8.dp, (-7).dp), small = true)
             }
         }
         // Messages scroll behind the translucent title. Keep taps from reaching them.
@@ -723,6 +759,7 @@ internal fun MessageReader(
     inSharedDialog: Boolean = false,
     isTopLayer: Boolean = true,
     onSelectingChange: ((Boolean) -> Unit)? = null,
+    onPinsChanged: (Room) -> Unit = {},
 ) {
     val context = LocalContext.current
     val switchHint = stringResource(R.string.switch_source)
@@ -743,6 +780,10 @@ internal fun MessageReader(
     val viewRenderedLabel = stringResource(R.string.view_rendered_message)
     val viewRawLabel = stringResource(R.string.view_raw_message)
     val copyFullLabel = stringResource(R.string.copy_full_message)
+    val pinMenu = if (!room.archived && m.id > 0L) pinAction(
+        room, api, Pin(0, "message", messageId = m.id, kind = "message",
+            title = messagePinTitle(label(m.from), m.id, m.body)), onPinsChanged,
+    ) else null
     val readerMenu = if (m.body.isBlank()) emptyList() else listOf(
         InspectorMenuAction(
             icon = if (raw) R.drawable.ic_eye else R.drawable.ic_code2,
@@ -777,7 +818,7 @@ internal fun MessageReader(
                 infoOpen = infoOpen,
                 onToggleInfo = { infoOpen = !infoOpen },
                 onCloseInfo = { infoOpen = false },
-                menuItems = readerMenu,
+                menuItems = listOfNotNull(pinMenu) + readerMenu,
                 onBack = onBack,
                 closeDescription = stringResource(R.string.close_reader),
                 onClose = close,

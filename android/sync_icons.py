@@ -14,6 +14,7 @@ icons = """
 Menu ListFilter Ellipsis Check X RefreshCw Search ChevronDown ChevronUp ChevronRight
 AtSign Paperclip Play Pause Music Maximize2 Minimize2 ArrowUp Plus Settings Trash2 CircleHelp Waypoints MessageSquareText
 ArrowRight ArrowDown ArrowLeft Copy Pencil Info SquareDashedMousePointer Code2 Eye ExternalLink
+Pin PinOff GripVertical Eraser Globe Image Video FileText
 """.split()
 
 render = """

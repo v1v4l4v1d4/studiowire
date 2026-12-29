@@ -171,6 +171,7 @@ internal fun ArtifactViewer(
     inSharedDialog: Boolean = false,
     isTopLayer: Boolean = true,
     onSelectingChange: ((Boolean) -> Unit)? = null,
+    onPinsChanged: (Room) -> Unit = {},
 ) {
     val context = LocalContext.current
     val switchHint = stringResource(R.string.switch_source)
@@ -271,6 +272,14 @@ internal fun ArtifactViewer(
             (request.mediaId != null && displayPath == "media/${request.mediaId}")
         )
     val hasCopyableAddress = isUrlTarget || current != null || !isUnresolvedMediaPlaceholder
+    val pinMenu = if (!room.archived && !loading && current != null && current.kind != "unsupported") {
+        pinAction(room, api, Pin(
+            id = 0L, targetType = "artifact", messageId = request.messageId, path = displayPath,
+            kind = artifactPinKind(current.kind, displayPath), sender = request.sender,
+            mediaId = request.mediaId.orEmpty(), line = request.line ?: 0, endLine = request.endLine ?: 0,
+            title = displayTitle,
+        ), onPinsChanged, if (urlSubNavigated) displayPath else request.path)
+    } else null
     val menuItems = when {
         current?.kind == "url" -> buildList {
             add(InspectorMenuAction(R.drawable.ic_refresh_cw, refreshLabel) {
@@ -363,7 +372,7 @@ internal fun ArtifactViewer(
                 infoOpen = infoOpen,
                 onToggleInfo = { infoOpen = !infoOpen },
                 onCloseInfo = { infoOpen = false },
-                menuItems = menuItems,
+                menuItems = listOfNotNull(pinMenu) + menuItems,
                 reserveMenuSlot = true,
                 menuEnabled = !loading,
                 onBack = onBack,
