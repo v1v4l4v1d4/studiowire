@@ -4218,10 +4218,28 @@ test('工作室状态单图标优先级、侧栏角标不侵入左上角、旧 H
   await expect(badge(2)).toHaveAttribute('title', /发送超时/)
   await expect(badge(4)).toHaveAttribute('title', /未启动/)
   await expect(badge(6)).toHaveCount(0)
+  await rows.nth(0).click()
+  await expect(rows.nth(0)).toHaveClass(/active/)
+  // Fixed 14px slots keep every status centered on the same vertical axis while the visible marks shrink.
+  const shapeCenters: number[] = []
+  for (const i of [0, 1, 5]) {
+    const badgeBox = (await badge(i).boundingBox())!
+    const shapeBox = (await badge(i).locator('.roomBadgeShape').boundingBox())!
+    expect(badgeBox.width).toBeCloseTo(14, 1)
+    expect(badgeBox.height).toBeCloseTo(14, 1)
+    shapeCenters.push(shapeBox.x + shapeBox.width / 2)
+  }
+  expect(Math.max(...shapeCenters) - Math.min(...shapeCenters)).toBeLessThanOrEqual(1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const workingBox = (await badge(3).locator('.roomBadgeShape').boundingBox())!
+  expect(workingBox.width).toBeCloseTo(11, 1)
+  expect(workingBox.height).toBeCloseTo(11, 1)
+  await expect(badge(1).locator('.roomBadgeShape')).toHaveCSS('width', '13px')
+  await expect(badge(5).locator('.roomBadgeShape')).toHaveCSS('width', '8px')
+  await expect(badge(1)).toHaveCSS('font-size', '9.5px')
   await page.locator('nav .archive').click()
   await expect(rows.nth(7)).toBeVisible()
   await expect(badge(7)).toHaveCount(0)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(badge(0)).toHaveCSS('animation-name', 'none')
   await page.getByRole('button', { name: '收起侧边栏' }).click()
   await expect(page.locator('.sidebarExpandBtn')).toBeVisible()

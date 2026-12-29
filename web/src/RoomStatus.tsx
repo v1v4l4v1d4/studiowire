@@ -49,7 +49,9 @@ export function RoomBadge({ status }: { status?: Status }) {
       aria-label={title}
       title={title}
     >
-      {kind === 'question' ? '?' : kind === 'delivery' || kind === 'error' ? '!' : null}
+      <span className="roomBadgeShape" aria-hidden="true">
+        {kind === 'question' ? '?' : kind === 'delivery' || kind === 'error' ? '!' : null}
+      </span>
     </span>
   )
 }

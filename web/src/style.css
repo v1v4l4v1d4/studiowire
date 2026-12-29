@@ -258,6 +258,7 @@ aside .room {
   gap: 9px;
   padding-block: 4px;
   padding-left: 8px;
+  padding-right: 10px;
   border-radius: 11px;
   -webkit-tap-highlight-color: transparent;
 }
@@ -4072,36 +4073,43 @@ footer .closeOnly {
   flex: none;
   place-items: center;
   margin-left: 4px;
-  border-radius: 50%;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   color: white;
-  font: 800 13px/1 system-ui, sans-serif;
+  font: 800 9.5px/1 system-ui, sans-serif;
 }
-.roomBadge[data-status='question'] {
+.roomBadgeShape {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.roomBadge[data-status='question'] .roomBadgeShape {
   color: var(--ink);
   background: var(--sun);
   border: 1px solid #d39522;
 }
-.roomBadge[data-status='error'],
-.roomBadge[data-status='delivery'] {
+.roomBadge[data-status='error'] .roomBadgeShape,
+.roomBadge[data-status='delivery'] .roomBadgeShape {
   background: #cc3243;
 }
-.roomBadge[data-status='working'] {
-  width: 17px;
-  height: 17px;
-  border: 2.5px solid #e67e22;
+.roomBadge[data-status='working'] .roomBadgeShape {
+  width: 11px;
+  height: 11px;
+  border: 1.75px solid #e67e22;
   border-right-color: transparent;
   animation: swSpinRing 1s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .roomBadge[data-status='working'] {
+  .roomBadge[data-status='working'] .roomBadgeShape {
     animation: none;
   }
 }
-.roomBadge.unreadDot {
-  width: 9px;
-  height: 9px;
+.roomBadge.unreadDot .roomBadgeShape {
+  width: 8px;
+  height: 8px;
   background: #20b66b;
 }
 .blank > .sidebarExpandBtn {
