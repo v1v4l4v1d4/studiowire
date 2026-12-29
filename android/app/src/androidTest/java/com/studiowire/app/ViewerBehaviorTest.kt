@@ -13,15 +13,19 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PixelMap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -33,6 +37,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -58,6 +65,169 @@ class ViewerBehaviorTest {
     @After
     fun tearDown() {
         server.close()
+    }
+
+    @Test
+    fun headerMenuBadgesRenderCompleteOutsideIconButtonClip() {
+        val context = rule.activity
+        val api = Hub(context, server.origin).Api("node-1", ImageCache())
+        var status by mutableStateOf<RoomStatus?>(RoomStatus(RoomSignal.Unread))
+        var menuTaps by mutableIntStateOf(0)
+        rule.setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Paper, onBackground = Ink)) {
+                Chat(
+                    room = server.room,
+                    api = api,
+                    id = "menu-badge-regression",
+                    notice = "",
+                    menu = { menuTaps++ },
+                    edit = {},
+                    otherStatus = status,
+                    archive = {},
+                    refresh = {},
+                    afterAction = {},
+                )
+            }
+        }
+
+        val menuLabel = context.getString(R.string.studio_list)
+        val menu = rule.onNodeWithContentDescription(menuLabel).assertIsDisplayed()
+        val screenshots = File(context.getExternalFilesDir(null), "menu-badge-qa").apply { mkdirs() }
+        fun save(name: String, image: androidx.compose.ui.graphics.ImageBitmap) {
+            File(screenshots, name).outputStream().use { out ->
+                image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        }
+        fun coloredBounds(pixels: PixelMap, label: String, predicate: (androidx.compose.ui.graphics.Color) -> Boolean): IntArray {
+            var minX = pixels.width
+            var minY = pixels.height
+            var maxX = -1
+            var maxY = -1
+            var count = 0
+            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                if (predicate(pixels[x, y])) {
+                    minX = minOf(minX, x)
+                    minY = minOf(minY, y)
+                    maxX = maxOf(maxX, x)
+                    maxY = maxOf(maxY, y)
+                    count++
+                }
+            }
+            assertTrue("$label has no matching pixels in ${pixels.width}x${pixels.height}", count > 0)
+            return intArrayOf(minX, minY, maxX, maxY, count)
+        }
+        fun assertCompleteDisc(label: String, pixels: PixelMap, bounds: IntArray) {
+            val (minX, minY, maxX, maxY, count) = bounds
+            val left = minX
+            val right = pixels.width - 1 - maxX
+            val top = minY
+            val bottom = pixels.height - 1 - maxY
+            val spanX = maxX - minX + 1
+            val spanY = maxY - minY + 1
+            assertTrue(
+                "$label clipped: image=${pixels.width}x${pixels.height} span=${spanX}x$spanY " +
+                    "margins L=$left R=$right T=$top B=$bottom coloredPixels=$count",
+                spanX >= pixels.width - 2 && spanY >= pixels.height - 2 &&
+                    abs(left - right) <= 2 && abs(top - bottom) <= 2,
+            )
+        }
+        fun assertUnbrokenArc(
+            label: String,
+            pixels: PixelMap,
+            predicate: (androidx.compose.ui.graphics.Color) -> Boolean,
+        ) {
+            val cx = (pixels.width - 1) / 2f
+            val cy = (pixels.height - 1) / 2f
+            val radius = minOf(pixels.width, pixels.height) / 2f - 2.5f
+            assertTrue("$label capture too small: ${pixels.width}x${pixels.height}", radius > 3f)
+            for (step in 0 until 24) {
+                val angle = Math.toRadians(step * 15.0)
+                val x = (cx + cos(angle).toFloat() * radius).roundToInt()
+                val y = (cy + sin(angle).toFloat() * radius).roundToInt()
+                val pixel = pixels[x.coerceIn(0, pixels.width - 1), y.coerceIn(0, pixels.height - 1)]
+                assertTrue(
+                    "$label arc missing at ${step * 15}°: image=${pixels.width}x${pixels.height} " +
+                        "pixel=($x,$y) rgba=${pixel.red},${pixel.green},${pixel.blue},${pixel.alpha}",
+                    predicate(pixel),
+                )
+            }
+        }
+
+        // 1) Unread green dot: the old placement inside IconButton clipped its upper-right arc.
+        val unreadLabel = context.getString(R.string.room_unread)
+        val unreadNode = rule.onNodeWithContentDescription(unreadLabel, useUnmergedTree = true).assertExists()
+        rule.waitForIdle()
+        val unreadBounds = unreadNode.fetchSemanticsNode().boundsInRoot
+        val unreadImage = unreadNode.captureToImage()
+        save("badge-unread.png", unreadImage)
+        save("header-menu-unread.png", rule.onRoot().captureToImage())
+        val unreadPixels = unreadImage.toPixelMap()
+        val green = coloredBounds(unreadPixels, "unread") {
+            it.green > 0.45f && it.green > it.red * 1.7f && it.green > it.blue * 1.25f
+        }
+        assertCompleteDisc("unread green dot", unreadPixels, green)
+        assertUnbrokenArc("unread green dot", unreadPixels) {
+            it.green > 0.45f && it.green > it.red * 1.7f && it.green > it.blue * 1.25f
+        }
+
+        val menuBounds = menu.fetchSemanticsNode().boundsInRoot
+
+        // 2) Question badge: the complete gold circle and its "?" glyph must survive.
+        rule.runOnUiThread { status = RoomStatus(RoomSignal.Question) }
+        val questionLabel = context.getString(R.string.room_question)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithContentDescription(questionLabel, useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        val questionNode = rule.onNodeWithContentDescription(questionLabel, useUnmergedTree = true).assertExists()
+        val questionBounds = questionNode.fetchSemanticsNode().boundsInRoot
+        val questionImage = questionNode.captureToImage()
+        save("badge-question.png", questionImage)
+        save("header-menu-question.png", rule.onRoot().captureToImage())
+        val questionPixels = questionImage.toPixelMap()
+        val gold = coloredBounds(questionPixels, "question badge") {
+            it.red > 0.65f && it.green > 0.45f && it.blue < 0.75f && it.red > it.blue * 1.35f
+        }
+        assertCompleteDisc("question badge", questionPixels, gold)
+        assertUnbrokenArc("question badge", questionPixels) {
+            it.red > 0.65f && it.green > 0.45f && it.blue < 0.75f && it.red > it.blue * 1.35f
+        }
+        val glyph = coloredBounds(questionPixels, "question glyph") {
+            it.red < 0.4f && it.green < 0.4f && it.blue < 0.45f
+        }
+        assertTrue("Question glyph is missing or clipped", glyph[4] > 3)
+
+        // 3) Both badges stay fully inside the unclipped 48dp host, tucked into the menu icon's top-right.
+        val density = rule.density.density
+        val host = rule.onNodeWithTag("headerMenuBadgeHost", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        assertEquals("menu badge host width", 48f, host.width / density, 0.8f)
+        assertEquals("menu badge host height", 48f, host.height / density, 0.8f)
+        for ((label, bounds, topDp, endDp) in listOf(
+            listOf(unreadLabel, unreadBounds, 8f, 7f),
+            listOf(questionLabel, questionBounds, 5f, 4f),
+        )) {
+            val rect = bounds as androidx.compose.ui.geometry.Rect
+            assertTrue("$label must stay inside 48dp host: $rect vs $host",
+                rect.left >= host.left - 0.5f && rect.top >= host.top - 0.5f &&
+                    rect.right <= host.right + 0.5f && rect.bottom <= host.bottom + 0.5f)
+            assertEquals("$label top inset", topDp as Float, (rect.top - host.top) / density, 1.4f)
+            assertEquals("$label end inset", endDp as Float, (host.right - rect.right) / density, 1.4f)
+        }
+
+        // 4) Touch on top of the unread dot must still reach the menu IconButton below it.
+        rule.runOnUiThread { status = RoomStatus(RoomSignal.Unread) }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithContentDescription(unreadLabel, useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        val tapX = unreadBounds.center.x - menuBounds.left
+        val tapY = unreadBounds.center.y - menuBounds.top
+        menu.performTouchInput { click(Offset(tapX, tapY)) }
+        rule.waitForIdle()
+        assertEquals("Tapping the unread dot must trigger the menu button", 1, menuTaps)
     }
 
     @Test

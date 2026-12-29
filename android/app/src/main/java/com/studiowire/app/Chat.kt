@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -538,11 +539,17 @@ private fun Header(room: Room, otherStatus: RoomStatus?, mine: Boolean, filter: 
     var dropdown by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.White, .68f to Color.White.copy(alpha = .94f),
         1f to Color.Transparent)).padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(menu) {
-            Box {
+        Box(Modifier.size(48.dp).testTag("headerMenuBadgeHost"), contentAlignment = Alignment.Center) {
+            IconButton(menu) {
                 WireIcon(R.drawable.ic_menu, stringResource(R.string.studio_list), tint = Ink)
-                RoomBadge(otherStatus, Modifier.align(Alignment.TopEnd).offset(8.dp, (-7).dp), small = true)
             }
+            val unread = otherStatus?.signal == RoomSignal.Unread
+            RoomBadge(
+                otherStatus,
+                Modifier.align(Alignment.TopEnd)
+                    .padding(top = if (unread) 8.dp else 5.dp, end = if (unread) 7.dp else 4.dp),
+                small = true
+            )
         }
         // Messages scroll behind the translucent title. Keep taps from reaching them.
         Row(Modifier.weight(1f).heightIn(min = 48.dp).pointerInput(Unit) { detectTapGestures() }
