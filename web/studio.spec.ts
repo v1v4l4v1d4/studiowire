@@ -3792,7 +3792,7 @@ test('真实 Hub + Node SQLite 全链路 Pin 持久化、重排与移除', async
   }
 })
 
-test('桌面大屏侧边栏可收起展开并持久化，保留跨工作室提醒且不影响移动抽屉', async ({ page }) => {
+test('桌面大屏侧边栏可收起展开并持久化，不显示跨工作室角标且不影响移动抽屉', async ({ page }) => {
   const now = Date.now()
   const roomA = {
     id: 'a',
@@ -3848,8 +3848,8 @@ test('桌面大屏侧边栏可收起展开并持久化，保留跨工作室提�
   await expect(page.locator('aside')).toBeHidden()
   const expand = page.getByRole('button', { name: '展开侧边栏', exact: true })
   await expect(expand).toBeVisible()
-  await expect(expand.locator('.sidebarReminderDot')).toBeVisible()
-  await expect(expand.locator('.sidebarReminderDot.needsAnswer')).toBeVisible()
+  await expect(expand.locator('.roomBadge')).toHaveCount(0)
+  await expect(page.locator('.sidebarExpandBtn .roomBadge')).toHaveCount(0)
   const collapsedWidth = (await page.locator('main.chat').boundingBox())!.width
   expect(collapsedWidth).toBeGreaterThan(beforeWidth + 150)
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('studiowire.layout.v1') || '{}').sidebarCollapsed)).toBe(true)
@@ -3860,11 +3860,8 @@ test('桌面大屏侧边栏可收起展开并持久化，保留跨工作室提�
   await expect(page.locator('aside')).toBeHidden()
   const expandReloaded = page.getByRole('button', { name: '展开侧边栏', exact: true })
   await expect(expandReloaded).toBeVisible()
-  await expect(expandReloaded.locator('.sidebarReminderDot.needsAnswer')).toBeVisible()
-  roomB.prompts = []
-  await expect(expandReloaded.locator('.sidebarReminderDot:not(.needsAnswer)')).toBeVisible()
-  roomB.archived = true
-  await expect(expandReloaded.locator('.sidebarReminderDot')).toHaveCount(0)
+  await expect(expandReloaded.locator('.roomBadge')).toHaveCount(0)
+  await expect(page.locator('.sidebarExpandBtn .roomBadge')).toHaveCount(0)
   await page.setViewportSize({ width: 760, height: 740 })
   await expect(expandReloaded).toHaveCount(0)
   await page.locator('.studioMenu').click()
@@ -3883,6 +3880,7 @@ test('桌面大屏侧边栏可收起展开并持久化，保留跨工作室提�
   await page.setViewportSize({ width: 390, height: 844 })
   const mobileMenu = page.getByRole('button', { name: '工作室菜单', exact: true })
   await expect(mobileMenu).toBeVisible()
+  await expect(page.locator('.studioMenu .roomBadge')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '收起侧边栏', exact: true })).toBeHidden()
   await expect(page.getByRole('button', { name: '展开侧边栏', exact: true })).toHaveCount(0)
   await expect(page.locator('aside')).toBeHidden()
@@ -3958,10 +3956,15 @@ test('HTML iframe 分屏支持拖拽调整两侧宽度、双击复位、键盘�
   )
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '分屏工作室 A' })).toBeVisible()
+  const asideBeforeOpen = (await page.locator('aside').boundingBox())!
+  const chatXBeforeOpen = (await page.locator('main.chat').boundingBox())!.x
+  expect(asideBeforeOpen.width).toBe(260)
   await page.locator('article.line.codex a.artifactLink').filter({ hasText: '实时网页' }).click()
   const viewer = page.locator('section.artifactPane.artifactViewer')
   await expect(viewer).toBeVisible()
   await expect(viewer.locator('iframe.artifactFrame')).toBeVisible()
+  expect((await page.locator('aside').boundingBox())!.width).toBe(260)
+  expect((await page.locator('main.chat').boundingBox())!.x).toBeCloseTo(chatXBeforeOpen, 2)
   const resizer = page.locator('.splitResizer')
   await expect(resizer).toBeVisible()
   await expect(resizer).toHaveAttribute('aria-orientation', 'vertical')
@@ -4083,9 +4086,20 @@ test('HTML iframe 分屏支持拖拽调整两侧宽度、双击复位、键盘�
     await expect(page.locator('.desk')).not.toHaveClass(/isResizingSplit/)
     await expect(frame).toHaveCSS('pointer-events', 'auto')
   }
+  // Opening and closing the split pane must not change the sidebar width or chat left edge.
+  await page.setViewportSize({ width: 1280, height: 840 })
+  await expect(viewer).toBeVisible()
+  await expect(resizer).toBeVisible()
+  expect((await page.locator('aside').boundingBox())!.width).toBe(260)
+  expect((await page.locator('main.chat').boundingBox())!.x).toBeCloseTo(chatXBeforeOpen, 2)
+  await viewer.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.locator('section.artifactPane.artifactViewer')).toHaveCount(0)
+  await expect(page.locator('aside')).toBeVisible()
+  expect((await page.locator('aside').boundingBox())!.width).toBe(260)
+  expect((await page.locator('main.chat').boundingBox())!.x).toBeCloseTo(chatXBeforeOpen, 2)
 })
 
-test('工作室状态单图标优先级、跨房提醒、旧 Hub 已读降级', async ({ page }) => {
+test('工作室状态单图标优先级、侧栏角标不侵入左上角、旧 Hub 已读降级', async ({ page }) => {
   const idle = { id: 'c', title: '任务', project: '项目', path: '/work', state: 'idle' }
   const offline = { ...idle, id: 'a', state: 'error', state_detail: '未启动' }
   const work = { ...idle, state: 'working' }
@@ -4146,15 +4160,14 @@ test('工作室状态单图标优先级、跨房提醒、旧 Hub 已读降级', 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(badge(0)).toHaveCSS('animation-name', 'none')
   await page.getByRole('button', { name: '收起侧边栏' }).click()
-  await expect(page.locator('.sidebarExpandBtn .roomBadge')).toHaveAttribute(
-    'data-status',
-    'question',
-  )
+  await expect(page.locator('.sidebarExpandBtn')).toBeVisible()
+  await expect(page.locator('.sidebarExpandBtn .roomBadge')).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 780 })
-  await expect(page.locator('.studioMenu .roomBadge')).toHaveAttribute('data-status', 'question')
+  await expect(page.locator('.studioMenu')).toBeVisible()
+  await expect(page.locator('.studioMenu .roomBadge')).toHaveCount(0)
   await page.locator('.studioMenu').click()
   await rows.nth(1).click()
-  await expect(page.locator('.studioMenu .roomBadge')).toHaveAttribute('data-status', 'delivery')
+  await expect(page.locator('.studioMenu .roomBadge')).toHaveCount(0)
   await page.locator('.studioMenu').click()
   await rows.nth(5).click()
   await expect.poll(() => seen.filter((s) => s.endsWith('/unread/seen')).length).toBe(1)

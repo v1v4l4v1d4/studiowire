@@ -1,8 +1,8 @@
 import { t } from './i18n'
 import { agents, label, type Room } from './shared'
 
-const priority = ['question', 'delivery', 'working', 'error', 'unread'] as const
-type Status = { kind: (typeof priority)[number]; title: string }
+type StatusKind = 'question' | 'delivery' | 'working' | 'error' | 'unread'
+type Status = { kind: StatusKind; title: string }
 
 export function working(room: Room) {
   return !room.archived && agents.some((a) => room.members[a]?.state === 'working')
@@ -33,22 +33,11 @@ export function roomStatus(room: Room, localSeen = 0): Status | undefined {
     return { kind: 'unread', title: t('has_unread') }
 }
 
-export function highestStatus(statuses: (Status | undefined)[]) {
-  return statuses.reduce<Status | undefined>(
-    (best, status) =>
-      status && (!best || priority.indexOf(status.kind) < priority.indexOf(best.kind))
-        ? status
-        : best,
-    undefined,
-  )
-}
-
-export function RoomBadge({ status, corner }: { status?: Status; corner?: boolean }) {
+export function RoomBadge({ status }: { status?: Status }) {
   if (!status) return null
   const { kind, title } = status
   const classes = [
     'roomBadge',
-    corner && 'sidebarReminderDot',
     kind === 'question' && 'needsAnswer',
     kind === 'unread' && 'unreadDot',
   ]

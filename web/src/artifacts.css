@@ -39,12 +39,13 @@ section.artifactPane.artifactViewer {
 @media (min-width: 1100px) and (min-height: 560px) {
   .desk:has(> .artifactPane) {
     column-gap: 0;
+    /* The first track includes the 16px gap so aside itself stays 260px wide. */
     grid-template-columns:
-      232px minmax(320px, var(--split-left-fr, 47fr)) 16px
+      calc(260px + 16px) minmax(320px, var(--split-left-fr, 47fr)) 16px
       minmax(340px, var(--split-right-fr, 53fr));
   }
   .desk:has(> .artifactPane) > aside {
-    margin-right: 14px;
+    margin-right: 16px;
   }
   .desk.sidebarCollapsed:has(> .artifactPane) {
     grid-template-columns:

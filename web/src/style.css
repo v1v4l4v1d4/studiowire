@@ -2443,7 +2443,7 @@ footer .closeOnly {
 .guide h3 {
   margin-top: 21px;
 }
-@media (max-width: 1100px) {
+@media (max-width: 1099px) {
   .desk {
     grid-template-columns: 225px minmax(0, 1fr);
     gap: 12px;
@@ -4093,26 +4093,10 @@ footer .closeOnly {
     animation: none;
   }
 }
-.roomBadge.sidebarReminderDot {
-  position: absolute;
-  top: -1px;
-  right: -2px;
-  margin: 0;
-  width: 15px;
-  height: 15px;
-  font-size: 11px;
-}
-.roomBadge.sidebarReminderDot[data-status='working'] {
-  border-width: 2px;
-}
 .roomBadge.unreadDot {
   width: 9px;
   height: 9px;
   background: #20b66b;
-}
-.sidebarReminderDot.unreadDot {
-  top: 2px;
-  right: 2px;
 }
 .blank > .sidebarExpandBtn {
   position: absolute;

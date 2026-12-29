@@ -551,7 +551,6 @@ export function Chat({
   binaryUpload,
   mobile,
   sidebarButton,
-  reminder,
 }: {
   backend: Backend
   room: Room
@@ -564,7 +563,6 @@ export function Chat({
   binaryUpload: boolean
   mobile: boolean
   sidebarButton: ReactNode
-  reminder: ReactNode
 }) {
   const present = roomAgents(room)
   const [initialWorkspace] = useState(() => loadWorkspace(backend.id, room.id))
@@ -1231,7 +1229,6 @@ export function Chat({
       <header className="title">
         {sidebarButton}
         <button aria-label={t('studio_menu')} className="icon mobile studioMenu" onClick={openMenu}>
-          {reminder}
           <Menu />
         </button>
         {editingTitle ? (

@@ -44,7 +44,7 @@ import {
   type SeenMap,
 } from './Backends'
 import { Chat } from './Chat'
-import { highestStatus, RoomBadge, roomStatus, working } from './RoomStatus'
+import { RoomBadge, roomStatus, working } from './RoomStatus'
 import { ImageCache, MediaContext } from './Media'
 import { Create } from './Create'
 import './style.css'
@@ -143,21 +143,15 @@ function App({ cloud }: { cloud?: Cloud }) {
     : rooms.find((r) => r.id === selected) || rooms.find((r) => !r.archived)
   const nodeSeen = active ? seenMap[active.id] : undefined
   const badges = new Map(rooms.map((r) => [r.id, roomStatus(r, nodeSeen?.[r.id])]))
-  const otherStatus = highestStatus(
-    rooms.filter((r) => r.id !== current?.id).map((r) => badges.get(r.id)),
-  )
-  const reminder = <RoomBadge status={otherStatus} corner />
   const sidebarButton = sidebarCollapsed && (
     <button
       type="button"
       className="icon sidebarExpandBtn"
       aria-label={t('expand_sidebar')}
-      aria-description={otherStatus?.title}
       title={t('expand_sidebar')}
       onClick={() => setSidebarCollapsed(false)}
     >
       <PanelLeftOpen size={19} aria-hidden="true" />
-      {reminder}
     </button>
   )
 
@@ -696,7 +690,6 @@ function App({ cloud }: { cloud?: Cloud }) {
                 sidecar={!!state?.sidecar}
                 mobile={compactLayout}
                 sidebarButton={sidebarButton}
-                reminder={reminder}
               />
             </MediaContext.Provider>
           ) : (
@@ -707,7 +700,6 @@ function App({ cloud }: { cloud?: Cloud }) {
                 className="icon mobile studioMenu"
                 onClick={() => setMenu(true)}
               >
-                {reminder}
                 <Menu />
               </button>
               <div className="welcome">
