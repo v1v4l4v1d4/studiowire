@@ -1219,19 +1219,18 @@ export const Composer = forwardRef<
         )}
       </div>
       <div className="controls">
-        {mobile && (
-          <button
-            type="button"
-            className="icon mentionBtn"
-            aria-label={t('mention')}
-            aria-haspopup="listbox"
-            aria-expanded={menuOpen}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={toggleMentions}
-          >
-            <AtSign />
-          </button>
-        )}
+        <button
+          type="button"
+          className="icon mentionBtn"
+          aria-label={t('mention')}
+          title={t('mention')}
+          aria-haspopup="listbox"
+          aria-expanded={menuOpen}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={toggleMentions}
+        >
+          <AtSign />
+        </button>
         {attachButton}
         {(!empty || images.length > 0 || hasQueuedComments) && !posting && (
           <span className="clearDraftWrap" ref={clearWrapRef}>

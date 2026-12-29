@@ -1674,11 +1674,15 @@ h1 {
 .controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 5px;
   margin-top: 6px;
 }
-.controls .attachBtn {
+.controls .mentionBtn {
   margin-left: -3px;
+}
+.controls .mentionBtn[aria-expanded='true'] {
+  background: #eae1ff;
+  color: var(--ink);
 }
 .controls .send {
   width: 34px;
@@ -2668,9 +2672,6 @@ footer .closeOnly {
   .controls .icon svg {
     width: 22px;
     height: 22px;
-  }
-  .controls .mentionBtn[aria-expanded='true'] {
-    background: #eae1ff;
   }
   .controls .send {
     margin-left: auto;

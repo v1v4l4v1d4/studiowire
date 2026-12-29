@@ -3792,6 +3792,53 @@ test('真实 Hub + Node SQLite 全链路 Pin 持久化、重排与移除', async
   }
 })
 
+test('桌面端 @ 提及按钮常驻，点击展开成员列表并插入 @Agent', async ({ page }) => {
+  const room = {
+    id: 'a',
+    name: '桌面提及工作室',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 0,
+    members: {
+      codex: { id: 'ca', project: 'p', path: '/work/a', title: 'Codex', state: 'idle' },
+      antigravity: { id: 'ag', project: 'p', path: '/work/a', title: 'Antigravity', state: 'idle' },
+    },
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'a' }))
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages**', (route) => route.fulfill({ json: [] }))
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
+  const input = page.getByLabel('消息正文')
+  const mention = page.getByRole('button', { name: '提及成员', exact: true })
+  await expect(mention).toBeVisible()
+  await expect(mention).toHaveAttribute('title', '提及成员')
+  await expect(mention).toHaveAttribute('aria-expanded', 'false')
+  const attach = page.getByRole('button', { name: '添加附件', exact: true })
+  expect((await mention.boundingBox())!.x).toBeLessThan((await attach.boundingBox())!.x)
+
+  await mention.click()
+  await expect(mention).toHaveAttribute('aria-expanded', 'true')
+  await expect(mention).toHaveCSS('background-color', 'rgb(234, 225, 255)')
+  await expect(mention).toHaveCSS('color', 'rgb(36, 34, 44)')
+  const list = page.getByRole('listbox', { name: '选择提及对象' })
+  await expect(list).toBeVisible()
+  await list.getByRole('option', { name: /Codex/ }).click()
+  await expect(input.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+  await expect(list).toHaveCount(0)
+  await expect(mention).toHaveAttribute('aria-expanded', 'false')
+})
+
 test('桌面大屏侧边栏可收起展开并持久化，不显示跨工作室角标且不影响移动抽屉', async ({ page }) => {
   const now = Date.now()
   const roomA = {
