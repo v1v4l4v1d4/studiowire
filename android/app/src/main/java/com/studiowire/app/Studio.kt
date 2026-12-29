@@ -600,7 +600,7 @@ private fun RoomRow(r: Room, selected: String?, status: RoomStatus?, open: (Stri
     }
     Row(Modifier.fillMaxWidth().padding(bottom = if (selected == null) 8.dp else 4.dp).then(style)
         .clickable { open(r.id) }.heightIn(min = if (selected == null) 59.dp else 48.dp)
-        .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        .padding(start = 9.dp, top = 5.dp, end = 11.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         GroupAvatar(
             r.members.keys.toList(),
             homeCard = selected == null,

@@ -281,6 +281,57 @@ class ViewerBehaviorTest {
     }
 
     @Test
+    fun roomBadgesShareCenteredSlotAndWorkingDiameter() {
+        server.statusRooms = true
+        val context = rule.activity
+        val hub = Hub(context, server.origin)
+        val account = Account("reader@example.com", listOf(Node("node-1", "test", true)), false)
+        rule.setContent {
+            MaterialTheme { Studio(hub, account, HubProfile(server.origin), {}, {}, {}, "") }
+        }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("Working studio").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Working studio").performClick()
+        val menuLabel = context.getString(R.string.studio_list)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithContentDescription(menuLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithContentDescription(menuLabel).performClick()
+        val working = rule.onNodeWithContentDescription(context.getString(R.string.room_working), useUnmergedTree = true)
+        val question = rule.onNodeWithContentDescription(context.getString(R.string.room_question), useUnmergedTree = true)
+        val unread = rule.onNodeWithContentDescription(context.getString(R.string.room_unread), useUnmergedTree = true)
+        rule.waitUntil(5_000) {
+            listOf(R.string.room_working, R.string.room_question, R.string.room_unread).all { res ->
+                rule.onAllNodesWithContentDescription(context.getString(res), useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        rule.waitForIdle()
+        Thread.sleep(650)
+        rule.waitForIdle()
+        saveDeviceScreenshot("drawer-status-badges.png")
+
+        val density = rule.density.density
+        working.assert(hasTestTag("roomBadgeShape"))
+        question.assert(hasTestTag("roomBadgeShape"))
+        unread.assert(hasTestTag("roomBadgeShape"))
+        val workingBounds = working.fetchSemanticsNode().boundsInRoot
+        val questionBounds = question.fetchSemanticsNode().boundsInRoot
+        val unreadBounds = unread.fetchSemanticsNode().boundsInRoot
+        assertEquals("Working ring diameter X", 11f, workingBounds.width / density, 0.4f)
+        assertEquals("Working ring diameter Y", 11f, workingBounds.height / density, 0.4f)
+        assertEquals("Question badge diameter", 13f, questionBounds.width / density, 0.4f)
+        assertEquals("Question badge height", 13f, questionBounds.height / density, 0.4f)
+        assertEquals("Unread dot diameter", 7.5f, unreadBounds.width / density, 0.4f)
+        assertEquals("Unread dot height", 7.5f, unreadBounds.height / density, 0.4f)
+        val centers = listOf(workingBounds.center.x, questionBounds.center.x, unreadBounds.center.x)
+        assertTrue("Status icons must share centerX within 1px in sidebar: $centers",
+            centers.maxOrNull()!! - centers.minOrNull()!! <= 1f)
+    }
+
+    @Test
     fun roomSignalsSurviveUnchangedResponsesAndReportOnceWhileVisible() {
         val context = rule.activity
         val hub = Hub(context, server.origin)
@@ -1446,6 +1497,7 @@ private class FakeHubServer : AutoCloseable {
     val pinRequests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
     val archiveRequests = CopyOnWriteArrayList<String>()
     @Volatile var extraRoomCount = 0
+    @Volatile var statusRooms = false
     @Volatile var pinReply = emptyList<Pin>()
     @Volatile var artifactOpenGate: CountDownLatch? = null
     @Volatile var markdownGate: CountDownLatch? = null
@@ -1592,12 +1644,18 @@ private class FakeHubServer : AutoCloseable {
                 if (digest == "abc") """{"unchanged":true,"digest":"abc"}""".toByteArray()
                 else {
                     val rooms = JSONArray()
-                    rooms.put(JSONObject(
-                        """{"id":"room-1","name":"测试工作室","revision":1,"last_incoming_id":101,"last_seen_id":0,"members":{"codex":{"id":"c1","project":"test","state":"idle"}}}"""
-                    ))
-                    rooms.put(JSONObject("""{"id":"room-2","name":"Other","members":{"codex":{"id":"c2","state":"working"}}}"""))
-                    for (i in 1..extraRoomCount) rooms.put(JSONObject().put("id", "extra-$i")
-                        .put("name", "滚动工作室 $i").put("members", JSONObject().put("codex", JSONObject().put("id", "x$i").put("state", "idle"))))
+                    if (statusRooms) {
+                        rooms.put(JSONObject("""{"id":"room-working","name":"Working studio","revision":1,"last_incoming_id":0,"last_seen_id":0,"members":{"codex":{"id":"cw","project":"work","state":"working"}}}"""))
+                        rooms.put(JSONObject("""{"id":"room-question","name":"Question studio","revision":1,"last_incoming_id":0,"last_seen_id":0,"prompts":[{"id":"q1","kind":"async","blocking":false,"questions":[]}],"members":{"codex":{"id":"cq","project":"question","state":"idle"}}}"""))
+                        rooms.put(JSONObject("""{"id":"room-unread","name":"Unread studio","revision":1,"last_incoming_id":101,"last_seen_id":0,"members":{"codex":{"id":"cu","project":"unread","state":"idle"}}}"""))
+                    } else {
+                        rooms.put(JSONObject(
+                            """{"id":"room-1","name":"测试工作室","revision":1,"last_incoming_id":101,"last_seen_id":0,"members":{"codex":{"id":"c1","project":"test","state":"idle"}}}"""
+                        ))
+                        rooms.put(JSONObject("""{"id":"room-2","name":"Other","members":{"codex":{"id":"c2","state":"working"}}}"""))
+                        for (i in 1..extraRoomCount) rooms.put(JSONObject().put("id", "extra-$i")
+                            .put("name", "滚动工作室 $i").put("members", JSONObject().put("codex", JSONObject().put("id", "x$i").put("state", "idle"))))
+                    }
                     JSONObject().put("rooms", rooms).put("digest", "abc").put("sidecar", true)
                         .put("binary_upload", true).toString().toByteArray()
                 }

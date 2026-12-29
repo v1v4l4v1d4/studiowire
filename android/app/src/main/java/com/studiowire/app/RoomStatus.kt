@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -44,7 +45,7 @@ internal fun Room.status(localSeen: Long): RoomStatus? {
 }
 
 @Composable
-internal fun RoomBadge(status: RoomStatus?, modifier: Modifier = Modifier, small: Boolean = false) {
+internal fun RoomBadge(status: RoomStatus?, modifier: Modifier = Modifier) {
     if (status == null) return
     val signal = status.signal
     val text = stringResource(when (signal) {
@@ -56,22 +57,23 @@ internal fun RoomBadge(status: RoomStatus?, modifier: Modifier = Modifier, small
     })
     val description = listOf(agentName(status.agent), text, status.detail)
         .filter { it.isNotBlank() }.joinToString(" · ")
-    val badge = modifier.clearAndSetSemantics { contentDescription = description }
-    val size = if (small) 15.dp else 18.dp
-    when (signal) {
-        RoomSignal.Unread -> Box(badge.size(9.dp).background(Color(0xFF20B66B), CircleShape))
-        RoomSignal.Working -> CircularProgressIndicator(
-            badge.size(size), color = Color(0xFFE67E22), strokeWidth = 2.dp,
-        )
-        else -> {
-            val question = signal == RoomSignal.Question
-            val paint = if (question) badge.background(Sun, CircleShape)
-                .border(1.dp, Color(0xFFD39522), CircleShape)
-            else badge.background(Color(0xFFCC3243), CircleShape)
-            Box(paint.size(size), contentAlignment = Alignment.Center) {
-                Text(if (question) "?" else "!", color = if (question) Ink else Color.White,
-                    fontWeight = FontWeight.ExtraBold, maxLines = 1,
-                    fontSize = if (small) 11.sp else 13.sp, lineHeight = if (small) 13.sp else 16.sp)
+    val shape = Modifier.testTag("roomBadgeShape").clearAndSetSemantics { contentDescription = description }
+    Box(modifier.size(14.dp), contentAlignment = Alignment.Center) {
+        when (signal) {
+            RoomSignal.Unread -> Box(shape.size(7.5.dp).background(Color(0xFF20B66B), CircleShape))
+            RoomSignal.Working -> CircularProgressIndicator(
+                shape.size(11.dp), color = Color(0xFFE67E22), strokeWidth = 1.75.dp,
+            )
+            else -> {
+                val question = signal == RoomSignal.Question
+                val paint = if (question) Modifier.background(Sun, CircleShape)
+                    .border(1.dp, Color(0xFFD39522), CircleShape)
+                else Modifier.background(Color(0xFFCC3243), CircleShape)
+                Box(shape.then(paint).size(13.dp), contentAlignment = Alignment.Center) {
+                    Text(if (question) "?" else "!", color = if (question) Ink else Color.White,
+                        fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                        fontSize = 9.5.sp, lineHeight = 11.sp)
+                }
             }
         }
     }

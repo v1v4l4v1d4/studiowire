@@ -29,4 +29,6 @@
 
 在独立模拟器运行 `ViewerBehaviorTest` 时，给调试构建加 `-PtestCleartext=true` 以连接测试用的本地 HTTP 服务。将模拟器开发者选项中的「窗口动画缩放」设为关闭，避免窗口淡入影响顶栏首帧的像素断言。
 
+**真机安全红线：**严禁运行 `connectedDebugAndroidTest` / `connectedAndroidTest`，Gradle 会连接所有在线 ADB 设备并可能在测试后卸载真机上的应用；UI 测试只构建 APK（`./gradlew -PtestCleartext=true :app:assembleDebug :app:assembleDebugAndroidTest`），并用 `adb -s emulator-5554 install -r ...` 安装到指定模拟器后执行 `adb -s emulator-5554 shell am instrument -w -e class com.studiowire.app.ViewerBehaviorTest com.studiowire.app.test/androidx.test.runner.AndroidJUnitRunner`。未经用户要求，绝不对非 `emulator-*` 真机执行 install / uninstall / instrument。
+
 Release 产物在 `app/build/outputs/apk/release/app-release-unsigned.apk`。使用 Android SDK 的 `apksigner sign` 签名并以 `apksigner verify` 检查。后续覆盖安装使用同一把签名密钥并递增 versionCode。签名密钥和口令保存在仓库外。
