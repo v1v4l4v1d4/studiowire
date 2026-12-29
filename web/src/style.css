@@ -407,14 +407,6 @@ aside .pair[data-count='3'] svg:nth-child(3) {
 .roomText {
   flex: 1;
 }
-.unreadDot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #34c759;
-  margin-left: 4px;
-}
 .room b,
 .room small,
 .title h1,
@@ -3542,5 +3534,641 @@ footer .closeOnly {
   .statusOrbArc {
     animation: swOrbPulse 1.8s ease-in-out infinite !important;
     transform: rotate(-90deg);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Pins, workspace draft utilities
+   -------------------------------------------------------------------------- */
+.pinDrawer {
+  position: absolute;
+  top: 10px;
+  right: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+  width: auto;
+}
+.pinDrawer.collapsed {
+  width: auto;
+  max-width: none;
+  align-items: flex-end;
+}
+.pinDrawer:not(.collapsed) {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  box-shadow: none;
+  width: auto;
+  align-items: flex-end;
+}
+.pinList {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+  max-height: 282px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 1px 0 0 8px;
+  cursor: grab;
+  touch-action: pan-y;
+}
+.pinList::-webkit-scrollbar {
+  display: none;
+}
+.pinList.dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+.pinTab {
+  position: relative;
+  flex: none;
+  z-index: 1;
+  display: block;
+  width: var(--pin-width, 74px);
+  height: 29px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pin-fg);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: left;
+  box-shadow: none;
+  cursor: pointer;
+  overflow: visible;
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.pinTab + .pinTab {
+  margin-top: -1px;
+}
+.pinTab:hover {
+  transform: translateX(-2px);
+  z-index: 2;
+}
+.pinTab.active {
+  z-index: 3;
+  font-weight: 800;
+  filter: drop-shadow(-1.5px 1.5px 0 rgba(36, 32, 24, 0.22));
+}
+.pinTicket {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+.pinTabInner {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding: 0 5px 0 10px;
+}
+.pinTabInner > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.pinTabTitle {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+  mask-image: linear-gradient(to right, #000 78%, transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 78%, transparent);
+}
+.pinCollapseBtn {
+  position: relative;
+  flex: none;
+  width: 46px;
+  height: 23px;
+  margin-top: -1px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pin-fg);
+  box-shadow: none;
+  z-index: 1;
+}
+.pinCollapseBtn:hover {
+  background: transparent;
+  filter: brightness(1.06);
+}
+.pinCollapseBtn > svg:not(.pinTicket) {
+  position: relative;
+  z-index: 1;
+}
+.pinCapsule {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  width: 58px;
+  height: 29px;
+  padding: 0 5px 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pin-fg);
+  font-size: 12px;
+  font-weight: 750;
+  box-shadow: none;
+  overflow: visible;
+}
+.pinCapsule > svg:not(.pinTicket) {
+  position: relative;
+  z-index: 1;
+}
+.pinCapsuleCount {
+  position: relative;
+  z-index: 1;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 11px;
+}
+
+.studioTabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  position: relative;
+  z-index: 2;
+}
+.studioTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1.4px solid #c8c3d6;
+  border-bottom: 1.4px solid var(--ink);
+  border-radius: 10px 10px 0 0;
+  background: #f1eff7;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: none;
+}
+.studioTab + .studioTab {
+  margin-left: -1.4px;
+}
+.studioTab:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.studioTab.active {
+  border: 1.4px solid var(--ink);
+  border-bottom-color: #fff;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: none;
+  margin-bottom: -1.4px;
+  position: relative;
+  z-index: 3;
+}
+.studioTabPanel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1.4px solid var(--ink);
+  border-radius: 0 14px 14px 14px;
+  background: #fff;
+  padding: 9px 12px;
+  overflow: hidden;
+}
+.pinManager {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.pinManageList {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow: auto;
+  padding: 10px;
+  scrollbar-width: thin;
+}
+.pinEmpty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+  text-align: center;
+}
+.pinManager.isDragging,
+.pinManager.isDragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.pinManageList.isDragging .pinRow:not(.dragging) {
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.pinRow {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1.3px solid #e3e0ea;
+  border-radius: 12px;
+  background: #fff;
+  transition: border-color 0.14s, box-shadow 0.14s, background-color 0.14s;
+}
+.pinRow:hover {
+  border-color: #c8c2d8;
+}
+.pinRow.dragging {
+  z-index: 10;
+  border-color: var(--ink);
+  background: #fffdf0;
+  box-shadow:
+    0 10px 24px rgba(36, 34, 44, 0.16),
+    2px 3px 0 var(--ink);
+  will-change: transform;
+}
+.pinGrip {
+  flex: none;
+  width: 24px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #8e889b;
+  cursor: grab;
+  touch-action: none;
+}
+.pinGrip:hover {
+  color: var(--ink);
+  background: #f4f1fb;
+}
+.pinRow.dragging .pinGrip {
+  cursor: grabbing;
+  color: var(--ink);
+}
+.pinKindBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: #f1edff;
+  color: #4a3b75;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pinKindBadge.web {
+  background: #e8f7ef;
+  color: #10654e;
+}
+.pinKindBadge.doc {
+  background: #fff4d2;
+  color: #7b5310;
+}
+.pinKindBadge.code {
+  background: #eaf2ff;
+  color: #22528f;
+}
+.pinKindBadge.image {
+  background: #fff0e6;
+  color: #8c4d22;
+}
+.pinKindBadge.video {
+  background: #f3e7ff;
+  color: #623b91;
+}
+.pinKindBadge.audio {
+  background: #e6f7fb;
+  color: #155b73;
+}
+.pinRowTitle {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pinRowTitle:hover {
+  color: #2948a8;
+  text-decoration: underline;
+}
+.pinRowTime {
+  flex: none;
+  color: var(--muted);
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.pinRemoveBtn {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+}
+.pinRemoveBtn:hover {
+  color: #a42a1c;
+  background: #fff0eb;
+}
+.controls .clearDraftBtn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 9px;
+  color: var(--muted);
+}
+.controls .clearDraftBtn:hover {
+  color: #a42a1c;
+  background: #fff0eb;
+}
+.clearDraftWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.clearDraftPopover {
+  position: absolute;
+  left: -4px;
+  bottom: calc(100% + 9px);
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 7px 10px;
+  border: 1.3px solid var(--ink);
+  border-radius: 11px;
+  background: #fffdf8;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 2px 3px 0 rgba(36, 34, 44, 0.18);
+}
+.clearDraftPopover::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  top: 100%;
+  width: 8px;
+  height: 8px;
+  background: #fffdf8;
+  border-right: 1.3px solid var(--ink);
+  border-bottom: 1.3px solid var(--ink);
+  transform: translateY(-4px) rotate(45deg);
+}
+.clearDraftPrompt {
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.clearDraftPopover button {
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.clearDraftCancel {
+  color: var(--muted);
+  background: transparent;
+}
+.clearDraftCancel:hover {
+  color: var(--ink);
+  background: #f3f1ec;
+}
+.clearDraftConfirmBtn {
+  border: 1.3px solid #c94a36;
+  background: #fff0eb;
+  color: #a42a1c;
+  box-shadow: 1px 1.5px 0 #c94a36;
+}
+.clearDraftConfirmBtn:hover {
+  background: #ffe2d9;
+}
+@media (max-width: 760px), (max-height: 550px) and (pointer: coarse) {
+  .pinDrawer {
+    /* The document scrolls on mobile. Keep the tickets below the sticky header. */
+    position: fixed;
+    top: calc(52px + env(safe-area-inset-top));
+    right: env(safe-area-inset-right);
+    z-index: 1;
+  }
+  .pinList {
+    max-height: min(144px, max(29px, calc(var(--view-height) - 192px)));
+  }
+  .clearDraftPopover {
+    left: -78px;
+    width: max-content;
+    max-width: calc(100vw - 44px);
+  }
+  .clearDraftPopover::after {
+    left: 86px;
+  }
+  .clearDraftPrompt {
+    white-space: normal;
+  }
+  .pinRow {
+    gap: 6px;
+    padding: 7px 8px;
+  }
+  .pinRowTime {
+    font-size: 9.5px;
+  }
+}
+
+/* Desktop sidebar collapse and resizable split viewer */
+.desk.sidebarCollapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.desk.sidebarCollapsed > aside {
+  display: none;
+}
+.brand .collapseSidebarBtn {
+  margin-left: auto;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 9px;
+  color: var(--muted);
+}
+.brand .collapseSidebarBtn:hover {
+  color: var(--ink);
+  background: #e7e0fa;
+}
+.sidebarExpandBtn {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--ink);
+}
+.sidebarExpandBtn:hover {
+  background: #f3f0e6;
+}
+.roomBadge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  margin-left: 4px;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  color: white;
+  font: 800 13px/1 system-ui, sans-serif;
+}
+.roomBadge[data-status='question'] {
+  color: var(--ink);
+  background: var(--sun);
+  border: 1px solid #d39522;
+}
+.roomBadge[data-status='error'],
+.roomBadge[data-status='delivery'] {
+  background: #cc3243;
+}
+.roomBadge[data-status='working'] {
+  width: 17px;
+  height: 17px;
+  border: 2.5px solid #e67e22;
+  border-right-color: transparent;
+  animation: swSpinRing 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .roomBadge[data-status='working'] {
+    animation: none;
+  }
+}
+.roomBadge.sidebarReminderDot {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  font-size: 11px;
+}
+.roomBadge.sidebarReminderDot[data-status='working'] {
+  border-width: 2px;
+}
+.roomBadge.unreadDot {
+  width: 9px;
+  height: 9px;
+  background: #20b66b;
+}
+.sidebarReminderDot.unreadDot {
+  top: 2px;
+  right: 2px;
+}
+.blank > .sidebarExpandBtn {
+  position: absolute;
+  top: 15px;
+  left: 14px;
+}
+.splitResizer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  min-width: 16px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  position: relative;
+  z-index: 5;
+  outline: none;
+}
+.splitResizerPill {
+  width: 4px;
+  height: 44px;
+  border: 1.3px solid transparent;
+  border-radius: 999px;
+  background: rgba(36, 34, 44, 0.18);
+  pointer-events: none;
+  transition:
+    width 0.15s ease,
+    height 0.15s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.splitResizer:hover .splitResizerPill,
+.splitResizer:focus-visible .splitResizerPill,
+.splitResizer.dragging .splitResizerPill {
+  width: 6px;
+  height: 58px;
+  background: var(--sun);
+  border: 1.3px solid var(--ink);
+  box-shadow: 1px 1.5px 0 var(--ink);
+}
+.desk.isResizingSplit,
+.desk.isResizingSplit * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+.desk.isResizingSplit iframe {
+  pointer-events: none !important;
+}
+@media (max-width: 760px), (max-height: 550px) and (pointer: coarse) {
+  .brand .collapseSidebarBtn {
+    display: none;
   }
 }

@@ -19,7 +19,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { ArrowUp, AtSign, Maximize2, Minimize2, Paperclip, X } from 'lucide-react'
+import { ArrowUp, AtSign, Eraser, Maximize2, Minimize2, Paperclip, X } from 'lucide-react'
 import {
   agentAliases,
   agents,
@@ -31,6 +31,15 @@ import {
   type Room,
 } from './shared'
 import { getStickyMention, setStickyMention } from './Backends'
+import {
+  cacheDraftImages,
+  clearDraftImages,
+  clearDraftSegments,
+  loadDraftImages,
+  loadDraftSegments,
+  saveDraftSegments,
+  type DraftSegment,
+} from './workspaceState'
 
 export type MentionTarget = 'all' | Agent
 
@@ -66,6 +75,59 @@ function createMentionSpan(target: MentionTarget) {
   span.dataset.mention = target
   span.textContent = '@' + label[target]
   return span
+}
+
+function serializeDraftSegments(root: HTMLElement): DraftSegment[] {
+  const segments: DraftSegment[] = []
+  const pushText = (text: string) => {
+    if (!text) return
+    const last = segments[segments.length - 1]
+    if (last?.type === 'text') last.text += text
+    else segments.push({ type: 'text', text })
+  }
+  const walk = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        pushText((child.nodeValue || '').replace(/\u00a0/g, ' '))
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as HTMLElement
+        if (el.dataset.sentinel) continue
+        if (el.dataset.mention) {
+          const target = el.dataset.mention as MentionTarget
+          if (target === 'all' || (agents as readonly string[]).includes(target))
+            segments.push({ type: 'mention', target })
+        } else if (el.tagName === 'BR') {
+          pushText('\n')
+        } else {
+          const block = el.tagName === 'DIV' || el.tagName === 'P'
+          if (block && segments.length) pushText('\n')
+          walk(el)
+        }
+      }
+    }
+  }
+  walk(root)
+  return segments
+}
+
+function appendDraftSegments(root: HTMLElement, segments: DraftSegment[]) {
+  root.innerHTML = ''
+  for (const segment of segments) {
+    if (segment.type === 'mention') {
+      root.append(createMentionSpan(segment.target))
+      continue
+    }
+    const lines = segment.text.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i]) root.append(document.createTextNode(lines[i]))
+      if (i < lines.length - 1) root.append(document.createElement('br'))
+    }
+  }
+  if (root.lastChild?.nodeName === 'BR') {
+    const sentinel = document.createElement('br')
+    sentinel.dataset.sentinel = '1'
+    root.append(sentinel)
+  }
 }
 
 export function extractDraft(
@@ -279,6 +341,8 @@ export const Composer = forwardRef<
     onError: (msg: string) => void
     onPreview: (image: DraftImage) => void
     onTargetChange?: (to: MentionTarget) => void
+    hasQueuedComments?: boolean
+    onClearQueued?: () => void
     onSend: (
       body: string,
       to: MentionTarget,
@@ -297,6 +361,8 @@ export const Composer = forwardRef<
     onError,
     onPreview,
     onTargetChange,
+    hasQueuedComments = false,
+    onClearQueued,
     onSend,
   },
   ref,
@@ -307,6 +373,9 @@ export const Composer = forwardRef<
   const triggerRef = useRef<Trigger | null>(null)
   const dismissedKeyRef = useRef<string>('')
   const composingRef = useRef(false)
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const imagesHydratedRef = useRef(false)
+  const clearWrapRef = useRef<HTMLSpanElement>(null)
 
   const present = roomAgents(room)
   const defaultTarget: MentionTarget = present.length === 1 ? present[0] : 'all'
@@ -318,6 +387,7 @@ export const Composer = forwardRef<
   const [query, setQuery] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [expanded, setExpanded] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
   const compressJobsRef = useRef<Map<string, AbortController>>(new Map())
 
   useEffect(() => {
@@ -333,6 +403,50 @@ export const Composer = forwardRef<
     !hasCompressing &&
     present.length > 0 &&
     (hasContent || images.length > 0 || !!commentAttachment)
+
+  function persistDraftNow(el = editorRef.current) {
+    if (!el) return
+    saveDraftSegments(backendId, room.id, serializeDraftSegments(el))
+  }
+
+  function scheduleDraftPersist() {
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current)
+    persistTimerRef.current = setTimeout(() => {
+      persistTimerRef.current = null
+      persistDraftNow()
+    }, 250)
+  }
+
+  useEffect(() => {
+    if (!imagesHydratedRef.current) return
+    cacheDraftImages(backendId, room.id, images)
+  }, [images, backendId, room.id])
+
+  useEffect(() => {
+    if (!confirmClear) return
+    const onPointerDown = (event: PointerEvent) => {
+      const wrap = clearWrapRef.current
+      if (wrap && !wrap.contains(event.target as Node)) setConfirmClear(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setConfirmClear(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [confirmClear])
+
+  useEffect(() => {
+    if (confirmClear && (posting || (empty && images.length === 0 && !hasQueuedComments))) {
+      setConfirmClear(false)
+    }
+  }, [confirmClear, posting, empty, images.length, hasQueuedComments])
 
   const allOptions: Option[] = [
     ...(present.length > 1
@@ -415,24 +529,51 @@ export const Composer = forwardRef<
     setQuery('')
   }
 
-  // Restore persisted sticky @mention when mounting for this backendId + room.id
+  // Restore the saved draft (text + @mention tokens + attachments) or sticky mention.
   useEffect(() => {
     const el = editorRef.current
     if (!el) return
-    const saved = getStickyMention(backendId, room.id)
-    if (saved && room.members[saved]?.id && el.childNodes.length === 0) {
-      const span = createMentionSpan(saved)
-      const space = document.createTextNode(' ')
-      el.append(span, space)
-      setEmpty(false)
-      setHasContent(false)
-      onTargetChange?.(saved)
-      if (!mobile) {
-        el.focus({ preventScroll: true })
-        placeCaret(space, 1)
+    let alive = true
+    imagesHydratedRef.current = false
+    void loadDraftImages(backendId, room.id).then((savedImages) => {
+      if (!alive) return
+      imagesHydratedRef.current = true
+      if (savedImages.length) setImages((old) => (old.length ? old : savedImages))
+    })
+    const draft = loadDraftSegments(backendId, room.id)
+    if (draft?.some((s) => s.type === 'mention' || s.text.length > 0)) {
+      appendDraftSegments(el, draft)
+      syncFromDOM(false)
+    } else {
+      const saved = getStickyMention(backendId, room.id)
+      if (saved && room.members[saved]?.id && el.childNodes.length === 0) {
+        const span = createMentionSpan(saved)
+        const space = document.createTextNode(' ')
+        el.append(span, space)
+        setEmpty(false)
+        setHasContent(false)
+        onTargetChange?.(saved)
+        if (!mobile) {
+          el.focus({ preventScroll: true })
+          placeCaret(space, 1)
+        }
+      } else if (el.childNodes.length === 0) {
+        onTargetChange?.(defaultTarget)
       }
-    } else if (el.childNodes.length === 0) {
-      onTargetChange?.(defaultTarget)
+    }
+    const flush = () => {
+      if (persistTimerRef.current) {
+        clearTimeout(persistTimerRef.current)
+        persistTimerRef.current = null
+      }
+      persistDraftNow(el)
+    }
+    window.addEventListener('pagehide', flush)
+    return () => {
+      alive = false
+      window.removeEventListener('pagehide', flush)
+      // React clears editorRef on unmount before the debounced write can run.
+      if (persistTimerRef.current) flush()
     }
   }, [backendId, room.id])
 
@@ -580,6 +721,7 @@ export const Composer = forwardRef<
     setHasContent(hasMessageText)
     setStickyMention(backendId, room.id, explicitSingle)
     onTargetChange?.(to)
+    scheduleDraftPersist()
 
     if (checkMenu && !composingRef.current) {
       const trig = detectTrigger(el)
@@ -676,8 +818,15 @@ export const Composer = forwardRef<
     clear(keepSticky?: Agent | null) {
       const el = editorRef.current
       if (!el) return
+      if (persistTimerRef.current) {
+        clearTimeout(persistTimerRef.current)
+        persistTimerRef.current = null
+      }
       const sticky = keepSticky && room.members[keepSticky]?.id ? keepSticky : null
       setStickyMention(backendId, room.id, sticky)
+      clearDraftSegments(backendId, room.id)
+      clearDraftImages(backendId, room.id)
+      imagesHydratedRef.current = true
       el.innerHTML = ''
       closeMenu()
       setExpanded(false)
@@ -701,11 +850,15 @@ export const Composer = forwardRef<
     restore(text: string, _to: MentionTarget, imgs?: DraftImage[]) {
       const el = editorRef.current
       if (el && !extractDraft(el, present).hasMessageText && text) {
-        el.textContent = text
+        appendDraftSegments(el, [{ type: 'text', text }])
         placeCaretAtEnd(el)
         syncFromDOM(false)
       }
-      if (imgs?.length) setImages((old) => (old.length ? old : imgs))
+      if (imgs?.length) {
+        imagesHydratedRef.current = true
+        setImages((old) => (old.length ? old : imgs))
+        cacheDraftImages(backendId, room.id, imgs)
+      }
     },
     focus() {
       editorRef.current?.focus({ preventScroll: true })
@@ -743,6 +896,29 @@ export const Composer = forwardRef<
       <Paperclip size={19} />
     </button>
   )
+
+  function clearDraft() {
+    const el = editorRef.current
+    if (!el || posting) return
+    setConfirmClear(false)
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current)
+      persistTimerRef.current = null
+    }
+    closeMenu()
+    cancelAllCompression()
+    imagesHydratedRef.current = true
+    setStickyMention(backendId, room.id, null)
+    clearDraftSegments(backendId, room.id)
+    clearDraftImages(backendId, room.id)
+    el.innerHTML = ''
+    setImages([])
+    setEmpty(true)
+    setHasContent(false)
+    setExpanded(false)
+    onTargetChange?.(defaultTarget)
+    onClearQueued?.()
+  }
 
   const placeholderText =
     present.length === 1
@@ -1057,6 +1233,47 @@ export const Composer = forwardRef<
           </button>
         )}
         {attachButton}
+        {(!empty || images.length > 0 || hasQueuedComments) && !posting && (
+          <span className="clearDraftWrap" ref={clearWrapRef}>
+            <button
+              type="button"
+              className="icon clearDraftBtn"
+              aria-label={t('clear_draft')}
+              title={t('clear_draft')}
+              aria-haspopup="dialog"
+              aria-expanded={confirmClear}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setConfirmClear((open) => !open)}
+            >
+              <Eraser size={18} />
+            </button>
+            {confirmClear && (
+              <div
+                className="clearDraftPopover"
+                role="alertdialog"
+                aria-label={t('clear_draft_confirm')}
+              >
+                <span className="clearDraftPrompt">{t('clear_draft_confirm')}</span>
+                <button
+                  type="button"
+                  className="clearDraftCancel"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setConfirmClear(false)}
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="clearDraftConfirmBtn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={clearDraft}
+                >
+                  {t('clear_draft_action')}
+                </button>
+              </div>
+            )}
+          </span>
+        )}
         {!mobile && <span className="hint">{t('new_line')}</span>}
         <button
           type="button"

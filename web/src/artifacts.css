@@ -38,13 +38,48 @@ section.artifactPane.artifactViewer {
 }
 @media (min-width: 1100px) and (min-height: 560px) {
   .desk:has(> .artifactPane) {
-    grid-template-columns: 232px minmax(380px, 1fr) minmax(430px, 1.08fr);
-    gap: 14px;
+    column-gap: 0;
+    grid-template-columns:
+      232px minmax(320px, var(--split-left-fr, 47fr)) 16px
+      minmax(340px, var(--split-right-fr, 53fr));
+  }
+  .desk:has(> .artifactPane) > aside {
+    margin-right: 14px;
+  }
+  .desk.sidebarCollapsed:has(> .artifactPane) {
+    grid-template-columns:
+      minmax(320px, var(--split-left-fr, 47fr)) 16px
+      minmax(340px, var(--split-right-fr, 53fr));
+  }
+  .desk.sidebarCollapsed:has(> .artifactPane) > aside {
+    margin-right: 0;
   }
   .desk:has(> .artifactPane) .chat .title,
   .desk:has(> .artifactPane) .chat .feed,
   .desk:has(> .artifactPane) .chat .bottom {
     padding-inline: 18px;
+  }
+  .desk:has(> .artifactPane) > .chat {
+    container: split-chat / inline-size;
+  }
+  @container split-chat (max-width: 410px) {
+    .desk:has(> .artifactPane) .chat .title {
+      padding-inline: 8px;
+      gap: 2px;
+    }
+    .title .filterTag {
+      display: none;
+    }
+    .title .filterBtn.active {
+      padding-inline: 6px;
+    }
+    .titleTools,
+    .agentStatusBar {
+      gap: 1px;
+    }
+    .title h1 {
+      font-size: 17px;
+    }
   }
   .artifactPane > .modal {
     padding: 16px 18px 14px;

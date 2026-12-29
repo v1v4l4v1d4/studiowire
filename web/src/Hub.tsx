@@ -286,7 +286,7 @@ export function HubRoot({ children }: { children: (cloud: Cloud) => ReactNode })
     }
   }
   useEffect(() => {
-    void reload()
+    if (!document.hidden) void reload()
     const refresh = () => {
       if (!document.hidden) void reload()
     }

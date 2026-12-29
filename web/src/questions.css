@@ -1,20 +1,6 @@
 .studioMenu {
   position: relative;
 }
-.studioMenu .waitingDot {
-  position: absolute;
-  right: 4px;
-  top: 4px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #ffbd30;
-  border: 1px solid var(--ink);
-}
-.unreadDot.needsAnswer {
-  background: #ffbd30;
-  outline: 1px solid var(--ink);
-}
 .statusOrb[data-state='waiting']::after,
 .questionSheet:not(.soft) .askAgent::after {
   content: '?';

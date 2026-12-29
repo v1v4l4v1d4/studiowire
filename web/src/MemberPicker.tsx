@@ -53,7 +53,6 @@ export function AgentBookmarks({
 }) {
   return (
     <nav className="agentRail" aria-label={t('bookmarks')}>
-      <div className="agentRailTitle">{t('bookmarks')}</div>
       {items.map((item) => (
         <button
           type="button"

@@ -1,7 +1,8 @@
 import { t } from './i18n'
-import { useEffect, useState, type ReactNode } from 'react'
-import { RefreshCw, Trash2 } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { GripVertical, RefreshCw, Trash2, X } from 'lucide-react'
 import { AgentBookmarks, AgentPicker, type AgentBookmark, type Choice } from './MemberPicker'
+import { formatPinTime, PinKindIcon, pinKindLabel } from './Pins'
 import {
   agents,
   api,
@@ -11,6 +12,7 @@ import {
   type Agent,
   type Backend,
   type Catalog,
+  type Pin,
   type Room,
 } from './shared'
 
@@ -40,6 +42,8 @@ export function ManageMembers({
   close,
   onDirtyChange,
   footerLeading,
+  onPinsUpdated,
+  onOpenPin,
 }: {
   backend: Backend
   room: Room
@@ -51,6 +55,8 @@ export function ManageMembers({
   close: () => void
   onDirtyChange?: (dirty: boolean) => void
   footerLeading?: ReactNode
+  onPinsUpdated?: (room: Room) => void
+  onOpenPin?: (pin: Pin) => void
 }) {
   const [options, setOptions] = useState<Catalog>()
   const [loading, setLoading] = useState(false)
@@ -59,6 +65,36 @@ export function ManageMembers({
   const [activeAgent, setActiveAgent] = useState<Agent>(() => firstPresent(room))
   const [initialPrompt, setInitialPrompt] = useState('')
   const [saving, setSaving] = useState(false)
+  const [tab, setTab] = useState<'agents' | 'pins'>('agents')
+  const [pins, setPins] = useState<Pin[]>(() => [...(room.pins || [])])
+  const pinsRef = useRef<Pin[]>(pins)
+  const pinRowsRef = useRef<Map<number, HTMLDivElement>>(new Map())
+  const pinManagerRef = useRef<HTMLDivElement>(null)
+  const pinListRef = useRef<HTMLDivElement>(null)
+  const suppressPinClickRef = useRef(false)
+  const pendingDropSettleRef = useRef<{ id: number; residualDy: number } | null>(null)
+  const [dragVisual, setDragVisual] = useState<{
+    id: number
+    fromIndex: number
+    overIndex: number
+    step: number
+  } | null>(null)
+  const pinDragRef = useRef<{
+    id: number
+    pointerId: number
+    fromIndex: number
+    overIndex: number
+    startY: number
+    lastClientY: number
+    startScrollTop: number
+    moved: boolean
+    step: number
+    minDelta: number
+    maxDelta: number
+    centers: number[]
+    original: Pin[]
+    rafId: number
+  } | null>(null)
   const archived = room.archived
 
   const occupied = (a: Agent, id: string) =>
@@ -80,11 +116,61 @@ export function ManageMembers({
   useEffect(() => {
     setDraft(initialDraft(room))
     setActiveAgent(firstPresent(room))
+    setTab('agents')
     setInitialPrompt('')
     setError('')
     setOptions(undefined)
     void reload()
   }, [room.id])
+
+  useEffect(() => {
+    if (pinDragRef.current) return
+    const incoming = [...(room.pins || [])]
+    const prev = pinsRef.current
+    if (
+      prev.length === incoming.length &&
+      prev.every(
+        (p, idx) =>
+          p.id === incoming[idx].id &&
+          p.position === incoming[idx].position &&
+          p.title === incoming[idx].title &&
+          p.kind === incoming[idx].kind,
+      )
+    ) {
+      return
+    }
+    pinsRef.current = incoming
+    setPins(incoming)
+  }, [room.pins])
+
+  useEffect(
+    () => () => {
+      if (pinDragRef.current?.rafId) cancelAnimationFrame(pinDragRef.current.rafId)
+    },
+    [],
+  )
+
+  useLayoutEffect(() => {
+    const settle = pendingDropSettleRef.current
+    if (!settle) return
+    pendingDropSettleRef.current = null
+    const el = pinRowsRef.current.get(settle.id)
+    if (!el) return
+    if (Math.abs(settle.residualDy) < 1.5) {
+      el.style.transition = ''
+      el.style.transform = ''
+      return
+    }
+    el.style.transition = 'none'
+    el.style.transform = `translate3d(0, ${settle.residualDy}px, 0)`
+    void el.offsetHeight
+    el.style.transition = 'transform 140ms cubic-bezier(0.2, 0.9, 0.2, 1)'
+    el.style.transform = ''
+    const cleanup = () => {
+      el.style.transition = ''
+    }
+    el.addEventListener('transitionend', cleanup, { once: true })
+  }, [pins, dragVisual])
 
   const changes: Record<string, { session_id?: string; project_id?: string }> = {}
   for (const a of agents) {
@@ -169,6 +255,228 @@ export function ManageMembers({
 
   function choose(agent: Agent, next: Choice | undefined) {
     setDraft((old) => ({ ...old, [agent]: next }))
+  }
+
+  async function saveNameOnly() {
+    if (!nameValid || !nameDirty || saving || archived) return
+    setSaving(true)
+    setError('')
+    try {
+      const renamed = await onRename(trimmedName, setError)
+      if (renamed) onSaved(renamed)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function reorderPins(next: Pin[], fallback: Pin[]) {
+    pinsRef.current = next
+    setPins(next)
+    try {
+      const updated = await api<Room>(backend, `rooms/${room.id}/pins/reorder`, {
+        ids: next.map((pin) => pin.id),
+      })
+      const confirmed = [...(updated.pins || [])]
+      pinsRef.current = confirmed
+      setPins(confirmed)
+      onPinsUpdated?.(updated)
+    } catch (e) {
+      pinsRef.current = fallback
+      setPins(fallback)
+      setError((e as Error).message)
+    }
+  }
+
+  async function removePin(pinId: number) {
+    setError('')
+    try {
+      const updated = await api<Room>(backend, `rooms/${room.id}/pins/delete`, { id: pinId })
+      const confirmed = [...(updated.pins || [])]
+      pinsRef.current = confirmed
+      setPins(confirmed)
+      onPinsUpdated?.(updated)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  function applyPinDragPosition(drag: NonNullable<typeof pinDragRef.current>) {
+    const scrollTop = pinListRef.current?.scrollTop ?? drag.startScrollTop
+    const rawDy = drag.lastClientY - drag.startY + (scrollTop - drag.startScrollTop)
+    const dy = Math.max(drag.minDelta, Math.min(drag.maxDelta, rawDy))
+    const el = pinRowsRef.current.get(drag.id)
+    if (el) {
+      el.style.transition = 'none'
+      el.style.transform = `translate3d(0, ${dy}px, 0) scale(1.012)`
+    }
+    const liveCenter = drag.centers[drag.fromIndex] + dy
+    let over = drag.fromIndex
+    if (dy > 0) {
+      for (let i = drag.fromIndex + 1; i < drag.centers.length; i++) {
+        if (liveCenter > drag.centers[i]) over = i
+      }
+    } else if (dy < 0) {
+      for (let i = drag.fromIndex - 1; i >= 0; i--) {
+        if (liveCenter < drag.centers[i]) over = i
+      }
+    }
+    if (over !== drag.overIndex) {
+      drag.overIndex = over
+      setDragVisual({ id: drag.id, fromIndex: drag.fromIndex, overIndex: over, step: drag.step })
+    }
+  }
+
+  function startPinAutoScroll() {
+    const tick = () => {
+      const drag = pinDragRef.current
+      const list = pinListRef.current
+      if (!drag || !drag.moved || !list) return
+      const rect = list.getBoundingClientRect()
+      const edge = 38
+      let speed = 0
+      if (drag.lastClientY < rect.top + edge) {
+        speed = -Math.min(10, Math.ceil(((rect.top + edge - drag.lastClientY) / edge) * 9))
+      } else if (drag.lastClientY > rect.bottom - edge) {
+        speed = Math.min(10, Math.ceil(((drag.lastClientY - (rect.bottom - edge)) / edge) * 9))
+      }
+      if (speed !== 0) {
+        const before = list.scrollTop
+        list.scrollTop += speed
+        if (list.scrollTop !== before) applyPinDragPosition(drag)
+      }
+      drag.rafId = requestAnimationFrame(tick)
+    }
+    const drag = pinDragRef.current
+    if (drag) {
+      if (drag.rafId) cancelAnimationFrame(drag.rafId)
+      drag.rafId = requestAnimationFrame(tick)
+    }
+  }
+
+  function startPinDrag(
+    event: React.PointerEvent<HTMLElement>,
+    pin: Pin,
+    fromGrip = false,
+  ) {
+    if (archived || event.button !== 0) return
+    const targetEl = event.target as HTMLElement | null
+    if (targetEl?.closest('.pinRemoveBtn')) return
+    if (!fromGrip && targetEl?.closest('.pinGrip')) return
+    const list = pinsRef.current
+    const fromIndex = list.findIndex((p) => p.id === pin.id)
+    if (fromIndex < 0 || list.length < 2) return
+    const rects: DOMRect[] = []
+    for (const p of list) {
+      const el = pinRowsRef.current.get(p.id)
+      if (!el) return
+      rects.push(el.getBoundingClientRect())
+    }
+    if (fromGrip) {
+      event.preventDefault()
+      event.stopPropagation()
+      try {
+        pinManagerRef.current?.setPointerCapture?.(event.pointerId)
+      } catch {}
+    }
+    const tops = rects.map((r) => r.top)
+    const heights = rects.map((r) => r.height)
+    const centers = rects.map((r) => r.top + r.height / 2)
+    const gap =
+      fromIndex + 1 < list.length
+        ? tops[fromIndex + 1] - (tops[fromIndex] + heights[fromIndex])
+        : tops[fromIndex] - (tops[fromIndex - 1] + heights[fromIndex - 1])
+    const step = heights[fromIndex] + Math.max(0, gap)
+    const minDelta = tops[0] - tops[fromIndex] - 6
+    const maxDelta =
+      tops[list.length - 1] +
+      heights[list.length - 1] -
+      (tops[fromIndex] + heights[fromIndex]) +
+      6
+    const draggedEl = pinRowsRef.current.get(pin.id)
+    if (draggedEl) {
+      draggedEl.style.transition = 'none'
+      draggedEl.style.transform = ''
+    }
+    pinDragRef.current = {
+      id: pin.id,
+      pointerId: event.pointerId,
+      fromIndex,
+      overIndex: fromIndex,
+      startY: event.clientY,
+      lastClientY: event.clientY,
+      startScrollTop: pinListRef.current?.scrollTop ?? 0,
+      moved: false,
+      step,
+      minDelta,
+      maxDelta,
+      centers,
+      original: list.slice(),
+      rafId: 0,
+    }
+  }
+
+  function movePinDrag(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = pinDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    drag.lastClientY = event.clientY
+    if (!drag.moved) {
+      if (Math.abs(event.clientY - drag.startY) < 4) return
+      drag.moved = true
+      suppressPinClickRef.current = true
+      try {
+        pinManagerRef.current?.setPointerCapture?.(event.pointerId)
+      } catch {}
+      setDragVisual({
+        id: drag.id,
+        fromIndex: drag.fromIndex,
+        overIndex: drag.overIndex,
+        step: drag.step,
+      })
+      startPinAutoScroll()
+    }
+    event.preventDefault()
+    applyPinDragPosition(drag)
+  }
+
+  function endPinDrag(event: React.PointerEvent<HTMLDivElement>, cancelled = false) {
+    const drag = pinDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    if (drag.rafId) cancelAnimationFrame(drag.rafId)
+    pinDragRef.current = null
+    try {
+      pinManagerRef.current?.releasePointerCapture?.(event.pointerId)
+    } catch {}
+    const draggedEl = pinRowsRef.current.get(drag.id)
+    if (!drag.moved) {
+      if (draggedEl) {
+        draggedEl.style.transition = ''
+        draggedEl.style.transform = ''
+      }
+      return
+    }
+    window.setTimeout(() => {
+      suppressPinClickRef.current = false
+    }, 0)
+    const scrollTop = pinListRef.current?.scrollTop ?? drag.startScrollTop
+    const dy = Math.max(
+      drag.minDelta,
+      Math.min(drag.maxDelta, drag.lastClientY - drag.startY + (scrollTop - drag.startScrollTop)),
+    )
+    if (cancelled) {
+      pendingDropSettleRef.current = { id: drag.id, residualDy: dy }
+      setDragVisual(null)
+      return
+    }
+    const over = drag.overIndex
+    const residualDy = dy - (over - drag.fromIndex) * drag.step
+    pendingDropSettleRef.current = { id: drag.id, residualDy }
+    setDragVisual(null)
+    if (over !== drag.fromIndex) {
+      const finalOrder = drag.original.slice()
+      const [moving] = finalOrder.splice(drag.fromIndex, 1)
+      finalOrder.splice(over, 0, moving)
+      void reorderPins(finalOrder, drag.original)
+    }
   }
 
   const bookmarks: AgentBookmark[] = agents.map((a) => {
@@ -270,6 +578,33 @@ export function ManageMembers({
         </div>
       )}
       {!nameValid && !archived && <p role="alert">{t('empty_name')}</p>}
+      <div className="studioTabs" role="tablist" aria-label={t('studio_sections')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'agents'}
+          className={'studioTab' + (tab === 'agents' ? ' active' : '')}
+          onClick={() => setTab('agents')}
+        >
+          {t('agent_members')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'pins'}
+          className={'studioTab' + (tab === 'pins' ? ' active' : '')}
+          onClick={() => setTab('pins')}
+        >
+          {t('pin')}
+          {pins.length ? ` (${pins.length})` : ''}
+        </button>
+      </div>
+      <div
+        className="studioTabPanel"
+        role="tabpanel"
+        aria-label={tab === 'agents' ? t('agent_members') : t('pin')}
+      >
+      {tab === 'agents' ? (
       <div className="studioBody">
         <AgentBookmarks items={bookmarks} active={activeAgent} onSelect={setActiveAgent} />
         <div className="pickerPane">
@@ -349,7 +684,98 @@ export function ManageMembers({
           ))}
         </div>
       </div>
-      {hasNew && !archived && (
+      ) : (
+        <div
+          className={'pinManager' + (dragVisual ? ' isDragging' : '')}
+          ref={pinManagerRef}
+          onPointerMove={movePinDrag}
+          onPointerUp={(event) => endPinDrag(event)}
+          onPointerCancel={(event) => endPinDrag(event, true)}
+          onClickCapture={(event) => {
+            if (suppressPinClickRef.current) {
+              event.preventDefault()
+              event.stopPropagation()
+            }
+          }}
+        >
+          {!pins.length ? (
+            <p className="pinEmpty">{t('pin_empty')}</p>
+          ) : (
+            <div
+              className={'pinManageList' + (dragVisual ? ' isDragging' : '')}
+              ref={pinListRef}
+            >
+              {pins.map((pin, idx) => {
+                const isDragged = dragVisual?.id === pin.id
+                let siblingShift = 0
+                if (dragVisual && !isDragged) {
+                  const { fromIndex, overIndex, step } = dragVisual
+                  if (fromIndex < overIndex && idx > fromIndex && idx <= overIndex) {
+                    siblingShift = -step
+                  } else if (fromIndex > overIndex && idx >= overIndex && idx < fromIndex) {
+                    siblingShift = step
+                  }
+                }
+                return (
+                  <div
+                    key={pin.id}
+                    ref={(el) => {
+                      if (el) pinRowsRef.current.set(pin.id, el)
+                      else pinRowsRef.current.delete(pin.id)
+                    }}
+                    className={'pinRow' + (isDragged ? ' dragging' : '')}
+                    style={
+                      !isDragged && dragVisual
+                        ? { transform: siblingShift ? `translate3d(0, ${siblingShift}px, 0)` : 'translate3d(0, 0, 0)' }
+                        : undefined
+                    }
+                    data-pin-id={pin.id}
+                    onPointerDown={(event) => startPinDrag(event, pin, false)}
+                  >
+                    <button
+                      type="button"
+                      className="pinGrip"
+                      aria-label={t('pin_reorder')}
+                      title={t('pin_reorder')}
+                      onPointerDown={(event) => startPinDrag(event, pin, true)}
+                    >
+                      <GripVertical size={16} aria-hidden="true" />
+                    </button>
+                    <span className={'pinKindBadge ' + pin.kind}>
+                      <PinKindIcon kind={pin.kind} size={13} />
+                      {pinKindLabel(pin.kind)}
+                    </span>
+                    <button
+                      type="button"
+                      className="pinRowTitle"
+                      title={pin.title}
+                      onClick={() => {
+                        if (!onOpenPin) return
+                        onDirtyChange?.(false)
+                        onOpenPin(pin)
+                      }}
+                    >
+                      {pin.title}
+                    </button>
+                    <time className="pinRowTime">{formatPinTime(pin.time)}</time>
+                    <button
+                      type="button"
+                      className="icon pinRemoveBtn"
+                      aria-label={t('pin_remove_named', pin.title)}
+                      title={t('pin_remove_named', pin.title)}
+                      onClick={() => void removePin(pin.id)}
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+      </div>
+      {hasNew && !archived && tab === 'agents' && (
         <div className="initialPromptBox compactPrompt">
           <label htmlFor="manage-initial-prompt">
             {t('initial_label', newAgents.map((a) => label[a]).join(t('separator')))}
@@ -365,7 +791,7 @@ export function ManageMembers({
           />
         </div>
       )}
-      {!archived && remaining === 0 && (
+      {!archived && remaining === 0 && tab === 'agents' && (
         <p role="alert" className="manageWarning">
           {t('keep_one')}
         </p>
@@ -373,7 +799,7 @@ export function ManageMembers({
       {error && <p role="alert">{error}</p>}
       <footer className="studioFooter manageFooter">
         <div className="footerLeading">{footerLeading}</div>
-        {!archived && (
+        {!archived && tab === 'agents' && (
           <>
             <span className="footerSpacer" />
             <button
@@ -399,6 +825,22 @@ export function ManageMembers({
               onClick={() => void save()}
             >
               {saving ? (hasNew ? t('saving_changes') : t('saving')) : saveLabel}
+            </button>
+          </>
+        )}
+        {!archived && tab === 'pins' && nameDirty && (
+          <>
+            <span className="footerSpacer" />
+            <span className="footerHint">
+              {t(changeCount === 1 ? 'pending_single' : 'pending_count', changeCount)}
+            </span>
+            <button
+              type="button"
+              className="primary"
+              disabled={!nameValid || saving}
+              onClick={() => void saveNameOnly()}
+            >
+              {saving ? t('saving') : t('save_name')}
             </button>
           </>
         )}

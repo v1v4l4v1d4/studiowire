@@ -1425,9 +1425,11 @@ test('消息评论定位原文、持久保存、合并发送和独立删除', as
   await page.reload()
   await expect(bubble.locator('mark')).toHaveText('branch_id')
   await expect(page.locator('.draftNote')).toHaveCount(0)
+  await expect(reader).toBeVisible()
   await page.locator('.bubble .noteChip').last().click()
   await expect(list).toContainText('这里为什么重复')
   await list.getByLabel('关闭', { exact: true }).click()
+  await reader.getByLabel('关闭', { exact: true }).click()
   await page.setViewportSize({ width: 390, height: 780 })
   await bubble.locator('mark').click()
   await list.getByRole('button', { name: '添加到输入框' }).click()
@@ -1632,7 +1634,7 @@ test('Artifacts 本机文件预览、划词/图片批注与打包发送', async 
       ;(el as any).__swKeepMounted = true
       return el.currentSrc || el.src
     })
-    await page.waitForResponse((res) => res.url().endsWith('/api/rooms') && res.status() === 200)
+    await page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/api/rooms') && res.status() === 200)
     await page.waitForTimeout(80)
     expect(await inlineImage.evaluate((el: HTMLImageElement) => (el as any).__swKeepMounted === true)).toBe(true)
     expect(await inlineImage.evaluate((el: HTMLImageElement) => el.currentSrc || el.src)).toBe(initialSrc)
@@ -2467,13 +2469,14 @@ document.getElementById("run-btn").addEventListener("click", async () => {
     const moreMenu = viewer.locator('.inspectorMoreMenu')
     await expect(moreMenu).toBeVisible()
     await expect(moreMenu.getByRole('menuitem', { name: /停止预览/ })).toHaveCount(0)
+    await expect(moreMenu.getByRole('menuitem', { name: 'Pin', exact: true })).toBeVisible()
     await expect(moreMenu.getByRole('menuitem', { name: '刷新页面', exact: true })).toBeVisible()
     await expect(moreMenu.getByRole('menuitem', { name: '复制地址', exact: true })).toBeVisible()
     await expect(moreMenu.getByRole('menuitem', { name: '浏览器打开', exact: true })).toHaveAttribute(
       'href',
       new RegExp(`^/hub/preview/${nodes[0].id}/[a-f0-9]{48}/app\\?view=live#/orders/42$`),
     )
-    // Verify all 3 menu option icons have identical size and labels are strictly left-aligned.
+    // Verify all 4 menu option icons have identical size and labels are strictly left-aligned.
     const iconSizes = await moreMenu.locator('.inspectorMoreIcon svg').evaluateAll((els) =>
       els.map((el) => {
         const r = el.getBoundingClientRect()
@@ -2481,6 +2484,7 @@ document.getElementById("run-btn").addEventListener("click", async () => {
       }),
     )
     expect(iconSizes).toEqual([
+      { w: 15, h: 15 },
       { w: 15, h: 15 },
       { w: 15, h: 15 },
       { w: 15, h: 15 },
@@ -2499,6 +2503,19 @@ document.getElementById("run-btn").addEventListener("click", async () => {
     await expect(frame.locator('#headline')).toHaveText('Localhost Live App')
     await expect(frame.locator('#storage-status')).toHaveText('storage:ok')
     await expect(frame.locator('#hash-status')).toHaveText('hash:#/orders/42')
+
+    // Jump across the preview in one event. Resizing must not reload the frame or swallow the next click.
+    const separator = page.getByRole('separator', { name: '调整对话与查看区宽度' })
+    const handle = (await separator.boundingBox())!
+    const y = handle.y + handle.height / 2
+    const originalFrame = await iframeEl.elementHandle()
+    await page.mouse.move(handle.x + 2, y)
+    await page.mouse.down()
+    await page.mouse.move(handle.x + 122, y)
+    await expect.poll(async () => (await separator.boundingBox())!.x - handle.x).toBeCloseTo(120, 0)
+    await page.mouse.up()
+    await expect(iframeEl).not.toHaveCSS('pointer-events', 'none')
+    expect(await originalFrame!.evaluate((el) => el.isConnected)).toBe(true)
 
     // 3) Live interaction inside the opaque sandboxed iframe (POST /api/counter through Hub -> WSS Link -> Node -> 127.0.0.1).
     await frame.locator('#run-btn').click()
@@ -2979,4 +2996,1358 @@ test('输入框附件：大图自适应压缩、文档、音频与客户端压�
     .toBe(1280)
   expect(await videoEl.evaluate((v: HTMLVideoElement) => v.videoHeight)).toBe(720)
   await page.close()
+})
+
+test('Pin 查看器菜单、悬浮书签抽屉与管理面板双 Tab 重排移除', async ({ page }) => {
+  const now = Date.now()
+  let nextPinId = 106
+  const oldMessage = {
+    id: 5,
+    from: 'codex',
+    to: 'user',
+    body: '旧消息内容：这是早于最近一页的历史消息。',
+    status: 'posted',
+    time: now - 90000,
+  }
+  const recentMessages = [
+    {
+      id: 41,
+      from: 'codex',
+      to: 'user',
+      body: '第一条长消息：请把重试策略和回退路径整理成清晰方案，并补充异常处理说明。',
+      status: 'posted',
+      time: now - 20000,
+    },
+    {
+      id: 42,
+      from: 'codex',
+      to: 'user',
+      body: '第二条消息：验证书签抽屉。',
+      status: 'posted',
+      time: now - 10000,
+    },
+  ]
+  let room: any = {
+    id: 'pin-room',
+    name: '书签工作室',
+    archived: false,
+    revision: 1,
+    prompts: [],
+    members: {
+      codex: { id: 'pc', project: 'sw', path: '/work/sw', title: 'Codex', state: 'idle' },
+    },
+    pins: [
+      {
+        id: 105,
+        target_type: 'message',
+        message_id: 5,
+        kind: 'message',
+        sender: 'codex',
+        title: 'Codex #5 · 旧消息内容',
+        position: 0,
+        time: now - 80000,
+      },
+      {
+        id: 106,
+        target_type: 'artifact',
+        message_id: 5,
+        path: '/work/spec.md',
+        kind: 'doc',
+        sender: 'codex',
+        title: 'spec.md',
+        position: 1,
+        time: now - 70000,
+      },
+    ],
+  }
+  const artifact = {
+    path: '/work/spec.md',
+    name: 'spec.md',
+    kind: 'markdown',
+    size: 42,
+    mime: 'text/markdown',
+    content: '# Spec\n\n这是 **规格文档**。',
+    comments: [],
+  }
+  const added: any[] = []
+  const deleted: any[] = []
+  const reordered: number[][] = []
+  const sortPins = () => {
+    room.pins = room.pins
+      .slice()
+      .sort((a: any, b: any) => a.position - b.position || a.id - b.id)
+    room.pins.forEach((pin: any, position: number) => {
+      pin.position = position
+    })
+  }
+
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/pin-room/messages**', (route) => {
+    const before = new URL(route.request().url()).searchParams.get('before')
+    return route.fulfill({ json: before ? [oldMessage] : recentMessages })
+  })
+  await page.route('**/api/rooms/pin-room/artifact**', (route) =>
+    route.fulfill({ json: artifact }),
+  )
+  await page.route('**/api/sessions', (route) => route.fulfill({ json: { agents: [] } }))
+  await page.route('**/api/rooms/pin-room/pins**', (route) => {
+    const request = route.request()
+    const pathname = new URL(request.url()).pathname
+    const data = request.postDataJSON() as any
+    if (pathname.endsWith('/pins/delete')) {
+      deleted.push(data)
+      room = {
+        ...room,
+        pins: room.pins.filter((pin: any) => pin.id !== data.id),
+        revision: room.revision + 1,
+      }
+    } else if (pathname.endsWith('/pins/reorder')) {
+      reordered.push(data.ids)
+      const byId = new Map<number, any>(room.pins.map((pin: any) => [pin.id, pin]))
+      const pins = (data.ids as number[]).map((id, position) => ({
+        ...byId.get(id),
+        position,
+      }))
+      room = { ...room, pins, revision: room.revision + 1 }
+    } else {
+      added.push(data)
+      const pin = {
+        id: ++nextPinId,
+        target_type: data.target_type,
+        message_id: data.message_id,
+        path: data.path,
+        kind: data.kind,
+        sender: data.sender,
+        media_id: data.media_id,
+        line: data.line,
+        end_line: data.end_line,
+        title: data.title,
+        position: room.pins.length,
+        time: Date.now(),
+      }
+      room = { ...room, pins: [...room.pins, pin], revision: room.revision + 1 }
+    }
+    sortPins()
+    return route.fulfill({ json: room })
+  })
+
+  await page.goto('/')
+  const list = page.locator('.pinList')
+  await expect(list).toBeVisible()
+  await expect(page.locator('.pinTab')).toHaveCount(2)
+  expect(await list.evaluate((el) => getComputedStyle(el).maxHeight)).toBe('282px')
+  await expect(page.locator('.pinDrawer')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(page.locator('.pinDrawer')).toHaveCSS('border-top-width', '0px')
+  await expect(page.locator('.pinDrawer')).toHaveCSS('overflow-x', 'visible')
+  await expect(page.locator('.pinTab').nth(0)).toHaveCSS('height', '29px')
+  await expect(page.locator('.pinTab').nth(0)).toHaveCSS('width', '74px')
+  await expect(page.locator('.pinTab').nth(1)).toHaveCSS('width', '68px')
+  await expect(page.locator('.pinTab').nth(1)).toHaveCSS('margin-top', '-1px')
+  await expect(page.locator('.pinTab').nth(0)).toHaveCSS('color', 'rgb(33, 43, 48)')
+  expect(
+    await page
+      .locator('.pinTab')
+      .nth(0)
+      .evaluate((el) => getComputedStyle(el).getPropertyValue('--pin-bg').trim()),
+  ).toBe('#b8c6ce')
+  expect(
+    await page
+      .locator('.pinTab')
+      .nth(1)
+      .evaluate((el) => getComputedStyle(el).getPropertyValue('--pin-bg').trim()),
+  ).toBe('#4f4643')
+  expect(
+    await page.locator('.pinTabTitle').nth(0).evaluate((el) => getComputedStyle(el).textOverflow),
+  ).toBe('clip')
+  await expect(page.locator('.pinTab').nth(0).locator('.pinTabTitle')).toHaveText('旧消息内容')
+  const firstTicket = page.locator('.pinTab').nth(0).locator('svg.pinTicket')
+  await expect(firstTicket).toHaveCount(1)
+  expect(await firstTicket.getAttribute('viewBox')).toBe('0 0 74 29')
+  const firstTicketStroke = firstTicket.locator('path').nth(1)
+  expect(await firstTicketStroke.getAttribute('d')).toContain('M 74 0.6')
+  expect(await firstTicketStroke.getAttribute('d')).toContain('A 2.1 2.1 0 0 1')
+  expect(await firstTicketStroke.getAttribute('d')).not.toContain('Z')
+  expect(await firstTicketStroke.getAttribute('stroke-width')).toBe('1.15')
+  await expect(page.getByRole('button', { name: '收起书签', exact: true })).toHaveCSS(
+    'width',
+    '46px',
+  )
+  await expect(page.getByRole('button', { name: '收起书签', exact: true })).toHaveCSS(
+    'height',
+    '23px',
+  )
+  await expect(page.getByRole('button', { name: '收起书签', exact: true })).toHaveCSS(
+    'margin-top',
+    '-1px',
+  )
+  await expect(page.locator('.pinTab').nth(0)).toHaveAttribute(
+    'title',
+    /^\[消息\] Codex #5/,
+  )
+
+  // 1) Click a bookmarked old message: fetch only the needed older page and open Reader.
+  await page.locator('.pinTab').nth(0).click()
+  const oldReader = page.locator('section.artifactPane.messageReader')
+  await expect(oldReader).toBeVisible()
+  await expect(oldReader).toContainText('旧消息内容：这是早于最近一页的历史消息。')
+  const activeMessagePin = page.locator('.pinTab.active')
+  await expect(activeMessagePin).toContainText('旧消息内容')
+  await expect(activeMessagePin).toHaveCSS('width', '79px')
+  await expect(activeMessagePin).toHaveCSS('color', 'rgb(36, 32, 24)')
+  await expect(activeMessagePin).toHaveCSS('font-weight', '800')
+  expect(await activeMessagePin.evaluate((el) => getComputedStyle(el).filter)).toContain(
+    'drop-shadow',
+  )
+  expect(
+    await activeMessagePin.evaluate((el) => getComputedStyle(el).getPropertyValue('--pin-bg').trim()),
+  ).toBe('#fbde92')
+  expect(await activeMessagePin.locator('svg.pinTicket').getAttribute('viewBox')).toBe('0 0 79 29')
+  expect(
+    await activeMessagePin.locator('svg.pinTicket path').nth(1).getAttribute('stroke-width'),
+  ).toBe('1.4')
+
+  // 2) Collapse the drawer, verify per-room memory across reload, then expand.
+  await page.getByRole('button', { name: '收起书签', exact: true }).click()
+  await expect(page.locator('.pinList')).toHaveCount(0)
+  const expandedCapsule = page.getByRole('button', { name: '展开书签', exact: true })
+  await expect(expandedCapsule).toBeVisible()
+  await expect(expandedCapsule).toHaveCSS('width', '58px')
+  await expect(expandedCapsule).toHaveCSS('height', '29px')
+  await expect(expandedCapsule).toHaveCSS('color', 'rgb(251, 222, 146)')
+  expect(await expandedCapsule.locator('svg.pinTicket').getAttribute('viewBox')).toBe('0 0 58 29')
+  await page.reload()
+  await expect(page.getByRole('button', { name: '展开书签', exact: true })).toBeVisible()
+  await expect(page.locator('.pinList')).toHaveCount(0)
+  await expect(page.locator('section.artifactPane.messageReader')).toContainText('旧消息内容')
+  await page.getByRole('button', { name: '展开书签', exact: true }).click()
+  await expect(page.locator('.pinList')).toBeVisible()
+
+  // 3) Artifact pin in the viewer menu: Unpin first (remove), then Pin again (add).
+  await page.locator('.pinTab').filter({ hasText: 'spec.md' }).click()
+  const viewer = page.locator('section.artifactPane.artifactViewer')
+  await expect(viewer).toBeVisible()
+  await expect(viewer).toContainText('规格文档')
+  await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: '取消 Pin', exact: true })).toBeVisible()
+  await page.getByRole('menuitem', { name: '取消 Pin', exact: true }).click()
+  await expect.poll(() => deleted.length).toBe(1)
+  expect(deleted[0]).toEqual({ id: 106 })
+  await expect(page.locator('.pinTab')).toHaveCount(1)
+  await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Pin', exact: true }).click()
+  await expect.poll(() => added.length).toBe(1)
+  expect(added[0]).toMatchObject({
+    target_type: 'artifact',
+    path: '/work/spec.md',
+    kind: 'doc',
+    sender: 'codex',
+    title: 'spec.md',
+  })
+  await expect(page.locator('.pinTab')).toHaveCount(2)
+  await expect(page.locator('.pinTab.active')).toContainText('spec.md')
+
+  // 4) Message pin in Reader menu: Pin, Unpin, then Pin again.
+  await viewer.getByRole('button', { name: '关闭', exact: true }).click()
+  const row = page.locator('article.line').filter({ hasText: '第一条长消息' }).last()
+  await row.locator('.bubble').hover()
+  await row.locator('.openReader').click()
+  const reader = page.locator('section.artifactPane.messageReader')
+  await expect(reader).toContainText('第一条长消息')
+  await reader.getByRole('button', { name: '更多操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Pin', exact: true }).click()
+  await expect.poll(() => added.length).toBe(2)
+  expect(added[1]).toMatchObject({
+    target_type: 'message',
+    message_id: 41,
+    kind: 'message',
+  })
+  expect(added[1].title).toContain('Codex #41')
+  await expect(page.locator('.pinTab')).toHaveCount(3)
+  await reader.getByRole('button', { name: '更多操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '取消 Pin', exact: true }).click()
+  await expect.poll(() => deleted.length).toBe(2)
+  await expect(page.locator('.pinTab')).toHaveCount(2)
+  await reader.getByRole('button', { name: '更多操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Pin', exact: true }).click()
+  await expect(page.locator('.pinTab')).toHaveCount(3)
+  await reader.getByRole('button', { name: '关闭', exact: true }).click()
+
+  // 5) Manage studio: double tabs, no old static title, Pin list drag reorder/remove/open.
+  await page.getByRole('button', { name: '管理工作室', exact: true }).click()
+  const dialog = page.locator('dialog[open]')
+  await expect(dialog.getByRole('tab', { name: 'Agent 成员', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('tab', { name: /^Pin/ })).toBeVisible()
+  await expect(dialog.getByText('Agent 书签')).toHaveCount(0)
+  await expect(dialog.locator('.studioTabs')).toHaveCSS('gap', '0px')
+  await expect(dialog.getByRole('tab', { name: 'Agent 成员', exact: true })).toHaveCSS(
+    'background-color',
+    'rgb(255, 255, 255)',
+  )
+  await dialog.getByRole('tab', { name: /^Pin/ }).click()
+  const panel = dialog.getByRole('tabpanel')
+  await expect(panel).toBeVisible()
+  await expect(dialog.getByRole('tab', { name: /^Pin/ })).toHaveCSS(
+    'background-color',
+    'rgb(255, 255, 255)',
+  )
+  await expect(dialog.getByRole('tab', { name: 'Agent 成员', exact: true })).toHaveCSS(
+    'background-color',
+    'rgb(241, 239, 247)',
+  )
+  await expect(panel).toHaveCSS('border-top-left-radius', '0px')
+  await expect(dialog.locator('.pinManager')).toHaveCSS('border-top-width', '0px')
+  const rows = dialog.locator('.pinRow')
+  await expect(rows).toHaveCount(3)
+  await expect(dialog.getByRole('button', { name: '刷新列表', exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: /归档工作室/ })).toBeVisible()
+  for (let i = 0; i < 3; i++) {
+    await expect(rows.nth(i).locator('.pinRowTime')).toHaveText(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+    )
+    await expect(rows.nth(i).locator('.pinKindBadge')).toBeVisible()
+  }
+  const initialIds = await rows.evaluateAll((els) =>
+    els.map((el) => el.getAttribute('data-pin-id')),
+  )
+  expect(initialIds).toHaveLength(3)
+  const gripBox = (await rows.nth(0).locator('.pinGrip').boundingBox())!
+  const lastBox = (await rows.nth(2).boundingBox())!
+  await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(gripBox.x + gripBox.width / 2, lastBox.y + lastBox.height + 8, {
+    steps: 10,
+  })
+  await page.mouse.up()
+  await expect.poll(() => reordered.length).toBe(1)
+  const expectedOrder = [initialIds[1], initialIds[2], initialIds[0]]
+  expect(reordered[0].map(String)).toEqual(expectedOrder)
+  await expect
+    .poll(() => rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-pin-id'))))
+    .toEqual(expectedOrder)
+
+  await dialog.locator(`.pinRow[data-pin-id="${initialIds[0]}"] .pinRemoveBtn`).click()
+  await expect.poll(() => deleted.length).toBe(3)
+  await expect(rows).toHaveCount(2)
+  await dialog.locator(`.pinRow[data-pin-id="${initialIds[1]}"] .pinRowTitle`).click()
+  await expect(dialog).toHaveCount(0)
+  const openViewer = page.locator('section.artifactPane.artifactViewer')
+  await expect(openViewer).toBeVisible()
+  await expect(openViewer).toContainText('规格文档')
+})
+
+test('窄屏英文界面滚动时书签保持可见，确认清空后迟到的附件不会恢复', async ({ browser }) => {
+  const page = await browser.newPage({
+    locale: 'en-US', isMobile: true, hasTouch: true, viewport: { width: 320, height: 640 },
+  })
+  try {
+    const room = {
+      id: 'narrow', name: 'Mobile', revision: 1, archived: false,
+      members: { codex: { id: 'c', project: 'Demo', title: 'Demo' } },
+      pins: Array.from({ length: 6 }, (_, i) => ({
+        id: i + 1, message_id: i + 1, target_type: 'message', kind: 'message', title: 'Note ' + i,
+      })),
+    }
+    const messages = Array.from({ length: 18 }, (_, i) => ({
+      id: i + 1, from: 'codex', to: 'user', status: 'posted', time: Date.now(),
+      body: 'Message ' + (i + 1),
+    }))
+    await page.addInitScript(() => {
+      localStorage.setItem('studiowire.backends', JSON.stringify([
+        { id: 'local', name: 'Demo', url: location.origin, key: '' },
+      ]))
+      localStorage.setItem('studiowire.activeBackend', 'local')
+    })
+    await page.route('**/api/rooms', (route) => route.fulfill({ json: { rooms: [room] } }))
+    await page.route('**/api/rooms/narrow/messages**', (route) => route.fulfill({ json: messages }))
+    await page.goto('http://127.0.0.1:22307/')
+    const tickets = page.locator('.pinList')
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
+    await expect(tickets).toBeInViewport({ ratio: 1 })
+    const top = (await tickets.boundingBox())!.y
+    const header = (await page.locator('.chat .title').boundingBox())!
+    expect(top).toBeGreaterThanOrEqual(header.y + header.height)
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await expect.poll(async () => (await tickets.boundingBox())!.y).toBe(top)
+    await page.locator('.pinCollapseBtn').tap()
+    await page.getByLabel('Message text').fill('Keep until confirmed')
+    await page.locator('input[type=file]').first().setInputFiles({
+      name: 'delayed.md', mimeType: 'text/markdown', buffer: Buffer.from('test'),
+    })
+    await expect(page.locator('.draftThumb')).toHaveCount(1)
+    await page.waitForFunction(() => localStorage.getItem('studiowire.workspace.v1')?.includes('Keep until confirmed'))
+    // Hold the real IndexedDB result until after Clear, simulating slow attachment storage.
+    await page.addInitScript(() => {
+      const get = IDBObjectStore.prototype.get
+      IDBObjectStore.prototype.get = function (key) {
+        const request = get.call(this, key)
+        if (this.name === 'draftImages') {
+          request.addEventListener('success', (event) => {
+            event.stopImmediatePropagation()
+            if (request.result?.length) document.body.dataset.held = 'yes'
+            window.addEventListener('release-draft', () => request.onsuccess?.call(request, event), { once: true })
+          })
+        }
+        return request
+      }
+    })
+    await page.reload()
+    await expect(page.locator('body')).toHaveAttribute('data-held', 'yes')
+    await expect(page.locator('.pinCapsule')).toBeInViewport({ ratio: 1 })
+    await page.getByRole('button', { name: 'Clear draft', exact: true }).tap()
+    await expect(page.getByRole('alertdialog')).toBeInViewport({ ratio: 1 })
+    const clear = page.getByRole('button', { name: 'Clear', exact: true })
+    await expect(clear).toBeInViewport({ ratio: 1 })
+    await clear.tap()
+    await page.evaluate(() => window.dispatchEvent(new Event('release-draft')))
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(page.locator('.draftThumb')).toHaveCount(0)
+    await expect(page.getByLabel('Message text')).toHaveText('')
+    await expect(page.locator('.clearDraftBtn')).toHaveCount(0)
+  } finally {
+    await page.close()
+  }
+})
+
+test('切房与刷新恢复草稿、附件、待发批注、右侧查看器/模式、筛选与滚动位置并一键清空', async ({
+  page,
+}) => {
+  const now = Date.now()
+  const roomA: any = {
+    id: 'a',
+    name: '工作室 A',
+    archived: false,
+    revision: 1,
+    prompts: [],
+    members: {
+      codex: { id: 'ca', project: 'alpha', path: '/work/alpha', title: 'Codex A', state: 'idle' },
+    },
+  }
+  const roomB: any = {
+    id: 'b',
+    name: '工作室 B',
+    archived: false,
+    revision: 1,
+    prompts: [],
+    members: {
+      codex: { id: 'cb', project: 'beta', path: '/work/beta', title: 'Codex B', state: 'idle' },
+    },
+  }
+  const messagesA = Array.from({ length: 31 }, (_, index) => ({
+    id: index + 1,
+    from: 'codex',
+    to: 'user',
+    body: `第 ${index + 1} 条消息：用于测试切房与刷新后的滚动位置恢复，请保持当前阅读位置。`,
+    status: 'posted',
+    time: now - (40 - index) * 1000,
+  }))
+  messagesA.push({
+    id: 32,
+    from: 'codex',
+    to: 'user',
+    body: '请检查 **草稿需求** 并查看 [指南](/work/guide.md)。',
+    status: 'posted',
+    time: now,
+  })
+  const messagesB = [
+    {
+      id: 1,
+      from: 'codex',
+      to: 'user',
+      body: '工作室 B 的消息',
+      status: 'posted',
+      time: now - 5000,
+    },
+  ]
+  const artifact = {
+    path: '/work/guide.md',
+    name: 'guide.md',
+    kind: 'markdown',
+    size: 80,
+    mime: 'text/markdown',
+    content: '# 指南\n\n这是 **源码模式** 的正文。\n',
+    comments: [],
+  }
+  await page.setViewportSize({ width: 1280, height: 860 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [roomA, roomB], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages**', (route) => {
+    const request = route.request()
+    const pathname = new URL(request.url()).pathname
+    if (request.method() === 'POST') {
+      return route.fulfill({
+        json: {
+          id: 901,
+          from: 'user',
+          to: 'all',
+          body: '待发送批注',
+          status: 'accepted',
+          time: Date.now(),
+        },
+      })
+    }
+    return route.fulfill({
+      json: pathname.includes('/rooms/a/') ? messagesA : messagesB,
+    })
+  })
+  await page.route('**/api/rooms/a/artifact**', (route) => route.fulfill({ json: artifact }))
+  await page.route('**/api/rooms/a/comments', (route) => {
+    const data = route.request().postDataJSON() as any
+    return route.fulfill({
+      json: {
+        id: 1001,
+        message_id: data.message_id,
+        from: 'user',
+        start: data.start,
+        end: data.end,
+        quote: data.quote,
+        line: 1,
+        last_line: 1,
+        text: data.text,
+        time: Date.now(),
+      },
+    })
+  })
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '工作室 A' })).toBeVisible()
+  const richRow = page.locator('article.line').filter({ hasText: '草稿需求' }).last()
+  await richRow.locator('.bubble').dblclick()
+  const reader = page.locator('section.artifactPane.messageReader')
+  await expect(reader).toBeVisible()
+
+  // Queue an unsent comment in Reader.
+  const span = reader.locator('strong [data-source]').first()
+  await span.evaluate((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el.firstChild!)
+    const selection = getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  const pop = reader.locator('.notePopover')
+  await expect(pop.getByRole('button', { name: '评论', exact: true })).toBeVisible()
+  await pop.getByRole('button', { name: '评论', exact: true }).click()
+  await reader.getByLabel('输入评论').fill('待发送批注保留')
+  await reader.getByLabel('输入评论').press('Enter')
+  await expect(reader.getByLabel('输入评论')).toHaveCount(0)
+  await expect(page.locator('.draftNote')).toContainText('1 条评论')
+
+  // Push the linked Markdown artifact above the message reader and persist source mode.
+  await reader.getByRole('link', { name: '指南', exact: true }).click()
+  const viewer = page.locator('section.artifactPane.artifactViewer')
+  await expect(viewer).toBeVisible()
+  await expect(viewer).toContainText('这是')
+  await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '查看源码', exact: true }).click()
+  await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: '查看预览', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // Filter, mentions, multi-line text, and a pending attachment.
+  await page.locator('.filterBtn').click()
+  await page.getByRole('menuitemradio', { name: /我参与/ }).click()
+  await expect(page.locator('.filterBtn')).toHaveClass(/active/)
+  const input = page.getByLabel('消息正文')
+  await page.locator('.statusOrb[data-agent="codex"]').click()
+  await expect(input.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+  await page.keyboard.type('第一行草稿')
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.type('第二行保留')
+  await page.getByLabel('选择附件文件').setInputFiles({
+    name: 'draft-notes.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# 草稿附件'),
+  })
+  await expect(page.locator('.draftImages .draftThumb')).toHaveCount(1)
+  await expect(page.locator('.draftThumb')).toContainText('MD')
+
+  // Scroll the timeline away from the bottom and let persistence settle.
+  const feed = page.locator('.feed')
+  await expect(feed).toContainText('第 1 条消息')
+  const savedScroll = await feed.evaluate((el) => {
+    const max = el.scrollHeight - el.clientHeight
+    const target = Math.max(24, Math.floor(max * 0.4))
+    el.scrollTop = target
+    el.dispatchEvent(new Event('scroll'))
+    return el.scrollTop
+  })
+  expect(savedScroll).toBeGreaterThan(24)
+  await page.waitForTimeout(450)
+
+  const assertRestored = async (label: string) => {
+    const restoredViewer = page.locator('section.artifactPane.artifactViewer')
+    await expect(restoredViewer, label).toBeVisible()
+    await expect(restoredViewer, label).toContainText('这是')
+    await restoredViewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await expect(page.getByRole('menuitem', { name: '查看预览', exact: true }), label).toBeVisible()
+    await page.keyboard.press('Escape')
+    const restoredInput = page.getByLabel('消息正文')
+    await expect(restoredInput.locator('.mentionToken[data-mention="codex"]')).toHaveText('@Codex')
+    const text = (await restoredInput.innerText()).replace(/\u00a0/g, ' ')
+    expect(text, label).toContain('第一行草稿\n第二行保留')
+    await expect(page.locator('.draftImages .draftThumb')).toHaveCount(1)
+    await expect(page.locator('.draftThumb')).toContainText('MD')
+    await expect(page.locator('.draftNote')).toContainText('1 条评论')
+    await expect(page.locator('.filterBtn')).toHaveClass(/active/)
+    await expect(page.locator('.feed')).toContainText('第 1 条消息')
+    await expect
+      .poll(async () => Math.abs((await page.locator('.feed').evaluate((el) => el.scrollTop)) - savedScroll), {
+        timeout: 5000,
+      })
+      .toBeLessThanOrEqual(12)
+  }
+
+  // Switch room and back.
+  // Leave immediately, before the 250 ms debounced draft write.
+  await input.press('End')
+  await page.keyboard.insertText('立即切房')
+  await page.locator('aside .room').filter({ hasText: '工作室 B' }).click()
+  await expect(page.getByRole('heading', { name: '工作室 B' })).toBeVisible()
+  await page.locator('aside .room').filter({ hasText: '工作室 A' }).click()
+  await expect(page.getByRole('heading', { name: '工作室 A' })).toBeVisible()
+  await assertRestored('switch-room')
+  await expect(input).toContainText('立即切房')
+
+  // Full page reload.
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '工作室 A' })).toBeVisible()
+  await assertRestored('reload')
+
+  // Clear draft button opens a confirmation popover; only clicking Clear performs the clear.
+  const cleared = page.getByLabel('消息正文')
+  const erase = page.getByRole('button', { name: '清空草稿', exact: true })
+  await erase.click()
+  const confirm = page.locator('.clearDraftPopover')
+  await expect(confirm).toBeVisible()
+  await expect(confirm).toContainText('清空当前草稿？')
+  await expect(cleared.locator('.mentionToken')).toHaveText('@Codex')
+  await expect(page.locator('.draftImages .draftThumb')).toHaveCount(1)
+  await expect(page.locator('.draftNote')).toContainText('1 条评论')
+  await confirm.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(confirm).toHaveCount(0)
+  await expect(cleared.locator('.mentionToken')).toHaveText('@Codex')
+  await erase.click()
+  await expect(confirm).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
+  await expect(cleared.locator('.mentionToken')).toHaveText('@Codex')
+  await erase.click()
+  await expect(confirm).toBeVisible()
+  await page.locator('.composer').click({ position: { x: 5, y: 5 } })
+  await expect(confirm).toHaveCount(0)
+  await expect(cleared.locator('.mentionToken')).toHaveText('@Codex')
+  await erase.click()
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button', { name: '清空', exact: true }).click()
+  await expect(confirm).toHaveCount(0)
+  await expect(cleared.locator('.mentionToken')).toHaveCount(0)
+  expect((await cleared.innerText()).trim()).toBe('')
+  await expect(page.locator('.draftImages .draftThumb')).toHaveCount(0)
+  await expect(page.locator('.draftNote')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '清空草稿', exact: true })).toHaveCount(0)
+  await page.waitForTimeout(350)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '工作室 A' })).toBeVisible()
+  await expect(page.getByLabel('消息正文').locator('.mentionToken')).toHaveCount(0)
+  expect((await page.getByLabel('消息正文').innerText()).trim()).toBe('')
+  await expect(page.locator('.draftImages .draftThumb')).toHaveCount(0)
+  await expect(page.locator('.draftNote')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '清空草稿', exact: true })).toHaveCount(0)
+})
+
+test('真实 Hub + Node SQLite 全链路 Pin 持久化、重排与移除', async ({ browser }) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sw-pin-e2e-')))
+  const docPath = join(dir, 'architecture-notes.md')
+  const codePath = join(dir, 'worker.go')
+  writeFileSync(docPath, '# 架构纪要\n\n这是真实后端读取的 **Markdown 文档**。\n')
+  writeFileSync(codePath, 'package main\n\nfunc main() {\n\tprintln("ok")\n}\n')
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1280, height: 840 } })
+  let createdRoomId = ''
+  let nodeBase = ''
+  try {
+    await page.goto('http://127.0.0.1:22310/')
+    await page.getByLabel('登录邮箱').fill('demo@example.com')
+    await page.getByLabel('一次性登录码').fill('fixture-pin-fullstack')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByLabel('消息正文')).toBeVisible()
+    const { nodes } = await (await page.request.get('http://127.0.0.1:22310/hub/me')).json()
+    nodeBase = `http://127.0.0.1:22310/hub/nodes/${nodes[0].id}/api`
+    const catalog = await (await page.request.get(`${nodeBase}/sessions`)).json()
+    const creatable = catalog.agents.find((a: any) => a.can_create && a.projects?.length)
+    const createRes = await page.request.post(`${nodeBase}/rooms`, {
+      headers: { 'X-StudioWire': '1' },
+      data: {
+        name: '全链路书签验收室',
+        members: { [creatable.id]: { project_id: creatable.projects[0].id } },
+      },
+    })
+    expect(createRes.status()).toBe(200)
+    createdRoomId = (await createRes.json()).id
+    await page.reload()
+    await page.locator('aside .room').filter({ hasText: '全链路书签验收室' }).click()
+    await expect(page.getByRole('heading', { name: '全链路书签验收室' })).toBeVisible()
+
+    // Send a real message linking both a Markdown document and a Go source file.
+    const input = page.getByLabel('消息正文')
+    await input.fill(`请对照 [架构纪要.md](${docPath}) 与 [worker.go](${codePath}) 完成本轮评审。`)
+    await input.press('Enter')
+    const sentRow = page.locator('article.line').filter({ hasText: '完成本轮评审' }).last()
+    await expect(sentRow).toBeVisible()
+
+    // 1) Pin the message via Reader ⋯ menu -> persists to real SQLite room_pins via Hub WebSocket link!
+    await expect(sentRow.locator('.openReader')).toBeAttached()
+    await sentRow.locator('.bubble').hover()
+    await sentRow.locator('.openReader').click()
+    const reader = page.locator('section.artifactPane.messageReader')
+    await expect(reader).toBeVisible()
+    await reader.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Pin', exact: true }).click()
+    await expect(page.locator('.pinTab')).toHaveCount(1)
+
+    // 2) Open linked Markdown doc & Go code file, pin both -> 3 real SQLite pins in order [message, doc, code].
+    await reader.getByRole('link', { name: '架构纪要.md', exact: true }).click()
+    const viewer = page.locator('section.artifactPane.artifactViewer')
+    await expect(viewer).toContainText('Markdown 文档')
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Pin', exact: true }).click()
+    await expect(page.locator('.pinTab')).toHaveCount(2)
+
+    await sentRow.getByRole('link', { name: 'worker.go', exact: true }).click()
+    await expect(viewer).toContainText('package main')
+    await viewer.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Pin', exact: true }).click()
+    await expect(page.locator('.pinTab')).toHaveCount(3)
+
+    // 3) Reload browser -> GET /api/rooms from SQLite restores all 3 pins in creation order AND reopens worker.go!
+    await page.reload()
+    await expect(page.getByRole('heading', { name: '全链路书签验收室' })).toBeVisible()
+    await expect(page.locator('.pinTab')).toHaveCount(3)
+    await expect(page.locator('.pinTab').nth(0)).toHaveAttribute('title', /^\[消息\]/)
+    await expect(page.locator('.pinTab').nth(1)).toHaveAttribute('title', /^\[文档\] architecture-notes\.md/)
+    await expect(page.locator('.pinTab').nth(2)).toHaveAttribute('title', /^\[代码\] worker\.go/)
+    await expect(page.locator('section.artifactPane.artifactViewer')).toContainText('package main')
+    await page.getByLabel('消息正文').fill('草稿保留并展示一键清空按钮')
+    await expect(page.getByRole('button', { name: '清空草稿', exact: true })).toBeVisible()
+
+    // 4) Open Manage Studio -> Pin (3) tab -> drag worker.go to top -> reload confirms SQLite persisted new order!
+    await page.getByRole('button', { name: '管理工作室', exact: true }).click()
+    const manage = page.locator('dialog[open]')
+    await manage.getByRole('tab', { name: 'Pin (3)', exact: true }).click()
+    const pinRows = manage.locator('.pinRow')
+    await expect(pinRows).toHaveCount(3)
+    const lastGrip = (await pinRows.nth(2).locator('.pinGrip').boundingBox())!
+    const lastRowInitialBox = (await pinRows.nth(2).boundingBox())!
+    const firstRowBox = (await pinRows.nth(0).boundingBox())!
+    const dragStartX = lastGrip.x + lastGrip.width / 2
+    const dragStartY = lastGrip.y + lastGrip.height / 2
+    await page.mouse.move(dragStartX, dragStartY)
+    await page.mouse.down()
+    // Move halfway up first: verify the dragged Pin card physically follows the cursor 1:1 mid-drag!
+    const midDeltaY = -58
+    await page.mouse.move(dragStartX, dragStartY + midDeltaY, { steps: 6 })
+    const midBox = (await manage.locator('.pinRow.dragging').boundingBox())!
+    expect(Math.abs(midBox.y - lastRowInitialBox.y - midDeltaY)).toBeLessThanOrEqual(6)
+    await page.mouse.move(dragStartX, firstRowBox.y - 6, { steps: 8 })
+    await page.mouse.up()
+    await expect(pinRows.nth(0)).toContainText('worker.go')
+    await manage.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(page.locator('.pinTab').nth(0)).toContainText('worker.go')
+
+    await page.reload()
+    await expect(page.locator('.pinTab').nth(0)).toContainText('worker.go')
+
+    // 5) Unpin worker.go from viewer ⋯ menu -> SQLite deletes it cleanly.
+    await page.locator('.pinTab').nth(0).click()
+    await page.locator('section.artifactPane.artifactViewer').getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '取消 Pin', exact: true }).click()
+    await expect(page.locator('.pinTab')).toHaveCount(2)
+  } finally {
+    if (createdRoomId && nodeBase) {
+      await page.request.post(`${nodeBase}/rooms/${createdRoomId}/archive`, {
+        headers: { 'X-StudioWire': '1' },
+        data: {},
+      })
+    }
+    await page.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('桌面大屏侧边栏可收起展开并持久化，保留跨工作室提醒且不影响移动抽屉', async ({ page }) => {
+  const now = Date.now()
+  const roomA = {
+    id: 'a',
+    name: '桌面工作室 A',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 1,
+    members: { codex: { id: 'ca', project: 'p', path: '/work/a', title: 'A', state: 'idle' } },
+  }
+  const roomB = {
+    id: 'b',
+    name: '待回答工作室 B',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 5,
+    prompts: [{ id: 'block-prompt', kind: 'form', blocking: true, questions: [] }],
+    members: { codex: { id: 'cb', project: 'p', path: '/work/b', title: 'B', state: 'idle' } },
+  }
+  await page.setViewportSize({ width: 1400, height: 900 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'a' }))
+    localStorage.setItem('studiowire.seen', JSON.stringify({ local: { a: 1, b: 0 } }))
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [roomA, roomB], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages**', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: 1,
+          from: 'codex',
+          to: 'user',
+          body: '侧边栏收起测试消息',
+          status: 'posted',
+          time: now - 1000,
+        },
+      ],
+    }),
+  )
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '桌面工作室 A' })).toBeVisible()
+  const beforeWidth = (await page.locator('main.chat').boundingBox())!.width
+  const collapse = page.getByRole('button', { name: '收起侧边栏', exact: true })
+  await expect(collapse).toBeVisible()
+  await collapse.click()
+  await expect(page.locator('.desk')).toHaveClass(/sidebarCollapsed/)
+  await expect(page.locator('aside')).toBeHidden()
+  const expand = page.getByRole('button', { name: '展开侧边栏', exact: true })
+  await expect(expand).toBeVisible()
+  await expect(expand.locator('.sidebarReminderDot')).toBeVisible()
+  await expect(expand.locator('.sidebarReminderDot.needsAnswer')).toBeVisible()
+  const collapsedWidth = (await page.locator('main.chat').boundingBox())!.width
+  expect(collapsedWidth).toBeGreaterThan(beforeWidth + 150)
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('studiowire.layout.v1') || '{}').sidebarCollapsed)).toBe(true)
+
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '桌面工作室 A' })).toBeVisible()
+  await expect(page.locator('.desk')).toHaveClass(/sidebarCollapsed/)
+  await expect(page.locator('aside')).toBeHidden()
+  const expandReloaded = page.getByRole('button', { name: '展开侧边栏', exact: true })
+  await expect(expandReloaded).toBeVisible()
+  await expect(expandReloaded.locator('.sidebarReminderDot.needsAnswer')).toBeVisible()
+  roomB.prompts = []
+  await expect(expandReloaded.locator('.sidebarReminderDot:not(.needsAnswer)')).toBeVisible()
+  roomB.archived = true
+  await expect(expandReloaded.locator('.sidebarReminderDot')).toHaveCount(0)
+  await page.setViewportSize({ width: 760, height: 740 })
+  await expect(expandReloaded).toHaveCount(0)
+  await page.locator('.studioMenu').click()
+  await expect(page.locator('aside.open')).toBeVisible()
+  await page.getByRole('button', { name: '收起工作室列表', exact: true }).click()
+  await page.setViewportSize({ width: 761, height: 740 })
+  await expect(expandReloaded).toBeVisible()
+  await expandReloaded.click()
+  await expect(page.locator('aside')).toBeVisible()
+  await expect(page.locator('.desk')).not.toHaveClass(/sidebarCollapsed/)
+  await expect(page.getByRole('button', { name: '收起侧边栏', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '展开侧边栏', exact: true })).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('studiowire.layout.v1') || '{}').sidebarCollapsed)).toBe(false)
+
+  // Mobile keeps the existing hamburger drawer behavior and never shows desktop collapse controls.
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mobileMenu = page.getByRole('button', { name: '工作室菜单', exact: true })
+  await expect(mobileMenu).toBeVisible()
+  await expect(page.getByRole('button', { name: '收起侧边栏', exact: true })).toBeHidden()
+  await expect(page.getByRole('button', { name: '展开侧边栏', exact: true })).toHaveCount(0)
+  await expect(page.locator('aside')).toBeHidden()
+  await mobileMenu.click()
+  await expect(page.locator('aside.open')).toBeVisible()
+  await page.getByRole('button', { name: '收起工作室列表', exact: true }).click()
+  await expect(page.locator('aside.open')).toHaveCount(0)
+})
+
+test('HTML iframe 分屏支持拖拽调整两侧宽度、双击复位、键盘微调并按工作室与刷新持久化', async ({ page }) => {
+  const now = Date.now()
+  const roomA = {
+    id: 'r1',
+    name: '分屏工作室 A',
+    archived: false,
+    revision: 1,
+    members: { codex: { id: 'c1', project: 'p', path: '/work/a', title: 'A', state: 'idle' } },
+  }
+  const roomB = {
+    id: 'r2',
+    name: '分屏工作室 B',
+    archived: false,
+    revision: 1,
+    members: { codex: { id: 'c2', project: 'p', path: '/work/b', title: 'B', state: 'idle' } },
+  }
+  const messagesA = [
+    {
+      id: 1,
+      from: 'codex',
+      to: 'user',
+      body: '请打开 [实时网页](/work/live.html) 查看。',
+      status: 'posted',
+      time: now - 1000,
+    },
+  ]
+  const messagesB = [
+    {
+      id: 2,
+      from: 'codex',
+      to: 'user',
+      body: '工作室 B 的消息',
+      status: 'posted',
+      time: now - 500,
+    },
+  ]
+  await page.setViewportSize({ width: 1280, height: 840 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [roomA, roomB], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/*/messages**', (route) => {
+    const pathname = new URL(route.request().url()).pathname
+    return route.fulfill({ json: pathname.includes('/rooms/r1/') ? messagesA : messagesB })
+  })
+  await page.route('**/api/rooms/r1/artifact**', (route) =>
+    route.fulfill({
+      json: {
+        path: '/work/live.html',
+        name: 'live.html',
+        kind: 'html',
+        size: 120,
+        mime: 'text/html',
+        content: '<!doctype html><html><body><h1 id="hello">实时网页 iframe</h1></body></html>',
+        comments: [],
+      },
+    }),
+  )
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '分屏工作室 A' })).toBeVisible()
+  await page.locator('article.line.codex a.artifactLink').filter({ hasText: '实时网页' }).click()
+  const viewer = page.locator('section.artifactPane.artifactViewer')
+  await expect(viewer).toBeVisible()
+  await expect(viewer.locator('iframe.artifactFrame')).toBeVisible()
+  const resizer = page.locator('.splitResizer')
+  await expect(resizer).toBeVisible()
+  await expect(resizer).toHaveAttribute('aria-orientation', 'vertical')
+  const chat = page.locator('main.chat')
+  const usable = (await chat.boundingBox())!.width + (await viewer.boundingBox())!.width
+  await expect(resizer).toHaveAttribute('aria-valuemin', String(Math.round((320 / usable) * 100)))
+  await expect(resizer).toHaveAttribute('aria-valuemax', String(Math.round((1 - 340 / usable) * 100)))
+  await expect(resizer).toHaveAttribute('aria-valuenow', '47')
+  await expect(page.locator('.desk')).toHaveCSS('column-gap', '0px')
+  await expect(page.locator('.splitResizerPill')).toHaveCSS('width', '4px')
+  await expect(page.locator('.splitResizerPill')).toHaveCSS('height', '44px')
+
+  const before = (await page.locator('main.chat').boundingBox())!.width
+  const box = (await resizer.boundingBox())!
+  expect(box.width).toBe(16)
+  expect(box.height).toBe((await chat.boundingBox())!.height)
+  const startX = box.x + box.width / 2
+  const startY = box.y + box.height / 2
+  await page.mouse.move(startX, startY)
+  await page.mouse.down()
+  await page.mouse.move(startX + 140, startY, { steps: 8 })
+  await expect(page.locator('.desk')).toHaveClass(/isResizingSplit/)
+  await expect(resizer).toHaveClass(/dragging/)
+  await expect(viewer.locator('iframe.artifactFrame')).toHaveCSS('pointer-events', 'none')
+  const midWidth = (await page.locator('main.chat').boundingBox())!.width
+  expect(midWidth).toBeGreaterThan(before + 90)
+  await page.mouse.up()
+  await expect(page.locator('.desk')).not.toHaveClass(/isResizingSplit/)
+  await expect(resizer).not.toHaveClass(/dragging/)
+  let persistedRatio = 0
+  await expect
+    .poll(async () => {
+      persistedRatio = await page.evaluate(
+        () => JSON.parse(localStorage.getItem('studiowire.workspace.v1') || '{}')['local:r1']?.splitRatio,
+      )
+      return persistedRatio
+    })
+    .toBeGreaterThan(0.55)
+  await expect(resizer).toHaveAttribute('aria-valuenow', String(Math.round(persistedRatio * 100)))
+
+  // Double click resets to 0.47.
+  await resizer.dblclick()
+  await expect(resizer).toHaveAttribute('aria-valuenow', '47')
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () => JSON.parse(localStorage.getItem('studiowire.workspace.v1') || '{}')['local:r1']?.splitRatio,
+      ),
+    )
+    .toBeCloseTo(0.47, 2)
+
+  // Keyboard micro-adjust ±0.03 updates aria-valuenow and CSS ratio.
+  await resizer.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(resizer).toHaveAttribute('aria-valuenow', '50')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowLeft')
+  await expect(resizer).toHaveAttribute('aria-valuenow', '44')
+  const keyboardWidth = (await page.locator('main.chat').boundingBox())!.width
+  expect(keyboardWidth / usable).toBeCloseTo(0.44, 2)
+
+  // Switch room and back: this room's width and open pane stack restore.
+  await page.locator('aside .room').filter({ hasText: '分屏工作室 B' }).click()
+  await expect(page.getByRole('heading', { name: '分屏工作室 B' })).toBeVisible()
+  await expect(page.locator('.splitResizer')).toHaveCount(0)
+  await page.locator('aside .room').filter({ hasText: '分屏工作室 A' }).click()
+  await expect(page.locator('section.artifactPane.artifactViewer')).toBeVisible()
+  await expect(page.locator('.splitResizer')).toHaveAttribute('aria-valuenow', '44')
+  await expect
+    .poll(async () => Math.abs((await page.locator('main.chat').boundingBox())!.width - keyboardWidth))
+    .toBeLessThanOrEqual(3)
+
+  // Full reload restores the saved ratio and open artifact pane.
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '分屏工作室 A' })).toBeVisible()
+  await expect(page.locator('section.artifactPane.artifactViewer')).toBeVisible()
+  await expect(page.locator('.splitResizer')).toHaveAttribute('aria-valuenow', '44')
+  await expect
+    .poll(async () => Math.abs((await page.locator('main.chat').boundingBox())!.width - keyboardWidth))
+    .toBeLessThanOrEqual(3)
+
+  // Collapse and resize together. The visible width can be clamped after the sidebar is restored.
+  // Chromium can round a fractional grid track by 1/64 of a CSS pixel.
+  const expectMinimumPane = async () => {
+    await expect(viewer).toBeVisible()
+    await expect.poll(async () => (await viewer.boundingBox())!.width).toBeCloseTo(340, 1)
+  }
+  await page.getByRole('button', { name: '收起侧边栏' }).click()
+  const grip = (await resizer.boundingBox())!
+  await page.mouse.move(grip.x + 8, grip.y + 40)
+  await page.mouse.down()
+  await page.mouse.move(1200, grip.y + 40)
+  await page.mouse.up()
+  await expectMinimumPane()
+  await page.reload()
+  await expectMinimumPane()
+  await page.getByRole('button', { name: '展开侧边栏' }).click()
+  await page.setViewportSize({ width: 1100, height: 560 })
+  await expectMinimumPane()
+  await resizer.press('ArrowLeft')
+  await expect.poll(async () => (await viewer.boundingBox())!.width).toBeGreaterThan(360)
+
+  // Losing capture or unmounting the handle mid-drag must restore interaction with the iframe.
+  const frame = page.locator('iframe.artifactFrame')
+  for (const interruptedByResize of [false, true]) {
+    const start = (await resizer.boundingBox())!
+    await page.mouse.move(start.x + 8, start.y + 100)
+    await page.mouse.down()
+    await page.mouse.move(start.x - 32, start.y + 100)
+    await expect(frame).toHaveCSS('pointer-events', 'none')
+    if (interruptedByResize) {
+      await page.setViewportSize({ width: 1099, height: 560 })
+      await expect(resizer).toHaveCount(0)
+    } else {
+      await resizer.evaluate((el) => el.releasePointerCapture(1))
+      await page.mouse.move(50, 300)
+    }
+    await page.mouse.up()
+    await expect(page.locator('.desk')).not.toHaveClass(/isResizingSplit/)
+    await expect(frame).toHaveCSS('pointer-events', 'auto')
+  }
+})
+
+test('工作室状态单图标优先级、跨房提醒、旧 Hub 已读降级', async ({ page }) => {
+  const idle = { id: 'c', title: '任务', project: '项目', path: '/work', state: 'idle' }
+  const offline = { ...idle, id: 'a', state: 'error', state_detail: '未启动' }
+  const work = { ...idle, state: 'working' }
+  const fail = { ...offline, delivery_error: true, delivery_detail: '发送超时' }
+  const prompt = {
+    id: 'question',
+    kind: 'async',
+    blocking: false,
+    questions: [{ title: '确认文案', custom: true }],
+  }
+  const make = (id: string, members: object) => ({
+    id,
+    name: id,
+    archived: false,
+    revision: 1,
+    last_incoming_id: 9,
+    last_seen_id: 0,
+    members,
+  })
+  const rooms = [
+    { ...make('current', { codex: work }), last_seen_id: 9 },
+    { ...make('question', { codex: work, antigravity: fail }), prompts: [prompt] },
+    make('delivery', { codex: work, antigravity: fail }),
+    make('working', { codex: work, antigravity: offline }),
+    make('error', { antigravity: offline }),
+    make('unread', { codex: idle }),
+    { ...make('read', { codex: idle }), last_seen_id: 9 },
+    { ...make('archived', { codex: work }), archived: true, prompts: [prompt] },
+  ]
+  const seen: string[] = []
+  await page.route('**/api/rooms', (r) => r.fulfill({ json: { rooms, sidecar: true } }))
+  await page.route('**/messages*', (r) => r.fulfill({ json: [] }))
+  await page.route('**/seen', (r) => {
+    seen.push(r.request().url())
+    return r.fulfill({ status: 404 })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '添加并连接', exact: true }).click()
+  const rows = page.locator('nav .room')
+  const badge = (i: number) => rows.nth(i).locator('.roomBadge')
+  for (const [i, kind] of [
+    'working',
+    'question',
+    'delivery',
+    'working',
+    'error',
+    'unread',
+  ].entries()) {
+    await expect(badge(i)).toHaveAttribute('data-status', kind)
+  }
+  await expect(badge(1)).toHaveAccessibleName('有问题待回答')
+  await expect(badge(2)).toHaveAttribute('title', /发送超时/)
+  await expect(badge(4)).toHaveAttribute('title', /未启动/)
+  await expect(badge(6)).toHaveCount(0)
+  await page.locator('nav .archive').click()
+  await expect(rows.nth(7)).toBeVisible()
+  await expect(badge(7)).toHaveCount(0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(badge(0)).toHaveCSS('animation-name', 'none')
+  await page.getByRole('button', { name: '收起侧边栏' }).click()
+  await expect(page.locator('.sidebarExpandBtn .roomBadge')).toHaveAttribute(
+    'data-status',
+    'question',
+  )
+  await page.setViewportSize({ width: 390, height: 780 })
+  await expect(page.locator('.studioMenu .roomBadge')).toHaveAttribute('data-status', 'question')
+  await page.locator('.studioMenu').click()
+  await rows.nth(1).click()
+  await expect(page.locator('.studioMenu .roomBadge')).toHaveAttribute('data-status', 'delivery')
+  await page.locator('.studioMenu').click()
+  await rows.nth(5).click()
+  await expect.poll(() => seen.filter((s) => s.endsWith('/unread/seen')).length).toBe(1)
+  await page.locator('.studioMenu').click()
+  await expect(badge(5)).toHaveCount(0)
+  await rows.nth(5).click()
+  await expect(page.locator('main.chat .error')).toHaveCount(0)
+  expect(seen.filter((s) => s.endsWith('/unread/seen'))).toHaveLength(1)
+})
+
+test('自适应轮询用摘要，闲置放慢，后台停止，恢复与发信后加速', async ({ page }) => {
+  const room = {
+    id: 'r',
+    name: '测试',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 0,
+    last_seen_id: 0,
+    members: { codex: { id: 'c', project: 'p', title: '标题', path: '/work', state: 'idle' } },
+  }
+  const requests: string[] = []
+  await page.clock.install({ time: new Date('2026-12-28T10:00:00Z') })
+  await page.clock.pauseAt(new Date('2026-12-28T10:01:00Z'))
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'test', url: location.origin, key: '' }]),
+    )
+  })
+  await page.route(/\/api\/rooms(?:\?.*)?$/, (r) => {
+    const digest = room.members.codex.state === 'working' ? 'aa' : 'bb'
+    const last = new URL(r.request().url()).searchParams.get('digest') || ''
+    requests.push(last)
+    return r.fulfill({
+      json:
+        last === digest ? { unchanged: true, digest } : { rooms: [room], sidecar: true, digest },
+    })
+  })
+  await page.route('**/messages*', (r) =>
+    r.fulfill({
+      json:
+        r.request().method() === 'GET'
+          ? []
+          : { id: 1, from: 'user', to: 'codex', body: '发送', status: 'accepted', time: 1 },
+    }),
+  )
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '测试' })).toBeVisible()
+  async function advance(ms: number, count: number) {
+    await page.clock.runFor(ms)
+    await expect.poll(() => requests.length).toBe(count)
+    await page.waitForTimeout(40)
+    expect(requests).toHaveLength(count)
+  }
+  await advance(4499, 1)
+  await advance(1, 2)
+  expect(requests).toEqual(['', 'bb'])
+  await expect(page.getByRole('heading', { name: '测试' })).toBeVisible()
+  room.members.codex.state = 'working'
+  await advance(4500, 3)
+  await advance(1499, 3)
+  await advance(1, 4)
+  expect(requests.at(-1)).toBe('aa')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await advance(10000, 4)
+  room.members.codex.state = 'idle'
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => requests.length).toBe(5)
+  await expect(page.locator('.roomBadge')).toHaveCount(0)
+  await page.getByLabel('消息正文').fill('发送')
+  await page.getByLabel('消息正文').press('Enter')
+  await expect.poll(() => requests.length).toBe(6)
+  await advance(1500, 7)
+  await advance(1500, 8)
+  await advance(1500, 9)
+  await advance(1500, 10)
+  await advance(4499, 10)
+  await advance(1, 11)
+})
+
+test('独立浏览器经 Hub 转发已读，空闲摘要短路且同一消息只上报一次', async ({ browser }) => {
+  const root = 'http://127.0.0.1:22310'
+  const a = await browser.newPage({ locale: 'zh-CN' })
+  const b = await browser.newPage({ locale: 'zh-CN' })
+  const headers = { 'X-StudioWire': '1' }
+  let route = ''
+  try {
+    for (const [p, code] of [
+      [a, 'fixture-seen-a'],
+      [b, 'fixture-seen-b'],
+    ] as const) {
+      expect(
+        (
+          await p.request.post(root + '/hub/login', {
+            headers,
+            data: { email: 'demo@example.com', code },
+          })
+        ).ok(),
+      ).toBe(true)
+    }
+    const { nodes } = await (await a.request.get(root + '/hub/me')).json()
+    const base = root + '/hub/nodes/' + nodes[0].id + '/api/rooms'
+    const home = (await (await a.request.get(base)).json()).rooms[0].id
+    const result = await a.request.post(base, {
+      headers,
+      data: { name: '已读同步测试', members: { dsh: { project_id: nodes[0].name + '-proj-d' } } },
+    })
+    expect(result.status()).toBe(200)
+    route = base + '/' + (await result.json()).id
+    expect(
+      (
+        await a.request.post(route + '/messages', {
+          headers,
+          data: { to: 'dsh', key: 'seen-test', body: '[sim-preview:http://localhost:3010/]' },
+        })
+      ).ok(),
+    ).toBe(true)
+    await expect
+      .poll(
+        async () =>
+          (await (await a.request.get(base)).json()).rooms.find((r: any) => route.endsWith(r.id))
+            .last_incoming_id,
+      )
+      .toBeGreaterThan(0)
+    const receipts: number[] = []
+    a.on('request', (req) => {
+      if (req.url() === route + '/seen') receipts.push(req.postDataJSON().id)
+    })
+    const row = (p: typeof a) => p.locator('aside .room').filter({ hasText: '已读同步测试' })
+    for (const page of [a, b]) {
+      await page.goto(root + '/?node=' + nodes[0].id + '&room=' + home)
+      await expect(row(page).locator('.unreadDot')).toBeVisible()
+    }
+    const echo = b.waitForResponse(
+      async (res) => res.url().startsWith(base + '?digest=') && (await res.json()).unchanged,
+    )
+    await row(a).click()
+    await expect(row(a).locator('.unreadDot')).toHaveCount(0)
+    await expect(row(b).locator('.unreadDot')).toHaveCount(0, { timeout: 7500 })
+    const latest = (await (await b.request.get(base)).json()).rooms.find((r: any) =>
+      route.endsWith(r.id),
+    )
+    expect(latest.last_seen_id).toBe(latest.last_incoming_id)
+    await a.locator('aside .room').filter({ hasNotText: '已读同步测试' }).first().click()
+    await row(a).click()
+    const response = await echo
+    expect(await response.json()).toEqual({
+      unchanged: true,
+      digest: new URL(response.url()).searchParams.get('digest'),
+    })
+    expect(receipts).toEqual([latest.last_incoming_id])
+    await expect(row(b)).toBeVisible()
+  } finally {
+    if (route)
+      for (const action of ['archive', 'delete'])
+        await a.request.post(route + '/' + action, { headers, data: {} })
+    await a.close()
+    await b.close()
+  }
+})
+
+test('同一浏览器的标签页同步阅读进度，各自保留当前工作室', async ({ page, context }) => {
+  const rooms = ['计划', '讨论'].map((name, index) => ({
+    name,
+    id: 'r' + index,
+    archived: false,
+    revision: 1,
+    last_incoming_id: index,
+    last_seen_id: 0,
+    members: {
+      codex: { id: 'c' + index, project: 'demo', title: name, path: '/demo', state: 'idle' },
+    },
+  }))
+  await context.route('**/api/rooms', (r) => r.fulfill({ json: { rooms, sidecar: true } }))
+  await context.route('**/messages*', (r) => r.fulfill({ json: [] }))
+  await context.route('**/seen', (r) => r.fulfill({ status: 404 }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '添加并连接', exact: true }).click()
+  await expect(page.locator('nav .unreadDot')).toHaveCount(1)
+  const other = await context.newPage()
+  try {
+    await other.goto('/')
+    await other.locator('nav .room').last().click()
+    await expect(other.getByRole('heading', { name: '讨论' })).toBeVisible()
+    await expect(page.locator('nav .unreadDot')).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: '计划' })).toBeVisible()
+  } finally {
+    await other.close()
+  }
 })

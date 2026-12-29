@@ -26,6 +26,8 @@ import {
   Maximize2,
   Minimize2,
   Music,
+  Pin,
+  PinOff,
   RefreshCw,
 } from 'lucide-react'
 import {
@@ -38,6 +40,7 @@ import {
   type ArtifactTarget,
   type Backend,
   type Note,
+  type PinRequest,
   type Room,
 } from './shared'
 import {
@@ -56,6 +59,7 @@ import {
   type SelectionAnchor,
 } from './Comments'
 import { InlineArtifactImage, MediaContext } from './Media'
+import { artifactPinRequest } from './Pins'
 import {
   isLocalhostPreviewUrl,
   markdownUrlTransform,
@@ -411,6 +415,9 @@ export function ArtifactViewer({
   onToggleExpand,
   onBack,
   backTitle,
+  initialMode,
+  onModeChange,
+  onPinToggle,
 }: {
   request: ArtifactTarget
   backend: Backend
@@ -427,13 +434,16 @@ export function ArtifactViewer({
   onToggleExpand?: () => void
   onBack?: () => void
   backTitle?: string
+  initialMode?: 'preview' | 'source'
+  onModeChange?: (mode: 'preview' | 'source') => void
+  onPinToggle?: (request: PinRequest, unpinId?: number) => void
 }) {
   const cache = useContext(MediaContext)
   const [artifact, setArtifact] = useState<Artifact>()
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [retry, setRetry] = useState(0)
-  const [mode, setMode] = useState<'preview' | 'source'>('preview')
+  const [mode, setMode] = useState<'preview' | 'source'>(initialMode ?? 'preview')
   const [regionMode, setRegionMode] = useState(false)
   const [pick, setPick] = useState<DraftPick>()
   const [draft, setDraft] = useState<DraftPick>()
@@ -575,13 +585,15 @@ export function ArtifactViewer({
         } else if (nextArtifact.kind === 'html') {
           setPageTitle(extractHtmlTitle(nextArtifact.content))
         }
-        setMode(
+        const derivedMode: 'preview' | 'source' =
           request.line && (data.kind === 'text' || data.kind === 'markdown' || data.kind === 'html')
             ? 'source'
             : data.kind === 'text'
               ? 'source'
-              : 'preview',
-        )
+              : 'preview'
+        const nextMode = initialMode ?? derivedMode
+        setMode(nextMode)
+        if (nextMode !== initialMode) onModeChange?.(nextMode)
         setLoading(false)
       })
       .catch((e) => {
@@ -940,6 +952,7 @@ export function ArtifactViewer({
 
   function changeMode(next: 'preview' | 'source') {
     setMode(next)
+    onModeChange?.(next)
     setRegionMode(false)
     setPick(undefined)
     setDraft(undefined)
@@ -1714,6 +1727,32 @@ export function ArtifactViewer({
             ]
           : []
 
+  const existingPin = (room.pins || []).find(
+    (pin) =>
+      pin.target_type === 'artifact' &&
+      (pin.path === artifact?.path || pin.path === request.path),
+  )
+  const pinMenuItems: InspectorMenuItem[] = []
+  if (onPinToggle && !room.archived && artifact && artifact.kind !== 'unsupported') {
+    const requestForPin = artifactPinRequest(artifact, title, {
+      sender: request.sender,
+      messageId: request.messageId,
+      mediaId: request.mediaId,
+      line: request.line,
+      endLine: request.endLine,
+    })
+    pinMenuItems.push({
+      label: existingPin ? t('unpin') : t('pin'),
+      icon: existingPin ? (
+        <PinOff size={15} aria-hidden="true" />
+      ) : (
+        <Pin size={15} aria-hidden="true" />
+      ),
+      onClick: () => onPinToggle(requestForPin, existingPin?.id),
+    })
+  }
+  const allMenuItems = [...pinMenuItems, ...menuItems]
+
   const canSelectRegion =
     !readonly &&
     ((artifact?.kind === 'html' && mode === 'preview') ||
@@ -2292,7 +2331,7 @@ export function ArtifactViewer({
       infoOpen={infoOpen}
       onToggleInfo={() => setInfoOpen((v) => !v)}
       onCloseInfo={() => setInfoOpen(false)}
-      menuItems={menuItems}
+      menuItems={allMenuItems}
       reserveMenuSlot
       menuEnabled={!loading}
       onBack={

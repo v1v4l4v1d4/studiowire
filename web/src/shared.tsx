@@ -27,6 +27,8 @@ export type Session = {
   project: string
   state?: AgentState
   state_detail?: string
+  delivery_error?: boolean
+  delivery_detail?: string
 }
 export type Project = {
   existing_only?: boolean
@@ -54,8 +56,36 @@ export type Prompt = {
   blocking: boolean
   questions?: { title: string; custom: boolean; options?: {label: string; description?: string}[] }[]
 }
+export type PinKind = 'message' | 'web' | 'doc' | 'code' | 'image' | 'video' | 'audio'
+export type PinTargetType = 'message' | 'artifact'
+export type Pin = {
+  id: number
+  target_type: PinTargetType
+  message_id?: number
+  path?: string
+  kind: PinKind
+  sender?: Actor
+  media_id?: string
+  line?: number
+  end_line?: number
+  title: string
+  position: number
+  time: number
+}
+export type PinRequest = {
+  target_type: PinTargetType
+  message_id?: number
+  path?: string
+  kind?: PinKind
+  sender?: Actor
+  media_id?: string
+  line?: number
+  end_line?: number
+  title?: string
+}
 export type Room = {
   prompts?: Prompt[]
+  pins?: Pin[]
   id: string
   name: string
   members: Members
@@ -63,6 +93,7 @@ export type Room = {
   revision: number
   last_time?: number
   last_incoming_id?: number
+  last_seen_id?: number
 }
 export type DeliveryStatus = 'posted' | 'sending' | 'accepted' | 'queued' | 'failed' | 'unknown'
 export type Delivery = {
@@ -109,7 +140,7 @@ export type Message = {
   deliveries?: Delivery[]
   time: number
 }
-export type State = { rooms: Room[]; sidecar: boolean; binary_upload?: boolean }
+export type State = { digest?: string; rooms: Room[]; sidecar: boolean; binary_upload?: boolean }
 export type ArtifactKind =
   | 'markdown'
   | 'text'

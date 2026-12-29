@@ -1,12 +1,28 @@
 import { t, commentsLabel, locale } from './i18n'
-import { Fragment, useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import {
+  Fragment,
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { attachmentKind, Picture, uploadBody, type DraftImage } from './Media'
+import { normalizeSplitRatio, SplitResizer } from './SplitResizer'
 import { ManageMembers } from './ManageMembers'
 import { MessageBody, type LocalArtifactHref } from './MessageBody'
 import { NoteChip, NoteList, notesAt, Reader } from './Comments'
 import { Composer, type ComposerHandle, type MentionTarget } from './Composer'
 import { Questions } from './Questions'
 import { ArtifactViewer } from './Artifacts'
+import { PinDrawer, messagePinRequest } from './Pins'
+import {
+  loadWorkspace,
+  patchWorkspace,
+  type InspectorItem,
+  type ScrollPosition,
+} from './workspaceState'
 import {
   Archive,
   ArrowDown,
@@ -41,14 +57,11 @@ import {
   type ImageAttachment,
   type Message,
   type Note,
+  type Pin,
+  type PinRequest,
   type Room,
 } from './shared'
 
-const compact = window.matchMedia('(max-width: 760px), (max-height: 550px) and (pointer: coarse)')
-function watchLayout(change: () => void) {
-  compact.addEventListener('change', change)
-  return () => compact.removeEventListener('change', change)
-}
 const splitMedia = window.matchMedia('(min-width: 1100px) and (min-height: 560px)')
 function watchSplitLayout(change: () => void) {
   splitMedia.addEventListener('change', change)
@@ -56,10 +69,6 @@ function watchSplitLayout(change: () => void) {
 }
 
 export type MessageFilter = 'all' | 'mine'
-
-type InspectorItem =
-  | { kind: 'message'; id: number; ids?: number[] }
-  | { kind: 'artifact'; target: ArtifactTarget }
 
 function FullscreenButton({
   mobile,
@@ -540,6 +549,9 @@ export function Chat({
   refresh,
   sidecar,
   binaryUpload,
+  mobile,
+  sidebarButton,
+  reminder,
 }: {
   backend: Backend
   room: Room
@@ -547,17 +559,42 @@ export function Chat({
   openMenu: () => void
   onRoomUpdated: (room: Room) => void
   onRoomDeleted: (roomId: string) => void
-  refresh: () => void
+  refresh: (boost?: boolean) => void
   sidecar: boolean
   binaryUpload: boolean
+  mobile: boolean
+  sidebarButton: ReactNode
+  reminder: ReactNode
 }) {
   const present = roomAgents(room)
-  const [filter, setFilter] = useState<MessageFilter>('all')
+  const [initialWorkspace] = useState(() => loadWorkspace(backend.id, room.id))
+  const [filter, setFilter] = useState<MessageFilter>(
+    initialWorkspace?.filter === 'mine' ? 'mine' : 'all',
+  )
   const [filterOpen, setFilterOpen] = useState(false)
   const [preview, setPreview] = useState<ImageAttachment | null>(null)
   const openPreview = setPreview
-  const [inspectorStack, setInspectorStack] = useState<InspectorItem[]>([])
-  const [inspectorExpanded, setInspectorExpanded] = useState(false)
+  const [inspectorStack, setInspectorStack] = useState<InspectorItem[]>(() => {
+    const saved = initialWorkspace?.inspectorStack
+    if (!Array.isArray(saved)) return []
+    return saved
+      .filter((item) =>
+        item?.kind === 'message'
+          ? typeof item.id === 'number'
+          : item?.kind === 'artifact' && !!item.target && typeof item.target.path === 'string',
+      )
+      .map((item) =>
+        item.kind === 'message'
+          ? { kind: 'message', id: item.id, ...(item.mode ? { mode: item.mode } : {}) }
+          : item,
+      )
+  })
+  const [inspectorExpanded, setInspectorExpanded] = useState(
+    initialWorkspace?.inspectorExpanded === true,
+  )
+  const [splitRatio, setSplitRatio] = useState(() =>
+    normalizeSplitRatio(initialWorkspace?.splitRatio),
+  )
   const [posting, setPosting] = useState(false)
   const [pending, setPending] = useState<Message>()
   const [error, setError] = useState('')
@@ -574,14 +611,20 @@ export function Chat({
   const [savingTitle, setSavingTitle] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [activeToolsId, setActiveToolsId] = useState<number | null>(null)
-  const [queued, setQueued] = useState<Note[]>([])
+  const [queued, setQueued] = useState<Note[]>(() =>
+    Array.isArray(initialWorkspace?.queued)
+      ? initialWorkspace!.queued.filter((note) => note && typeof note.id === 'number')
+      : [],
+  )
+  const [pinnedMessages, setPinnedMessages] = useState<Record<number, Message>>({})
+  const pinnedRequests = useRef<Map<number, Promise<Message | undefined>>>(new Map())
   const [review, setReview] = useState<Note[] | 'draft'>()
   const activeInspector = inspectorStack.at(-1)
   const previousInspector =
     inspectorStack.length > 1 ? inspectorStack[inspectorStack.length - 2] : undefined
   const reader =
     activeInspector?.kind === 'message'
-      ? messages.find((m) => m.id === activeInspector.id)
+      ? messages.find((m) => m.id === activeInspector.id) ?? pinnedMessages[activeInspector.id]
       : undefined
   const artifact = activeInspector?.kind === 'artifact' ? activeInspector.target : undefined
   const queue = (note: Note) =>
@@ -594,7 +637,7 @@ export function Chat({
   function inspectorTitle(item?: InspectorItem): string | undefined {
     if (!item) return undefined
     if (item.kind === 'message') {
-      const found = messages.find((x) => x.id === item.id)
+      const found = messages.find((x) => x.id === item.id) ?? pinnedMessages[item.id]
       return found ? label[found.from] + ' · ' + t('message_number', found.id) : t('details')
     }
     return item.target.nameHint || item.target.path.split(/[\\/]/).pop() || item.target.path
@@ -647,6 +690,16 @@ export function Chat({
     setInspectorStack([])
     setInspectorExpanded(false)
   }
+  function updateActiveInspectorMode(mode: 'preview' | 'source') {
+    setInspectorStack((prev) => {
+      if (!prev.length) return prev
+      const top = prev[prev.length - 1]
+      if (top.mode === mode) return prev
+      const next = prev.slice()
+      next[next.length - 1] = { ...top, mode }
+      return next
+    })
+  }
   const [older, setOlder] = useState(false)
   const [loading, setLoading] = useState(false)
   const [jump, setJump] = useState(false)
@@ -658,9 +711,18 @@ export function Chat({
   const titleInputRef = useRef<HTMLInputElement>(null)
   const committingTitleRef = useRef(false)
   const composerRef = useRef<ComposerHandle>(null)
-  const sticky = useRef(true)
+  const sticky = useRef(initialWorkspace?.scroll?.stickyBottom ?? true)
   const pinnedTop = useRef(0)
   const preserve = useRef(0)
+  const restoreScrollRef = useRef<number | null>(
+    initialWorkspace?.scroll && !initialWorkspace.scroll.stickyBottom
+      ? Math.max(0, initialWorkspace.scroll.scrollTop)
+      : null,
+  )
+  const scrollPosRef = useRef<ScrollPosition>(
+    initialWorkspace?.scroll ?? { stickyBottom: sticky.current, scrollTop: 0 },
+  )
+  const scrollSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const request = useRef({
     key: '',
     body: '',
@@ -668,9 +730,127 @@ export function Chat({
     images: [] as DraftImage[],
     notes: '',
   })
-  const mobile = useSyncExternalStore(watchLayout, () => compact.matches)
   const wideSplit = useSyncExternalStore(watchSplitLayout, () => splitMedia.matches)
   const endpoint = 'rooms/' + room.id
+  const paneOpen = Boolean(
+    wideSplit &&
+      !inspectorExpanded &&
+      ((reader && activeInspector?.kind === 'message') || artifact),
+  )
+
+  useEffect(() => {
+    patchWorkspace(backend.id, room.id, { filter })
+  }, [filter, backend.id, room.id])
+
+  useEffect(() => {
+    patchWorkspace(backend.id, room.id, { queued })
+  }, [queued, backend.id, room.id])
+
+  useEffect(() => {
+    patchWorkspace(backend.id, room.id, { inspectorStack, inspectorExpanded })
+  }, [inspectorStack, inspectorExpanded, backend.id, room.id])
+
+  function resizeSplit(ratio: number) {
+    setSplitRatio(ratio)
+    patchWorkspace(backend.id, room.id, { splitRatio: ratio })
+  }
+
+  useEffect(() => {
+    const top = inspectorStack.at(-1)
+    if (
+      top?.kind === 'message' &&
+      loaded &&
+      !messages.some((m) => m.id === top.id) &&
+      !pinnedMessages[top.id]
+    ) {
+      void fetchPinnedMessage(top.id)
+    }
+  }, [inspectorStack, messages, pinnedMessages, loaded])
+
+  function persistScrollNow() {
+    if (scrollSaveTimer.current) {
+      clearTimeout(scrollSaveTimer.current)
+      scrollSaveTimer.current = null
+    }
+    patchWorkspace(backend.id, room.id, { scroll: scrollPosRef.current })
+  }
+
+  function scheduleScrollPersist() {
+    if (scrollSaveTimer.current) clearTimeout(scrollSaveTimer.current)
+    scrollSaveTimer.current = setTimeout(() => {
+      scrollSaveTimer.current = null
+      patchWorkspace(backend.id, room.id, { scroll: scrollPosRef.current })
+    }, 150)
+  }
+
+  useEffect(() => {
+    const flush = () => persistScrollNow()
+    window.addEventListener('pagehide', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      persistScrollNow()
+    }
+  }, [backend.id, room.id])
+
+  async function fetchPinnedMessage(id: number): Promise<Message | undefined> {
+    const existing = messages.find((m) => m.id === id) ?? pinnedMessages[id]
+    if (existing) return existing
+    const pendingRequest = pinnedRequests.current.get(id)
+    if (pendingRequest) return pendingRequest
+    const request = api<Message[]>(backend, `${endpoint}/messages?before=${id + 1}`)
+      .then((page) => {
+        const found = page.find((m) => m.id === id)
+        if (found) setPinnedMessages((old) => ({ ...old, [id]: found }))
+        return found
+      })
+      .catch((e) => {
+        setError((e as Error).message)
+        return undefined
+      })
+      .finally(() => {
+        pinnedRequests.current.delete(id)
+      })
+    pinnedRequests.current.set(id, request)
+    return request
+  }
+
+  async function openPin(pin: Pin) {
+    if (pin.target_type === 'message' && typeof pin.message_id === 'number') {
+      const found = await fetchPinnedMessage(pin.message_id)
+      if (!found) return
+      setInspectorStack([{ kind: 'message', id: pin.message_id }])
+      return
+    }
+    if (pin.target_type === 'artifact') {
+      const path = pin.path || (pin.media_id ? 'media/' + pin.media_id : '')
+      if (!path) return
+      setInspectorStack([
+        {
+          kind: 'artifact',
+          target: {
+            path,
+            line: pin.line,
+            endLine: pin.end_line,
+            sender: pin.sender,
+            messageId: pin.message_id,
+            mediaId: pin.media_id,
+            nameHint: pin.title,
+          },
+        },
+      ])
+    }
+  }
+
+  async function togglePin(request: PinRequest, unpinId?: number) {
+    try {
+      const updated = unpinId
+        ? await api<Room>(backend, `${endpoint}/pins/delete`, { id: unpinId })
+        : await api<Room>(backend, `${endpoint}/pins`, request)
+      onRoomUpdated(updated)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
 
   function mentionAgent(a: Agent) {
     setError('')
@@ -751,6 +931,8 @@ export function Chat({
     el.scrollTop = el.scrollHeight
     pinnedTop.current = el.scrollTop
     sticky.current = true
+    scrollPosRef.current = { stickyBottom: true, scrollTop: el.scrollTop }
+    scheduleScrollPersist()
     setJump(false)
   }
 
@@ -783,7 +965,13 @@ export function Chat({
     let active = true
     let timer: ReturnType<typeof setTimeout>
     const query = filter === 'mine' ? '?filter=mine' : ''
+    let pending = false
     async function sync() {
+      if (document.hidden) {
+        pending = true
+        return
+      }
+      pending = false
       try {
         const page = await api<Message[]>(backend, endpoint + '/messages' + query)
         if (!active) return
@@ -803,8 +991,13 @@ export function Chat({
         }
       }
     }
+    function resume() {
+      if (pending && !document.hidden) void sync()
+    }
+    document.addEventListener('visibilitychange', resume)
     void sync()
     return () => {
+      document.removeEventListener('visibilitychange', resume)
       active = false
       clearTimeout(timer)
     }
@@ -817,6 +1010,8 @@ export function Chat({
       if (sticky.current && el.scrollTop === pinnedTop.current) return
       sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 52
       pinnedTop.current = el.scrollTop
+      scrollPosRef.current = { stickyBottom: sticky.current, scrollTop: el.scrollTop }
+      scheduleScrollPersist()
       setJump(!sticky.current)
     }
     const resize = () => {
@@ -857,10 +1052,22 @@ export function Chat({
   }
 
   useLayoutEffect(() => {
-    if (preserve.current) {
-      const el = scroller()
+    const el = scroller()
+    if (restoreScrollRef.current !== null && messages.length > 0) {
+      const target = restoreScrollRef.current
+      restoreScrollRef.current = null
+      sticky.current = false
+      pinnedTop.current = target
+      el.scrollTop = target
+      scrollPosRef.current = { stickyBottom: false, scrollTop: el.scrollTop }
+      setJump(el.scrollHeight - el.scrollTop - el.clientHeight >= 52)
+      scheduleScrollPersist()
+    } else if (preserve.current) {
       el.scrollTop = el.scrollHeight - preserve.current
       preserve.current = 0
+      pinnedTop.current = el.scrollTop
+      scrollPosRef.current = { stickyBottom: sticky.current, scrollTop: el.scrollTop }
+      scheduleScrollPersist()
     } else if (sticky.current) bottom()
   }, [messages, pending])
 
@@ -928,7 +1135,7 @@ export function Chat({
         old.some((x) => x.id === m.id) ? old.map((x) => (x.id === m.id ? m : x)) : [...old, m],
       )
       bottom()
-      refresh()
+      refresh(true)
     } catch (e) {
       setPending(undefined)
       composerRef.current?.restore(body, effectiveTo, draftImages)
@@ -979,6 +1186,10 @@ export function Chat({
         m.time >= pending.time - 5000,
     )
   const visibleMessages = showPending ? [...filteredMessages, pending] : filteredMessages
+  const pins = room.pins || []
+  const activeMessagePin = reader
+    ? pins.find((pin) => pin.target_type === 'message' && pin.message_id === reader.id)
+    : undefined
 
   const managerActions = !room.archived ? (
     confirm ? (
@@ -1018,10 +1229,9 @@ export function Chat({
     <>
       <main className="chat">
       <header className="title">
+        {sidebarButton}
         <button aria-label={t('studio_menu')} className="icon mobile studioMenu" onClick={openMenu}>
-          {rooms.some(r => r.id !== room.id && r.prompts?.some(p => p.blocking)) && (
-            <span className="waitingDot" title={t('question_wait')} />
-          )}
+          {reminder}
           <Menu />
         </button>
         {editingTitle ? (
@@ -1148,6 +1358,13 @@ export function Chat({
         </div>
       </header>
       <div className="timeline">
+        <PinDrawer
+          backendId={backend.id}
+          roomId={room.id}
+          pins={pins}
+          activeInspector={activeInspector}
+          onOpen={(pin) => void openPin(pin)}
+        />
         <div className="feed" ref={feed}>
           <div className="stream">
             {older && (
@@ -1265,7 +1482,7 @@ export function Chat({
           </div>
         ) : (
           <div className="bottom">
-            <Questions backend={backend} room={room} refresh={refresh} />
+            <Questions backend={backend} room={room} refresh={() => refresh(true)} />
             <Composer
               ref={composerRef}
               backendId={backend.id}
@@ -1278,6 +1495,11 @@ export function Chat({
                   <NoteChip draft notes={queued} open={() => setReview('draft')} />
                 ) : null
               }
+              hasQueuedComments={queued.length > 0}
+              onClearQueued={() => {
+                setQueued([])
+                setReview(undefined)
+              }}
               onError={setError}
               onPreview={openPreview}
               onSend={(body, to, imgs, explicitSingle) => void send(body, to, imgs, explicitSingle)}
@@ -1319,12 +1541,19 @@ export function Chat({
               onRoomUpdated(updated)
               refresh()
             }}
+            onPinsUpdated={(updated) => onRoomUpdated(updated)}
+            onOpenPin={(pin) => {
+              setManageDirty(false)
+              setInfo(false)
+              void openPin(pin)
+            }}
             footerLeading={managerActions}
           />
           {infoError && <p role="alert">{infoError}</p>}
         </Modal>
       )}
       </main>
+      {paneOpen && <SplitResizer ratio={splitRatio} onChange={resizeSplit} />}
       {reader && activeInspector?.kind === 'message' && (
         <Reader
           key={`reader-${inspectorStack.length}-${reader.id}-${wideSplit && !inspectorExpanded ? 'pane' : 'modal'}`}
@@ -1342,6 +1571,14 @@ export function Chat({
           onToggleExpand={wideSplit ? () => setInspectorExpanded((v) => !v) : undefined}
           onBack={inspectorStack.length > 1 ? popInspector : undefined}
           backTitle={inspectorTitle(previousInspector)}
+          pinned={Boolean(activeMessagePin)}
+          onTogglePin={
+            !room.archived && reader.id > 0
+              ? () => void togglePin(messagePinRequest(reader), activeMessagePin?.id)
+              : undefined
+          }
+          initialMode={activeInspector.mode}
+          onModeChange={updateActiveInspectorMode}
           onOpenArtifact={(target) => pushArtifact(target, reader.from, reader.id)}
           update={(comments) => {
             setMessages((old) => old.map((m) => (m.id === reader.id ? { ...m, comments } : m)))
@@ -1383,6 +1620,11 @@ export function Chat({
           onToggleExpand={wideSplit ? () => setInspectorExpanded((v) => !v) : undefined}
           onBack={inspectorStack.length > 1 ? popInspector : undefined}
           backTitle={inspectorTitle(previousInspector)}
+          initialMode={
+            activeInspector?.kind === 'artifact' ? activeInspector.mode : undefined
+          }
+          onModeChange={updateActiveInspectorMode}
+          onPinToggle={(request, unpinId) => void togglePin(request, unpinId)}
           onClose={closeInspector}
           onChanged={refresh}
           onNavigate={(next) =>

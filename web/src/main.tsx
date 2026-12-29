@@ -1,11 +1,13 @@
 import { t, locale } from './i18n'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Archive,
   ArrowUpRight,
   ChevronDown,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Trash2,
   Waypoints,
@@ -24,6 +26,8 @@ import {
   type State,
 } from './shared'
 import {
+  BACKENDS_KEY,
+  SEEN_KEY,
   BackendModal,
   BackendSetup,
   BackendSwitcher,
@@ -40,16 +44,40 @@ import {
   type SeenMap,
 } from './Backends'
 import { Chat } from './Chat'
+import { highestStatus, RoomBadge, roomStatus, working } from './RoomStatus'
 import { ImageCache, MediaContext } from './Media'
 import { Create } from './Create'
 import './style.css'
 import { HubRoot, HubDashboard, NodeDialog, SwitchNode, type Cloud } from './Hub'
+import { clearBackendWorkspace, clearWorkspace } from './workspaceState'
 
 document.documentElement.lang = locale
 document.title = t('document_title')
 
 const docsHref =
   locale === 'zh-CN' ? 'https://sophist.dev/docs/?lang=zh' : 'https://sophist.dev/docs/?lang=en'
+
+const LAYOUT_KEY = 'studiowire.layout.v1'
+const compactLayoutQuery = window.matchMedia(
+  '(max-width: 760px), (max-height: 550px) and (pointer: coarse)',
+)
+function watchCompactLayout(change: () => void) {
+  compactLayoutQuery.addEventListener('change', change)
+  return () => compactLayoutQuery.removeEventListener('change', change)
+}
+function loadLayout(): { sidebarCollapsed?: boolean } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}')
+    return raw && typeof raw === 'object' ? raw : {}
+  } catch {
+    return {}
+  }
+}
+function saveLayout(patch: { sidebarCollapsed: boolean }) {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ ...loadLayout(), ...patch }))
+  } catch {}
+}
 
 type NodeView = {
   backendId: string
@@ -86,6 +114,11 @@ function App({ cloud }: { cloud?: Cloud }) {
   const [deleteTarget, setDeleteTarget] = useState<Room | null>(null)
   const [deletingRoom, setDeletingRoom] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  const [sidebarCollapsedSetting, setSidebarCollapsedSetting] = useState(
+    () => loadLayout().sidebarCollapsed === true,
+  )
+  const compactLayout = useSyncExternalStore(watchCompactLayout, () => compactLayoutQuery.matches)
+  const sidebarCollapsed = sidebarCollapsedSetting && !compactLayout
   const seq = useRef(0)
 
   const active = backends.find((b) => b.id === activeId) || backends[0]
@@ -108,6 +141,30 @@ function App({ cloud }: { cloud?: Cloud }) {
   const current = dashboard
     ? undefined
     : rooms.find((r) => r.id === selected) || rooms.find((r) => !r.archived)
+  const nodeSeen = active ? seenMap[active.id] : undefined
+  const badges = new Map(rooms.map((r) => [r.id, roomStatus(r, nodeSeen?.[r.id])]))
+  const otherStatus = highestStatus(
+    rooms.filter((r) => r.id !== current?.id).map((r) => badges.get(r.id)),
+  )
+  const reminder = <RoomBadge status={otherStatus} corner />
+  const sidebarButton = sidebarCollapsed && (
+    <button
+      type="button"
+      className="icon sidebarExpandBtn"
+      aria-label={t('expand_sidebar')}
+      aria-description={otherStatus?.title}
+      title={t('expand_sidebar')}
+      onClick={() => setSidebarCollapsed(false)}
+    >
+      <PanelLeftOpen size={19} aria-hidden="true" />
+      {reminder}
+    </button>
+  )
+
+  function setSidebarCollapsed(collapsed: boolean) {
+    setSidebarCollapsedSetting(collapsed)
+    saveLayout({ sidebarCollapsed: collapsed })
+  }
 
   const activeRef = useRef(active)
   activeRef.current = active
@@ -116,7 +173,7 @@ function App({ cloud }: { cloud?: Cloud }) {
     setSeenMap((prev) => {
       if (prev[backendId]) return prev
       const base: Record<string, number> = {}
-      for (const r of list) base[r.id] = r.last_incoming_id || 0
+      for (const r of list) if (r.last_seen_id == null) base[r.id] = r.last_incoming_id || 0
       const next = { ...prev, [backendId]: base }
       saveSeenMap(next)
       return next
@@ -137,20 +194,70 @@ function App({ cloud }: { cloud?: Cloud }) {
     })
   }
 
-  async function refresh() {
-    const target = activeRef.current
-    if (!target) return false
-    const n = ++seq.current
-    try {
-      const data = await api<State>(target, 'rooms')
-      if (n === seq.current && activeRef.current?.id === target.id) {
-        ensureBaselineSeen(target.id, data.rooms)
-        setView({ backendId: target.id, state: data })
-        return true
-      }
-    } catch (e) {
-      if (n === seq.current && activeRef.current?.id === target.id) {
+  const pollNow = useRef<(boost: boolean) => void>(() => {})
+  function refresh(boost = false) {
+    pollNow.current(boost)
+  }
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      // Synchronize read positions without changing which studio another tab is viewing.
+      if (event.key === SEEN_KEY || event.key === null) setSeenMap(loadSeenMap())
+      if (cloud || (event.key !== BACKENDS_KEY && event.key !== null)) return
+      const fresh = loadBackends()
+      setBackends(fresh)
+      setActiveId((prev) => (fresh.some((b) => b.id === prev) ? prev : loadActiveId(fresh)))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [!!cloud])
+
+  useEffect(() => {
+    if (!active) return
+    const target = active
+    let timer: number | undefined
+    let snapshot: State | undefined
+    let fastUntil = 0
+    let request: AbortController | undefined
+    let disposed = false
+
+    // Only reuse a digest with its matching snapshot, scoped to this node and credentials.
+    async function poll(boost = false) {
+      clearTimeout(timer)
+      request?.abort()
+      if (boost) fastUntil = Date.now() + 6000
+      if (disposed || document.hidden) return
+      const n = ++seq.current
+      const controller = new AbortController()
+      request = controller
+      const valid = () =>
+        !controller.signal.aborted && n === seq.current && activeRef.current?.id === target.id
+      try {
+        const path = snapshot?.digest
+          ? 'rooms?digest=' + encodeURIComponent(snapshot.digest)
+          : 'rooms'
+        const data = await api<State | { unchanged: true; digest: string }>(
+          target,
+          path,
+          undefined,
+          controller.signal,
+        )
+        if (!valid()) return
+        if ('unchanged' in data) {
+          if (!snapshot || data.digest !== snapshot.digest) {
+            snapshot = undefined
+            throw new Error(t('invalid_response'))
+          }
+          setView((old) => (old?.failed ? { backendId: target.id, state: snapshot } : old))
+        } else {
+          snapshot = data
+          ensureBaselineSeen(target.id, data.rooms)
+          setView({ backendId: target.id, state: data })
+        }
+      } catch (e) {
+        if (!valid()) return
         if (e instanceof ApiError && e.status === 401) {
+          snapshot = undefined
           if (cloud) void cloud.reload()
           setView({ backendId: target.id, authError: e.message })
         } else {
@@ -160,43 +267,22 @@ function App({ cloud }: { cloud?: Cloud }) {
             failed: true,
           }))
         }
-      }
-    }
-    return false
-  }
-
-  useEffect(() => {
-    if (cloud) return
-    const onStorage = () => {
-      const fresh = loadBackends()
-      setBackends(fresh)
-      setActiveId((prev) => (fresh.some((b) => b.id === prev) ? prev : loadActiveId(fresh)))
-      setRoomMap(loadRoomMap())
-      setSeenMap(loadSeenMap())
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-
-  useEffect(() => {
-    if (!active) return
-    // A slow mobile round trip must finish before another poll supersedes it.
-    let polling = false
-    const poll = async () => {
-      if (polling || document.hidden) return
-      polling = true
-      try {
-        await refresh()
       } finally {
-        polling = false
+        if (!controller.signal.aborted && !disposed && !document.hidden) {
+          const fast = Date.now() < fastUntil || snapshot?.rooms.some(working)
+          timer = window.setTimeout(() => void poll(), fast ? 1500 : 4500)
+        }
       }
     }
-    void poll()
-    const timer = setInterval(poll, 1500)
-    document.addEventListener('visibilitychange', poll)
+    const visible = () => void poll()
+    pollNow.current = poll
+    visible()
+    document.addEventListener('visibilitychange', visible)
     return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', poll)
+      disposed = true
+      clearTimeout(timer)
+      request?.abort()
+      document.removeEventListener('visibilitychange', visible)
     }
   }, [active?.id, active?.url, active?.key])
 
@@ -212,11 +298,40 @@ function App({ cloud }: { cloud?: Cloud }) {
     if (current?.archived) toggleArchive(true)
   }, [current?.id, current?.archived])
 
+  const reported = useRef(new Map<string, number>())
   useEffect(() => {
-    if (active && current && !document.hidden) {
-      markRoomSeen(active.id, current)
+    if (!active || !current || current.archived || offline || (compactLayout && menu)) return
+    const target = active
+    const room = current
+    const incoming = room.last_incoming_id || 0
+    const acknowledge = () => {
+      if (document.hidden || !incoming || incoming <= (room.last_seen_id || 0)) return
+      markRoomSeen(target.id, room)
+      // Older nodes have no cursor. An older Hub may reject /seen while
+      // forwarding newer snapshots, so keep the local receipt either way.
+      if (room.last_seen_id == null) return
+      const key = target.id + '/' + room.id
+      if ((reported.current.get(key) || 0) >= incoming) return
+      reported.current.set(key, incoming)
+      void api(target, 'rooms/' + encodeURIComponent(room.id) + '/seen', { id: incoming }).catch(
+        () => {},
+      )
     }
-  }, [active?.id, current?.id, current?.last_incoming_id])
+    acknowledge()
+    document.addEventListener('visibilitychange', acknowledge)
+    return () => document.removeEventListener('visibilitychange', acknowledge)
+  }, [
+    active?.id,
+    active?.url,
+    active?.key,
+    current?.id,
+    current?.archived,
+    current?.last_incoming_id,
+    current?.last_seen_id,
+    offline,
+    compactLayout,
+    menu,
+  ])
 
   function upsertBackend(saved: Backend, initial: State, activate = true) {
     const exists = backends.some((b) => b.id === saved.id)
@@ -256,6 +371,8 @@ function App({ cloud }: { cloud?: Cloud }) {
     saveRoomMap(nextRooms)
     setRoomMap(nextRooms)
     clearBackendStickyMentions(id)
+    clearBackendWorkspace(id)
+    window.setTimeout(() => clearBackendWorkspace(id), 0)
     setSeenMap((prev) => {
       const nextSeen = { ...prev }
       delete nextSeen[id]
@@ -286,9 +403,30 @@ function App({ cloud }: { cloud?: Cloud }) {
     const next = { ...roomMap, [active.id]: r.id }
     saveRoomMap(next)
     setRoomMap(next)
-    markRoomSeen(active.id, r)
     setMenu(false)
     if (r.archived) toggleArchive(true)
+  }
+
+  function mergeLiveRoom(prev: Room, next: Room): Room {
+    if (prev.revision > next.revision) return prev
+    const mergedMembers = { ...next.members }
+    for (const [k, m] of Object.entries(mergedMembers)) {
+      const oldMember = prev.members?.[k as keyof typeof prev.members]
+      if (m && oldMember && m.id === oldMember.id && !m.state && oldMember.state) {
+        mergedMembers[k as keyof typeof mergedMembers] = {
+          ...m,
+          state: oldMember.state,
+          state_detail: m.state_detail || oldMember.state_detail,
+          delivery_error: oldMember.delivery_error,
+          delivery_detail: oldMember.delivery_detail,
+        }
+      }
+    }
+    return {
+      ...next,
+      members: mergedMembers,
+      prompts: next.prompts ?? prev.prompts,
+    }
   }
 
   function applyRoom(r: Room) {
@@ -300,7 +438,9 @@ function App({ cloud }: { cloud?: Cloud }) {
       return {
         backendId: targetId,
         state: {
-          rooms: exists ? prevRooms.map((x) => (x.id === r.id ? r : x)) : [r, ...prevRooms],
+          rooms: exists
+            ? prevRooms.map((x) => (x.id === r.id ? mergeLiveRoom(x, r) : x))
+            : [r, ...prevRooms],
           sidecar: old?.backendId === targetId ? !!old.state?.sidecar : false,
           binary_upload: old?.backendId === targetId && !!old.state?.binary_upload,
         },
@@ -314,6 +454,8 @@ function App({ cloud }: { cloud?: Cloud }) {
     const nextRooms = rooms.filter((x) => x.id !== roomId)
     const fallback = nextRooms.find((x) => !x.archived) || nextRooms[0]
     setStickyMention(targetId, roomId, null)
+    clearWorkspace(targetId, roomId)
+    window.setTimeout(() => clearWorkspace(targetId, roomId), 0)
     setRoomMap((prev) => {
       if (
         prev[targetId] &&
@@ -376,12 +518,6 @@ function App({ cloud }: { cloud?: Cloud }) {
     const present = roomAgents(r)
     const subtitle = roomSubtitle(r)
     const showProject = dashboard || subtitle.trim().toLowerCase() !== r.name.trim().toLowerCase()
-    const nodeSeen = active ? seenMap[active.id] : undefined
-    const unread =
-      !r.archived &&
-      r.id !== current?.id &&
-      nodeSeen !== undefined &&
-      (r.last_incoming_id || 0) > (nodeSeen[r.id] ?? 0)
     const btn = (
       <button
         key={r.archived ? undefined : r.id}
@@ -399,9 +535,7 @@ function App({ cloud }: { cloud?: Cloud }) {
           <b>{r.name}</b>
           {showProject && <small>{subtitle}</small>}
         </span>
-        {r.prompts?.some(p => p.blocking) ? (
-          <span className="unreadDot needsAnswer" aria-label={t('question_wait')} title={t('question_wait')} />
-        ) : (unread || !!r.prompts?.length) && <span className="unreadDot" aria-label={t('unread')} title={t('has_unread')} />}
+        <RoomBadge status={badges.get(r.id)} />
       </button>
     )
     if (!r.archived) return btn
@@ -467,7 +601,7 @@ function App({ cloud }: { cloud?: Cloud }) {
           {roomList}
         </HubDashboard>
       ) : (
-        <div className="desk">
+        <div className={'desk' + (sidebarCollapsed ? ' sidebarCollapsed' : '')}>
           {menu && (
             <button
               className="scrim mobile"
@@ -479,6 +613,15 @@ function App({ cloud }: { cloud?: Cloud }) {
             <div className="brand">
               <Mark />
               StudioWire
+              <button
+                type="button"
+                className="icon collapseSidebarBtn"
+                aria-label={t('collapse_sidebar')}
+                title={t('collapse_sidebar')}
+                onClick={() => setSidebarCollapsed(true)}
+              >
+                <PanelLeftClose size={18} aria-hidden="true" />
+              </button>
               <button
                 className="icon mobile"
                 aria-label={t('close_studios')}
@@ -516,12 +659,15 @@ function App({ cloud }: { cloud?: Cloud }) {
                     }}
                   />
                 )}
-                {state && !offline && !state.sidecar && (!current || !!current.members.antigravity?.id) && (
-                  <span title={t('agy_offline_hint')} className="sidecarTag off">
-                    <Waypoints size={15} />
-                    {t('agy_offline')}
-                  </span>
-                )}
+                {state &&
+                  !offline &&
+                  !state.sidecar &&
+                  (!current || !!current.members.antigravity?.id) && (
+                    <span title={t('agy_offline_hint')} className="sidecarTag off">
+                      <Waypoints size={15} />
+                      {t('agy_offline')}
+                    </span>
+                  )}
               </div>
               <a
                 className="sideDocsLink"
@@ -548,15 +694,20 @@ function App({ cloud }: { cloud?: Cloud }) {
                 onRoomDeleted={handleRoomDeleted}
                 refresh={refresh}
                 sidecar={!!state?.sidecar}
+                mobile={compactLayout}
+                sidebarButton={sidebarButton}
+                reminder={reminder}
               />
             </MediaContext.Provider>
           ) : (
             <main className="blank">
+              {sidebarButton}
               <button
                 aria-label={t('studio_menu')}
-                className="icon mobile"
+                className="icon mobile studioMenu"
                 onClick={() => setMenu(true)}
               >
+                {reminder}
                 <Menu />
               </button>
               <div className="welcome">

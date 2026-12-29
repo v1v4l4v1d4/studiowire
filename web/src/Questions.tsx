@@ -13,6 +13,7 @@ import {
 import { api, ApiError, Avatar, type Backend, type Prompt, type Room } from './shared'
 import { t } from './i18n'
 import './questions.css'
+import { loadQuestionDrafts, saveQuestionDrafts } from './workspaceState'
 
 function title(p: Prompt) {
   if (p.kind === 'approval') return t('question_approval')
@@ -35,7 +36,9 @@ export function Questions({
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<string[]>([])
   const [error, setError] = useState('')
-  const [drafts, setDrafts] = useState<Record<string, Pick[]>>({})
+  const [drafts, setDrafts] = useState<Record<string, Pick[]>>(
+    () => loadQuestionDrafts(backend.id, room.id) as Record<string, Pick[]>,
+  )
   const start = useRef(0)
   const forms = (room.prompts || []).filter((f) => !done.includes(f.id))
   const selected = forms.find((x) => x.id === open?.id)
@@ -54,11 +57,12 @@ export function Questions({
     const ids = new Set(room.prompts?.map((p) => p.id))
     setDone((prev) => (prev.every((id) => ids.has(id)) ? prev : prev.filter((id) => ids.has(id))))
     if (open) ids.add(open.id)
-    setDrafts((old) =>
-      Object.keys(old).every((k) => ids.has(k))
-        ? old
-        : Object.fromEntries(Object.entries(old).filter(([k]) => ids.has(k))),
-    )
+    setDrafts((old) => {
+      if (Object.keys(old).every((k) => ids.has(k))) return old
+      const next = Object.fromEntries(Object.entries(old).filter(([k]) => ids.has(k)))
+      saveQuestionDrafts(backend.id, room.id, next)
+      return next
+    })
   }, [room.prompts, open])
   if (!form) return null
   const questions = form.questions || []
@@ -77,7 +81,18 @@ export function Questions({
   function change(i: number, patch: Partial<Pick>) {
     const next = picks.slice()
     next[i] = { ...next[i], ...patch }
-    setDrafts({ ...drafts, [form.id]: next })
+    const updated = { ...drafts, [form.id]: next }
+    setDrafts(updated)
+    saveQuestionDrafts(backend.id, room.id, updated)
+  }
+  function clearPromptDraft(id: string) {
+    setDrafts((old) => {
+      if (!(id in old)) return old
+      const next = { ...old }
+      delete next[id]
+      saveQuestionDrafts(backend.id, room.id, next)
+      return next
+    })
   }
   async function submit(dismiss = false) {
     if (closed || busy || readonly) return
@@ -89,9 +104,13 @@ export function Questions({
         ...(dismiss ? { dismiss: true } : { answers }),
       })
       setDone((prev) => [...prev, form.id])
+      clearPromptDraft(form.id)
       show(forms.find((f) => f.id !== form.id))
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) setDone((prev) => [...prev, form.id])
+      if (e instanceof ApiError && e.status === 409) {
+        setDone((prev) => [...prev, form.id])
+        clearPromptDraft(form.id)
+      }
       setError((e as Error).message)
     } finally {
       setBusy(false)

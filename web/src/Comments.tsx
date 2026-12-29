@@ -14,6 +14,8 @@ import {
   MessageSquareText,
   Minimize2,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   SquareDashedMousePointer,
@@ -1343,6 +1345,10 @@ export function Reader({
   onToggleExpand,
   onBack,
   backTitle,
+  pinned = false,
+  onTogglePin,
+  initialMode,
+  onModeChange,
 }: {
   message: Message
   backend: Backend
@@ -1362,11 +1368,15 @@ export function Reader({
   onToggleExpand?: () => void
   onBack?: () => void
   backTitle?: string
+  pinned?: boolean
+  onTogglePin?: () => void
+  initialMode?: 'preview' | 'source'
+  onModeChange?: (mode: 'preview' | 'source') => void
 }) {
   const root = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const keepScrollRef = useRef<number | null>(null)
-  const [raw, setRaw] = useState(false)
+  const [raw, setRaw] = useState(initialMode === 'source')
   const [infoOpen, setInfoOpen] = useState(false)
   const [selected, setSelected] = useState<PickRange>()
   const [writing, setWriting] = useState<PickRange>()
@@ -1496,24 +1506,38 @@ export function Reader({
       {expanded ? <Minimize2 /> : <Maximize2 />}
     </button>
   ) : undefined
-  const readerMenuItems: InspectorMenuItem[] = m.body
-    ? [
-        {
-          label: raw ? t('view_rendered_message') : t('view_raw_message'),
-          icon: raw ? <Eye size={15} aria-hidden="true" /> : <Code2 size={15} aria-hidden="true" />,
-          disabled: !!writing,
-          onClick: () => {
-            setRaw(!raw)
-            setSelected(undefined)
-          },
+  const readerMenuItems: InspectorMenuItem[] = []
+  if (onTogglePin) {
+    readerMenuItems.push({
+      label: pinned ? t('unpin') : t('pin'),
+      icon: pinned ? (
+        <PinOff size={15} aria-hidden="true" />
+      ) : (
+        <Pin size={15} aria-hidden="true" />
+      ),
+      onClick: onTogglePin,
+    })
+  }
+  if (m.body) {
+    readerMenuItems.push(
+      {
+        label: raw ? t('view_rendered_message') : t('view_raw_message'),
+        icon: raw ? <Eye size={15} aria-hidden="true" /> : <Code2 size={15} aria-hidden="true" />,
+        disabled: !!writing,
+        onClick: () => {
+          const next = !raw
+          setRaw(next)
+          setSelected(undefined)
+          onModeChange?.(next ? 'source' : 'preview')
         },
-        {
-          label: t('copy_full_message'),
-          icon: <Copy size={15} aria-hidden="true" />,
-          onClick: () => void copyTextToClipboard(m.body),
-        },
-      ]
-    : []
+      },
+      {
+        label: t('copy_full_message'),
+        icon: <Copy size={15} aria-hidden="true" />,
+        onClick: () => void copyTextToClipboard(m.body),
+      },
+    )
+  }
   const headerNode = (
     <InspectorHeader
       title={titleText}

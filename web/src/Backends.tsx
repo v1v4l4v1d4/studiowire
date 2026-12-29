@@ -13,10 +13,10 @@ import {
   type State,
 } from './shared'
 
-const BACKENDS_KEY = 'studiowire.backends'
+export const BACKENDS_KEY = 'studiowire.backends'
 const ACTIVE_KEY = 'studiowire.activeBackend'
 const ROOMS_KEY = 'studiowire.rooms'
-const SEEN_KEY = 'studiowire.seen'
+export const SEEN_KEY = 'studiowire.seen'
 const STICKY_KEY = 'studiowire.stickyMentions'
 
 export type SeenMap = Record<string, Record<string, number>>
