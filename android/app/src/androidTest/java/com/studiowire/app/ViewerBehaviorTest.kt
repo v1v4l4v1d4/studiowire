@@ -859,7 +859,8 @@ class ViewerBehaviorTest {
 
         rule.waitUntil(5_000) {
             rule.onAllNodesWithText(saveLabel).fetchSemanticsNodes().isEmpty() &&
-                evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)") == "1"
+                evalJs(wv, "String(document.querySelectorAll('.sw-text-mark').length)") == "1" &&
+                evalJs(wv, "String(document.querySelectorAll('.sw-pin').length)") == "0"
         }
         rule.waitForIdle()
         Thread.sleep(350)
