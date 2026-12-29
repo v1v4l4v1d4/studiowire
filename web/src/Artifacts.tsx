@@ -54,6 +54,7 @@ import {
   measureNoteMarksAnchor,
   measureSelectionAnchor,
   NoteList,
+  revealStageElementIfNeeded,
   sameAnchorMap,
   useCommentQuickTarget,
   useWideComments,
@@ -672,6 +673,63 @@ export function ArtifactViewer({
       setView([])
     }
   }
+  function revealArtifactNote(id: number, cardHeight?: number, onlyIfNeeded = true) {
+    if (!artifact) return
+    requestAnimationFrame(() => {
+      const railItems =
+        contentRef.current?.querySelector<HTMLElement>('.noteSidebar .noteListItems') ?? null
+      if (artifact.kind === 'html' || (artifact.kind === 'url' && mode === 'preview')) {
+        if (artifact.kind === 'html' && mode === 'source') {
+          // handled below by sourceMode
+        } else {
+          const fb = iframeRef.current?.getBoundingClientRect()
+          const ir = railItems?.getBoundingClientRect()
+          const topPad =
+            fb && ir ? Math.max(14, Math.round(ir.top + 6 - fb.top)) : 20
+          const bottomPad =
+            fb && ir ? Math.max(14, Math.round(fb.bottom - (ir.bottom - 8))) : 20
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'sw-focus-note',
+              id,
+              onlyIfNeeded,
+              cardHeight: cardHeight || 112,
+              topPad,
+              bottomPad,
+            },
+            '*',
+          )
+          return
+        }
+      }
+      const sourceMode =
+        artifact.kind === 'text' ||
+        ((artifact.kind === 'markdown' || artifact.kind === 'html') && mode === 'source')
+      const token = String(id)
+      if (artifact.kind === 'image') {
+        const target = shellRef.current?.querySelector<HTMLElement>(
+          `.artifactImageMark[data-note-id="${id}"]`,
+        )
+        if (target && !onlyIfNeeded) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+        }
+        return
+      }
+      const stageEl = sourceMode ? sourceRef.current : markdownScrollRef.current
+      const rootEl = sourceMode ? sourceRef.current : markdownRef.current
+      const target = rootEl
+        ? Array.from(rootEl.querySelectorAll<HTMLElement>('mark.artifactMark')).find((el) =>
+            (el.dataset.artifactNotes || '').split(' ').includes(token),
+          )
+        : null
+      if (!target || !stageEl) return
+      if (!onlyIfNeeded) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+        return
+      }
+      revealStageElementIfNeeded(stageEl, target, railItems, cardHeight)
+    })
+  }
   function focusArtifactNote(id: number, focusY?: number) {
     setActiveNoteId(id)
     setSidebarFocusY(focusY)
@@ -683,30 +741,12 @@ export function ArtifactViewer({
       setView([])
     }
   }
-  function selectArtifactSidebarNote(note: Note) {
+  function selectArtifactSidebarNote(note: Note, cardHeight?: number) {
     setActiveNoteId(note.id)
     setSidebarFocusY(undefined)
     quickTarget.dismissNow()
+    revealArtifactNote(note.id, cardHeight, true)
   }
-  useEffect(() => {
-    if (activeNoteId === undefined || !artifact) return
-    const frame = requestAnimationFrame(() => {
-      if (artifact.kind === 'html' || artifact.kind === 'url') {
-        iframeRef.current?.contentWindow?.postMessage({ type: 'sw-focus-note', id: activeNoteId }, '*')
-        return
-      }
-      const sourceMode =
-        artifact.kind === 'text' || (artifact.kind === 'markdown' && mode === 'source')
-      const target =
-        artifact.kind === 'image'
-          ? shellRef.current?.querySelector<HTMLElement>('.artifactImageMark.active')
-          : sourceMode
-            ? sourceRef.current?.querySelector<HTMLElement>('mark.artifactMark.active')
-            : markdownRef.current?.querySelector<HTMLElement>('mark.artifactMark.active')
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [activeNoteId, artifact?.kind, artifact?.comments, mode])
 
   useEffect(() => {
     let active = true
@@ -2121,6 +2161,12 @@ export function ArtifactViewer({
       return {
         getStageEl: () => iframeRef.current,
         getScrollTop: () => frameScrollTopRef.current,
+        onWheelStage: (dx, dy) => {
+          iframeRef.current?.contentWindow?.postMessage(
+            { type: 'sw-wheel', deltaX: dx, deltaY: dy },
+            '*',
+          )
+        },
         anchors,
         draftAnchor,
         stageScrollHeight: frameDocHeight,
@@ -2131,6 +2177,9 @@ export function ArtifactViewer({
       return {
         getStageEl: () => markdownScrollRef.current,
         getScrollTop: () => markdownScrollRef.current?.scrollTop ?? 0,
+        onWheelStage: (dx, dy) => {
+          markdownScrollRef.current?.scrollBy({ left: dx, top: dy })
+        },
         anchors: domSpatial.anchors,
         draftAnchor: domSpatial.draftAnchor,
         stageScrollHeight: domSpatial.scrollHeight,
@@ -2141,6 +2190,9 @@ export function ArtifactViewer({
       return {
         getStageEl: () => sourceRef.current,
         getScrollTop: () => sourceRef.current?.scrollTop ?? 0,
+        onWheelStage: (dx, dy) => {
+          sourceRef.current?.scrollBy({ left: dx, top: dy })
+        },
         anchors: domSpatial.anchors,
         draftAnchor: domSpatial.draftAnchor,
         stageScrollHeight: domSpatial.scrollHeight,
@@ -2899,7 +2951,10 @@ export function ArtifactViewer({
           title={t('artifact_comments')}
           notes={shownNotes}
           activeId={activeNoteId}
-          onSelect={(note) => setActiveNoteId(note.id)}
+          onSelect={(note) => {
+            setActiveNoteId(note.id)
+            revealArtifactNote(note.id, undefined, false)
+          }}
           regionNumbers={regionNumbers}
           offViewIds={offViewNoteIds}
           close={() => setView(undefined)}

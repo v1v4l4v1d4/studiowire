@@ -4912,13 +4912,18 @@ test('HTML 跨标签文字评论刷新原位恢复、两态高亮与宽屏飞书
   await expect.poll(async () => (await markInfo()).activeBackground).toBe('rgba(255, 220, 98, 0.52)')
   expect((await markInfo()).activeId).toBe('2')
 
-  // Clicking the bottom card scrolls the iframe to the bottom comment and highlights it.
-  await cards.nth(1).click()
+  // Wheeling over the right comment rail forwards scroll to the HTML iframe (unified content-driven scroll) and reveals the bottom floating card.
+  const sidebarBox = (await page.locator('.noteSidebar').boundingBox())!
+  await page.mouse.move(sidebarBox.x + sidebarBox.width / 2, sidebarBox.y + sidebarBox.height / 2)
+  await page.mouse.wheel(0, 900)
   await expect.poll(async () => (await markInfo()).scrollY).toBeGreaterThan(300)
+  await cards.nth(1).click()
   await expect(cards.nth(1)).toHaveClass(/active/)
   await expect.poll(async () => (await markInfo()).activeId).toBe('1')
-  await cards.first().click()
+  await page.mouse.move(sidebarBox.x + sidebarBox.width / 2, sidebarBox.y + sidebarBox.height / 2)
+  await page.mouse.wheel(0, -900)
   await expect.poll(async () => (await markInfo()).scrollY).toBeLessThan(200)
+  await cards.first().click()
   await expect(cards.first()).toHaveClass(/active/)
   mkdirSync(join(process.cwd(), '..', '.tmp'), { recursive: true })
   await page.screenshot({ path: join(process.cwd(), '..', '.tmp', 'wide-html-comments-sidebar.png') })
@@ -5295,15 +5300,15 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
     '2. 文档与消息正文是一维流式文字：行距很紧，如果每段文字批注旁边都挂一个实心数字圆球，圆球会直接挡住上一行或前一个字，因此飞书文档、Notion 的文字批注都只用下划线与选中黄底。',
     '3. 凡是划选文字的评论全部统一不显示数字圆点，平时只显示干净的浅色下划线，选中时变整块暖黄背景高亮；凡是框选视觉区域的评论统一保留小号精致数字圆点并与右侧卡片呼应。',
     '',
-    '你看这种**「文字批注一律下划线无圆点、视觉框选保留编号并与右侧卡片呼应」**的统一方式合理吗？你觉得 OK 我们再按这个定。',
+    '- 第一处结论：**「文字批注一律下划线无圆点、视觉框选保留编号并与右侧卡片呼应」**。',
+    '- 第二处结论：**选完内容点「评论」再弹个悬浮窗挡在正文中间确实多此一举！**',
+    '- 第三处结论：**宽屏下选中内容点评论后直接在右侧栏对应高度插入新草稿卡片**。',
     '',
     '### 二、宽屏下「发评论 / 编辑评论」也直接放进右侧栏',
-    '既然宽屏右侧已经有评论栏了，选完内容点「评论」再弹个悬浮窗挡在正文中间确实多此一举！',
-    '',
     ...Array.from(
-      { length: 16 },
+      { length: 28 },
       (_, idx) =>
-        `- 补充段落 ${idx + 1}：宽屏下选中内容点评论后直接在右侧栏对应高度插入新草稿卡片，滚动正文时评论卡片同步保持水平跟随。`,
+        `- 补充段落 ${idx + 1}：正文上下滚动时右侧评论卡片同步保持水平悬浮跟随。`,
     ),
   ].join('\n')
 
@@ -5314,6 +5319,10 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
   const targetQuote2 = '选完内容点「评论」再弹个悬浮窗挡在正文中间确实多此一举！'
   const start2 = introParagraphs.indexOf(targetQuote2)
   const end2 = start2 + targetQuote2.length
+
+  const targetQuote3 = '宽屏下选中内容点评论后直接在右侧栏对应高度插入新草稿卡片'
+  const start3 = introParagraphs.indexOf(targetQuote3)
+  const end3 = start3 + targetQuote3.length
 
   const messageComments: any[] = [
     {
@@ -5339,6 +5348,18 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
       last_line: 13,
       text: 'OK，直接放进右侧栏体验顺很多',
       time: now - 100,
+    },
+    {
+      id: 903,
+      message_id: 1485,
+      from: 'user',
+      start: start3,
+      end: end3,
+      quote: targetQuote3,
+      line: 15,
+      last_line: 15,
+      text: '滚动以内容为主体，选中哪条哪条就浮动到水平位',
+      time: now - 80,
     },
   ]
 
@@ -5426,7 +5447,7 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
   await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
 
   // 1) 1560px (< 1820px): Open message #1485 in right split pane -> comment rail is flush inside pane with single 1px left border and NO inner rounded box!
-  await page.locator('article.line').first().getByRole('button', { name: /2 条评论/ }).click()
+  await page.locator('article.line').first().getByRole('button', { name: /3 条评论/ }).click()
   const pane = page.locator('section.artifactPane.messageReader')
   await expect(pane).toBeVisible()
   const sidebar = pane.locator('.noteSidebar')
@@ -5489,8 +5510,61 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
   const mark901At1560 = (await pane.locator('mark[data-notes~="901"]').first().boundingBox())!
   expect(mark901At1560.y).toBeGreaterThan(280)
 
+  // Verify Feishu active-pivot bidirectional floating on 3 nearby comments (901, 902, 903):
+  // Before clicking Card #2 (902), Card #2 is pushed down below Card #1 (so card2.y > mark902.y + 18).
+  const mark902Before = (await pane.locator('mark[data-notes~="902"]').first().boundingBox())!
+  const card2Before = (await sidebar.locator('.noteCard').nth(1).boundingBox())!
+  expect(card2Before.y - mark902Before.y).toBeGreaterThan(18)
+
+  // Click Card #2 in the right rail: content scrollTop stays 0 (already visible), Card #2 floats UP to mark #902's exact horizontal level,
+  // pushing Card #1 UPWARD above it without overlap and keeping Card #3 below it without overlap!
+  await sidebar.locator('.noteCard').nth(1).click()
+  await expect
+    .poll(async () => {
+      const m2 = await pane.locator('mark[data-notes~="902"]').first().boundingBox()
+      const c2 = await sidebar.locator('.noteCard').nth(1).boundingBox()
+      if (!m2 || !c2) return 999
+      return Math.abs(c2.y - m2.y)
+    })
+    .toBeLessThanOrEqual(4)
+  expect(await pane.locator('.readerScroll').evaluate((el) => el.scrollTop)).toBe(0)
+  const c1AtPivot2 = (await sidebar.locator('.noteCard').nth(0).boundingBox())!
+  const c2AtPivot2 = (await sidebar.locator('.noteCard').nth(1).boundingBox())!
+  const c3AtPivot2 = (await sidebar.locator('.noteCard').nth(2).boundingBox())!
+  expect(c1AtPivot2.y + c1AtPivot2.height).toBeLessThanOrEqual(c2AtPivot2.y - 8)
+  expect(c3AtPivot2.y).toBeGreaterThanOrEqual(c2AtPivot2.y + c2AtPivot2.height + 8)
+
+  // Click Card #3 in the right rail: Card #3 floats UP to mark #903's horizontal level, cascading BOTH Card #2 and Card #1 upward!
+  await sidebar.locator('.noteCard').nth(2).click()
+  await expect
+    .poll(async () => {
+      const m3 = await pane.locator('mark[data-notes~="903"]').first().boundingBox()
+      const c3 = await sidebar.locator('.noteCard').nth(2).boundingBox()
+      if (!m3 || !c3) return 999
+      return Math.abs(c3.y - m3.y)
+    })
+    .toBeLessThanOrEqual(4)
+  const c1AtPivot3 = (await sidebar.locator('.noteCard').nth(0).boundingBox())!
+  const c2AtPivot3 = (await sidebar.locator('.noteCard').nth(1).boundingBox())!
+  const c3AtPivot3 = (await sidebar.locator('.noteCard').nth(2).boundingBox())!
+  expect(c2AtPivot3.y + c2AtPivot3.height).toBeLessThanOrEqual(c3AtPivot3.y - 8)
+  expect(c1AtPivot3.y + c1AtPivot3.height).toBeLessThanOrEqual(c2AtPivot3.y - 8)
+  expect(c1AtPivot3.y).toBeLessThan(c1AtPivot2.y)
+
   const tmpOutDir = join(process.cwd(), '..', '.tmp')
   mkdirSync(tmpOutDir, { recursive: true })
+  await page.screenshot({ path: join(tmpOutDir, 'qa-rail-pivot3-pushed-up.png') })
+
+  // Click Card #1 in the right rail: Card #1 floats DOWN back to mark #901's horizontal level, cascading Cards #2 and #3 downward!
+  await sidebar.locator('.noteCard').nth(0).click()
+  await expect
+    .poll(async () => {
+      const m1 = await pane.locator('mark[data-notes~="901"]').first().boundingBox()
+      const c1 = await sidebar.locator('.noteCard').nth(0).boundingBox()
+      if (!m1 || !c1) return 999
+      return Math.abs(c1.y - m1.y)
+    })
+    .toBeLessThanOrEqual(4)
   await page.screenshot({ path: join(tmpOutDir, 'qa-rail-pane-flush-1560.png') })
 
   // 2) 2560x1080 ultra-wide screen: comment rail docks flush to browser right edge (right === 2560) with ZERO width squeeze or shift on content!
@@ -5529,13 +5603,24 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
   expect(Math.abs(paneWithSidebar.x - paneWithoutSidebar.x)).toBeLessThanOrEqual(1)
   expect(Math.abs(chatWithSidebar.width - chatWithoutSidebar.width)).toBeLessThanOrEqual(1)
 
-  // Re-open comment rail and scroll message down 180px -> comment card moves up in 1:1 horizontal sync!
-  await pane.getByRole('button', { name: '2 条评论', exact: true }).click()
+  // Re-open comment rail and wheel directly OVER the right comment rail -> content scrolls (rail has NO independent scroll)!
+  await pane.getByRole('button', { name: '3 条评论', exact: true }).click()
   await expect(sidebar).toBeVisible()
-  await pane.locator('.readerScroll').evaluate((el) => {
-    el.scrollTop = 180
-    el.dispatchEvent(new Event('scroll'))
-  })
+  const dockedSideRect = (await sidebar.boundingBox())!
+  await page.mouse.move(
+    dockedSideRect.x + dockedSideRect.width / 2,
+    dockedSideRect.y + dockedSideRect.height / 2,
+  )
+  await page.mouse.wheel(0, 180)
+  await expect
+    .poll(async () => pane.locator('.readerScroll').evaluate((el) => Math.round(el.scrollTop)))
+    .toBeGreaterThanOrEqual(150)
+  expect(
+    await sidebar.locator('.noteListItems').evaluate((el) => ({
+      overflow: getComputedStyle(el).overflow,
+      scrollTop: el.scrollTop,
+    })),
+  ).toEqual({ overflow: 'hidden', scrollTop: 0 })
   await expect
     .poll(async () => {
       const markBox = await pane.locator('mark[data-notes~="901"]').first().boundingBox()
@@ -5543,7 +5628,7 @@ test('评论栏布局与水平对齐：面板内无内框竖线贴边 + 超宽�
       if (!markBox || !cardBox) return 999
       return Math.abs(cardBox.y - markBox.y)
     })
-    .toBeLessThanOrEqual(8)
+    .toBeLessThanOrEqual(6)
 
   // 3) 1960x980 (outer-margin utilization zone) + HTML iframe preview horizontal alignment & synced scroll!
   await page.setViewportSize({ width: 1960, height: 980 })

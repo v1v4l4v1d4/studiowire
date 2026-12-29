@@ -896,13 +896,45 @@
     } else if (data.type === 'sw-mode') {
       state.regionMode = !!data.regionMode
       updateRegionMode()
+    } else if (data.type === 'sw-wheel') {
+      var dx = Number(data.deltaX) || 0
+      var dy = Number(data.deltaY) || 0
+      var beforeY = window.scrollY
+      var beforeX = window.scrollX
+      window.scrollBy(dx, dy)
+      if (dy && window.scrollY === beforeY && document.elementFromPoint) {
+        var el = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2))
+        while (el && el !== document.body && el !== document.documentElement) {
+          var cs = window.getComputedStyle(el)
+          if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+            el.scrollTop += dy
+            break
+          }
+          el = el.parentElement
+        }
+      }
+      if (dx && window.scrollX === beforeX) void 0
     } else if (data.type === 'sw-focus-note') {
       state.activeNoteId = data.id === null || data.id === undefined ? null : Number(data.id)
       renderMarks()
       if (state.activeNoteId !== null) {
         var focused = overlayRoot().querySelector('[data-note-id="' + state.activeNoteId + '"]')
-        if (focused && focused.scrollIntoView) {
-          try { focused.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }) } catch (_) {}
+        if (focused) {
+          if (data.onlyIfNeeded) {
+            var rc = focused.getBoundingClientRect()
+            var topPad = Math.max(12, Number(data.topPad) || 20)
+            var bottomPad = Math.max(12, Number(data.bottomPad) || 20)
+            var cardH = Math.min(Math.max(36, Number(data.cardHeight) || 110), Math.max(60, (window.innerHeight - topPad - bottomPad) * 0.78))
+            var minY = topPad
+            var maxY = Math.max(minY + 12, window.innerHeight - bottomPad - cardH)
+            if (rc.top < minY) {
+              window.scrollBy({ top: rc.top - (minY + 12), behavior: 'smooth' })
+            } else if (rc.top > maxY) {
+              window.scrollBy({ top: rc.top - maxY, behavior: 'smooth' })
+            }
+          } else if (focused.scrollIntoView) {
+            try { focused.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }) } catch (_) {}
+          }
         }
       }
     } else if (data.type === 'sw-clear-selection') {

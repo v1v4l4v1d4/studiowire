@@ -446,10 +446,42 @@ function isCommentSubmitEnter(e: React.KeyboardEvent<HTMLTextAreaElement>): bool
 export type NoteSpatialLayout = {
   getStageEl: () => HTMLElement | null
   getScrollTop: () => number
+  onWheelStage?: (deltaX: number, deltaY: number) => void
   anchors: Record<number, number>
   draftAnchor?: number
   stageScrollHeight?: number
   syncRef?: { current: ((scrollTop: number) => void) | null }
+}
+
+function normalizeWheelPixels(e: React.WheelEvent, pageHeight: number) {
+  const scale = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? Math.max(240, pageHeight * 0.85) : 1
+  return { dx: e.deltaX * scale, dy: e.deltaY * scale }
+}
+
+export function revealStageElementIfNeeded(
+  stageEl: HTMLElement | null,
+  targetEl: HTMLElement | null,
+  railItemsEl: HTMLElement | null,
+  cardHeight = 112,
+) {
+  if (!stageEl || !targetEl) return
+  const sr = stageEl.getBoundingClientRect()
+  const ir = railItemsEl?.getBoundingClientRect()
+  const bandTop = Math.max(sr.top + 14, (ir?.top ?? sr.top) + 6)
+  const bandBottom = Math.min(sr.bottom - 14, (ir?.bottom ?? sr.bottom) - 8)
+  const tr =
+    Array.from(targetEl.getClientRects()).find((rc) => rc.width > 0 || rc.height > 0) ||
+    targetEl.getBoundingClientRect()
+  const needH = Math.min(
+    Math.max(36, cardHeight),
+    Math.max(56, (bandBottom - bandTop) * 0.78),
+  )
+  const maxAllowedTop = Math.max(bandTop + 12, bandBottom - needH)
+  if (tr.top < bandTop) {
+    stageEl.scrollBy({ top: tr.top - (bandTop + 14), behavior: 'smooth' })
+  } else if (tr.top > maxAllowedTop) {
+    stageEl.scrollBy({ top: tr.top - maxAllowedTop, behavior: 'smooth' })
+  }
 }
 
 export function sameAnchorMap(a: Record<number, number>, b: Record<number, number>) {
@@ -531,7 +563,7 @@ export function NoteList({
   }
   inline?: boolean
   activeId?: number
-  onSelect?: (c: Note) => void
+  onSelect?: (c: Note, cardHeight?: number) => void
   focusY?: number
   draft?: {
     quote: string
@@ -564,9 +596,11 @@ export function NoteList({
   const itemsRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
   const cardRefs = useRef<Record<number, HTMLElement | null>>({})
-  const lastRailWheelAtRef = useRef(0)
-  const wasSpatialRef = useRef(false)
-  const hadDraftRef = useRef(false)
+  const animTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const prevPivotKeyRef = useRef<string | undefined>(undefined)
+  const applyScrollRef = useRef<((scrollTop: number, animate: boolean) => void) | null>(null)
+  const overflowPanRef = useRef(0)
+  const overflowBoundsRef = useRef<{ minPan: number; maxPan: number }>({ minPan: 0, maxPan: 0 })
   useLayoutEffect(() => {
     if (!editingId) return
     const el = editAreaRef.current
@@ -595,26 +629,11 @@ export function NoteList({
     onConsumeEditRequest?.()
   }, [editRequest?.token])
   useEffect(() => {
-    if (!activeId) return
+    if (!activeId || inline) return
     const card = cardRefs.current[activeId]
     if (!card) return
-    if (inline && typeof focusY === 'number') {
-      const scroller = itemsRef.current
-      if (!scroller) return
-      const s = scroller.getBoundingClientRect()
-      const r = card.getBoundingClientRect()
-      const next = Math.max(
-        0,
-        Math.min(
-          scroller.scrollHeight - scroller.clientHeight,
-          scroller.scrollTop + (r.top - s.top) - (focusY - s.top),
-        ),
-      )
-      scroller.scrollTo({ top: next, behavior: 'smooth' })
-    } else {
-      card.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-    }
-  }, [activeId, inline, focusY, notes.length])
+    card.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [activeId, inline, notes.length])
   async function erase(c: Note) {
     setBusy(true)
     try {
@@ -669,10 +688,8 @@ export function NoteList({
     const syncTarget = spatialLayout?.syncRef
     if (syncTarget) {
       syncTarget.current = (stageScrollTop: number) => {
-        const scroller = itemsRef.current
-        if (!useSpatial || !scroller) return
-        if (performance.now() - lastRailWheelAtRef.current < 260) return
-        scroller.scrollTop = Math.max(0, stageScrollTop)
+        overflowPanRef.current = 0
+        applyScrollRef.current?.(Math.max(0, stageScrollTop), false)
       }
     }
     return () => {
@@ -683,46 +700,68 @@ export function NoteList({
   useLayoutEffect(() => {
     const scroller = itemsRef.current
     const track = trackRef.current
+    const clearAnim = () => {
+      if (animTimerRef.current !== undefined) {
+        clearTimeout(animTimerRef.current)
+        animTimerRef.current = undefined
+      }
+      track?.classList.remove('animating')
+    }
     if (!scroller || !track) return
     if (!useSpatial || !spatialLayout) {
-      wasSpatialRef.current = false
-      hadDraftRef.current = Boolean(draft)
+      clearAnim()
+      applyScrollRef.current = null
+      prevPivotKeyRef.current = undefined
+      overflowPanRef.current = 0
       track.style.height = ''
-      if (draftCardRef.current) draftCardRef.current.style.top = ''
+      if (draftCardRef.current) {
+        draftCardRef.current.style.top = ''
+        draftCardRef.current.style.transform = ''
+      }
       for (const el of Object.values(cardRefs.current)) {
-        if (el) el.style.top = ''
+        if (el) {
+          el.style.top = ''
+          el.style.transform = ''
+        }
       }
       return
     }
 
-    const recompute = (ensureDraftVisible = false) => {
+    type CachedEntry = {
+      el: HTMLElement
+      height: number
+      docY?: number
+      id: number
+      isDraft?: boolean
+    }
+    let cachedStageOffset = 0
+    let cachedItemsHeight = 0
+    let cachedMaxStageScroll = 0
+    let cachedEntries: CachedEntry[] = []
+
+    const measureGeometry = () => {
       const stageEl = spatialLayout.getStageEl()
       const itemsRect = scroller.getBoundingClientRect()
       const stageRect = stageEl?.getBoundingClientRect()
-      const stageOffset = stageRect ? Math.round(stageRect.top - itemsRect.top) : 0
-      const itemsHeight = scroller.clientHeight || Math.round(itemsRect.height) || 0
+      cachedStageOffset = stageRect ? Math.round(stageRect.top - itemsRect.top) : 0
+      cachedItemsHeight = scroller.clientHeight || Math.round(itemsRect.height) || 0
       const stageViewHeight =
-        stageEl?.clientHeight || (stageRect ? Math.round(stageRect.height) : itemsHeight)
+        stageEl?.clientHeight || (stageRect ? Math.round(stageRect.height) : cachedItemsHeight)
       const stageDocHeight =
-        spatialLayout.stageScrollHeight ||
-        stageEl?.scrollHeight ||
-        stageViewHeight
-      const maxStageScroll = Math.max(0, stageDocHeight - stageViewHeight)
-      const bottomLimit = Math.max(60, maxStageScroll + itemsHeight - 8)
+        spatialLayout.stageScrollHeight || stageEl?.scrollHeight || stageViewHeight
+      cachedMaxStageScroll = Math.max(0, stageDocHeight - stageViewHeight)
 
-      const entries: { el: HTMLElement; height: number; idealY?: number; isDraft?: boolean }[] = []
+      const nextEntries: CachedEntry[] = []
       const insertAt = Math.max(0, Math.min(shown.length, draftIndex ?? shown.length))
       const pushDraft = () => {
         const el = draftCardRef.current
         if (!draft || !el) return
         const rawY = spatialLayout.draftAnchor
-        entries.push({
+        nextEntries.push({
           el,
           height: el.offsetHeight || 156,
-          idealY:
-            typeof rawY === 'number' && Number.isFinite(rawY)
-              ? Math.max(6, Math.round(rawY + stageOffset))
-              : undefined,
+          docY: typeof rawY === 'number' && Number.isFinite(rawY) ? rawY : undefined,
+          id: 0,
           isDraft: true,
         })
       }
@@ -731,81 +770,138 @@ export function NoteList({
         const el = cardRefs.current[c.id]
         if (!el) return
         const rawY = offViewIds?.[c.id] ? undefined : spatialLayout.anchors[c.id]
-        entries.push({
+        nextEntries.push({
           el,
           height: el.offsetHeight || 104,
-          idealY:
-            typeof rawY === 'number' && Number.isFinite(rawY)
-              ? Math.max(6, Math.round(rawY + stageOffset))
-              : undefined,
+          docY: typeof rawY === 'number' && Number.isFinite(rawY) ? rawY : undefined,
+          id: c.id,
         })
       })
       if (insertAt >= shown.length) pushDraft()
+      cachedEntries = nextEntries
+    }
+
+    const applyAtScroll = (scrollTop: number, animate: boolean) => {
+      if (!cachedEntries.length) return
+      if (animate) {
+        if (animTimerRef.current !== undefined) clearTimeout(animTimerRef.current)
+        track.classList.add('animating')
+        animTimerRef.current = setTimeout(() => {
+          animTimerRef.current = undefined
+          track.classList.remove('animating')
+        }, 210)
+      } else if (animTimerRef.current !== undefined) {
+        clearTimeout(animTimerRef.current)
+        animTimerRef.current = undefined
+        track.classList.remove('animating')
+      }
+
+      const live = cachedEntries.map((e) => ({
+        ...e,
+        idealY: e.docY !== undefined ? Math.round(e.docY - scrollTop + cachedStageOffset) : undefined,
+      }))
+
+      // Priority 1: draft -> editingId -> activeId -> first anchored card.
+      let pivotIdx = -1
+      if (draft) pivotIdx = live.findIndex((e) => e.isDraft && e.idealY !== undefined)
+      if (pivotIdx < 0 && editingId > 0) {
+        pivotIdx = live.findIndex((e) => e.id === editingId && e.idealY !== undefined)
+      }
+      if (pivotIdx < 0 && activeId !== undefined) {
+        pivotIdx = live.findIndex((e) => e.id === activeId && e.idealY !== undefined)
+      }
+      if (pivotIdx < 0) pivotIdx = live.findIndex((e) => e.idealY !== undefined)
+      if (pivotIdx < 0) pivotIdx = 0
+
+      const pivot = live[pivotIdx]
+      let pivotTop = pivot.idealY ?? 6
+      const remDown = Math.max(0, cachedMaxStageScroll - scrollTop)
+      const remUp = Math.max(0, scrollTop)
+      if (pivot.isDraft || (editingId > 0 && pivot.id === editingId)) {
+        pivotTop = Math.max(6, Math.min(pivotTop, Math.max(6, cachedItemsHeight - pivot.height - 8)))
+      } else if (activeId !== undefined && pivot.id === activeId) {
+        pivotTop = Math.min(
+          pivotTop,
+          Math.max(6, cachedItemsHeight - pivot.height - 8 + remDown),
+        )
+        pivotTop = Math.max(6 - remUp, pivotTop)
+      }
 
       const GAP = 10
-      const placed = entries.map((e) => ({ ...e, top: 0 }))
-      let cursor = 6
-      for (const p of placed) {
-        p.top = p.idealY !== undefined ? Math.max(cursor, p.idealY) : cursor
-        cursor = p.top + p.height + GAP
+      const placed = new Array<number>(live.length)
+      placed[pivotIdx] = pivotTop
+
+      // Upward cascade: cards above stay aligned with their own content unless pushed up by pivot.
+      for (let i = pivotIdx - 1; i >= 0; i--) {
+        const cur = live[i]
+        const maxAllowed = placed[i + 1] - GAP - cur.height
+        placed[i] = cur.idealY !== undefined ? Math.min(cur.idealY, maxAllowed) : maxAllowed
       }
-      if (placed.length > 0) {
-        const last = placed[placed.length - 1]
-        if (last.top + last.height > bottomLimit) {
+      // Downward cascade: cards below stay aligned with their own content unless pushed down.
+      for (let i = pivotIdx + 1; i < live.length; i++) {
+        const cur = live[i]
+        const minAllowed = placed[i - 1] + live[i - 1].height + GAP
+        placed[i] = cur.idealY !== undefined ? Math.max(cur.idealY, minAllowed) : minAllowed
+      }
+
+      // On non-scrolling 1-screen views (e.g. Images, maxStageScroll === 0) with no explicit pivot,
+      // gently pull overflowing bottom cards into empty top space so all cards stay visible.
+      if (
+        cachedMaxStageScroll === 0 &&
+        activeId === undefined &&
+        !draft &&
+        editingId === 0 &&
+        placed.length > 0
+      ) {
+        const lastIdx = placed.length - 1
+        const bottomLimit = Math.max(60, cachedItemsHeight - 8)
+        if (placed[lastIdx] + live[lastIdx].height > bottomLimit) {
           let ceiling = bottomLimit
-          for (let i = placed.length - 1; i >= 0; i--) {
-            const p = placed[i]
-            const maxTop = ceiling - p.height
-            if (p.top > maxTop) p.top = Math.max(6, maxTop)
-            ceiling = p.top - GAP
+          for (let i = lastIdx; i >= 0; i--) {
+            const maxTop = ceiling - live[i].height
+            if (placed[i] > maxTop) placed[i] = Math.max(6, maxTop)
+            ceiling = placed[i] - GAP
           }
           let minTop = 6
-          for (const p of placed) {
-            if (p.top < minTop) p.top = minTop
-            minTop = p.top + p.height + GAP
+          for (let i = 0; i <= lastIdx; i++) {
+            if (placed[i] < minTop) placed[i] = minTop
+            minTop = placed[i] + live[i].height + GAP
           }
         }
       }
-      let maxBottom = 0
-      let draftPlaced: { top: number; height: number } | undefined
-      for (const p of placed) {
-        const rounded = Math.round(p.top)
-        p.el.style.top = `${rounded}px`
-        maxBottom = Math.max(maxBottom, rounded + p.height)
-        if (p.isDraft) draftPlaced = { top: rounded, height: p.height }
-      }
-      const trackHeight = Math.max(
-        itemsHeight,
-        Math.round(maxBottom + 10),
-        Math.round(maxStageScroll + itemsHeight),
-      )
-      track.style.height = `${trackHeight}px`
 
-      if (!wasSpatialRef.current) {
-        wasSpatialRef.current = true
-        scroller.scrollTop = Math.max(0, spatialLayout.getScrollTop())
-      }
-      if (ensureDraftVisible && draftPlaced) {
-        const stageScroll = Math.max(0, spatialLayout.getScrollTop())
-        let targetScroll = scroller.scrollTop
-        if (Math.abs(targetScroll - stageScroll) > itemsHeight * 0.5) {
-          targetScroll = stageScroll
-        }
-        if (draftPlaced.top + draftPlaced.height > targetScroll + itemsHeight - 8) {
-          targetScroll = Math.max(0, draftPlaced.top + draftPlaced.height - itemsHeight + 12)
-        }
-        if (draftPlaced.top < targetScroll + 6) {
-          targetScroll = Math.max(0, draftPlaced.top - 6)
-        }
-        scroller.scrollTop = targetScroll
+      const topEdge = placed[0]
+      const bottomEdge = placed[placed.length - 1] + live[live.length - 1].height
+      const minPan = scrollTop <= 1 && topEdge < 6 ? topEdge - 6 : 0
+      const maxPan =
+        remDown <= 1 && bottomEdge > cachedItemsHeight - 8
+          ? bottomEdge - (cachedItemsHeight - 8)
+          : 0
+      overflowBoundsRef.current = { minPan, maxPan }
+      const pan = Math.max(minPan, Math.min(maxPan, overflowPanRef.current))
+      overflowPanRef.current = pan
+
+      for (let i = 0; i < live.length; i++) {
+        live[i].el.style.top = '0px'
+        live[i].el.style.transform = `translate3d(0, ${Math.round(placed[i] - pan)}px, 0)`
       }
     }
 
-    const draftJustOpened = Boolean(draft) && !hadDraftRef.current
-    hadDraftRef.current = Boolean(draft)
-    recompute(draftJustOpened)
+    applyScrollRef.current = applyAtScroll
+    const pivotKey = `${activeId ?? ''}:${Boolean(draft)}:${editingId}:${confirm}:${shown.length}`
+    const shouldAnimate =
+      prevPivotKeyRef.current !== undefined && prevPivotKeyRef.current !== pivotKey
+    prevPivotKeyRef.current = pivotKey
+    if (shouldAnimate) overflowPanRef.current = 0
 
-    const ro = new ResizeObserver(() => recompute(false))
+    measureGeometry()
+    applyAtScroll(Math.max(0, spatialLayout.getScrollTop()), shouldAnimate)
+
+    const onResize = () => {
+      measureGeometry()
+      applyAtScroll(Math.max(0, spatialLayout.getScrollTop()), false)
+    }
+    const ro = new ResizeObserver(onResize)
     ro.observe(scroller)
     const stageEl = spatialLayout.getStageEl()
     if (stageEl) ro.observe(stageEl)
@@ -814,15 +910,17 @@ export function NoteList({
       const el = cardRefs.current[c.id]
       if (el) ro.observe(el)
     }
-    const onWinResize = () => recompute(false)
-    window.addEventListener('resize', onWinResize)
+    window.addEventListener('resize', onResize)
     return () => {
+      clearAnim()
+      applyScrollRef.current = null
       ro.disconnect()
-      window.removeEventListener('resize', onWinResize)
+      window.removeEventListener('resize', onResize)
     }
   }, [
     useSpatial,
     spatialLayout,
+    activeId,
     shown.map((c) => `${c.id}:${c.text.length}:${offViewIds?.[c.id] ? 1 : 0}`).join(','),
     Boolean(draft),
     draftIndex,
@@ -892,9 +990,6 @@ export function NoteList({
       <div
         className={'noteListItems' + (useSpatial ? ' spatial' : '')}
         ref={itemsRef}
-        onWheel={() => {
-          lastRailWheelAtRef.current = performance.now()
-        }}
       >
         {!shown.length && !(inline && draftCard && !query.trim()) && (
           <p className="noteEmpty">{query.trim() ? t('no_comments') : t('no_comments_yet')}</p>
@@ -916,7 +1011,7 @@ export function NoteList({
           onClick={(e) => {
             if (!onSelect) return
             if ((e.target as Element).closest('button,textarea,input,a,form')) return
-            onSelect(c)
+            onSelect(c, (e.currentTarget as HTMLElement).offsetHeight)
           }}
         >
           <div className="noteMeta">
@@ -1093,7 +1188,33 @@ export function NoteList({
   const collapseDisabled = Boolean(draft || editingId > 0)
   if (inline)
     return (
-      <div role="complementary" className="noteList noteSidebar" aria-label={title}>
+      <div
+        role="complementary"
+        className="noteList noteSidebar"
+        aria-label={title}
+        onWheel={(e) => {
+          if (!useSpatial || !spatialLayout) return
+          const area = (e.target as Element | null)?.closest('textarea') as HTMLTextAreaElement | null
+          if (area && area.scrollHeight > area.clientHeight + 1) {
+            const canUp = e.deltaY < 0 && area.scrollTop > 0
+            const canDown = e.deltaY > 0 && area.scrollTop + area.clientHeight < area.scrollHeight - 1
+            if (canUp || canDown) return
+          }
+          const { dx, dy } = normalizeWheelPixels(e, itemsRef.current?.clientHeight || 600)
+          if (!dx && !dy) return
+          if (spatialLayout.onWheelStage) {
+            spatialLayout.onWheelStage(dx, dy)
+          }
+          const { minPan, maxPan } = overflowBoundsRef.current
+          if ((dy < 0 && minPan < 0) || (dy > 0 && maxPan > 0)) {
+            const nextPan = Math.max(minPan, Math.min(maxPan, overflowPanRef.current + dy))
+            if (nextPan !== overflowPanRef.current) {
+              overflowPanRef.current = nextPan
+              applyScrollRef.current?.(Math.max(0, spatialLayout.getScrollTop()), false)
+            }
+          }
+        }}
+      >
         <header className="noteSidebarHead">
           <h3>
             {title} ({notes.length})
@@ -1909,6 +2030,9 @@ export function Reader({
     () => ({
       getStageEl: () => scrollRef.current,
       getScrollTop: () => scrollRef.current?.scrollTop ?? 0,
+      onWheelStage: (dx, dy) => {
+        scrollRef.current?.scrollBy({ left: dx, top: dy })
+      },
       anchors: readerSpatial.anchors,
       draftAnchor: readerSpatial.draftAnchor,
       stageScrollHeight: readerSpatial.scrollHeight,
@@ -1917,14 +2041,24 @@ export function Reader({
     [readerSpatial],
   )
   const quickTarget = useCommentQuickTarget(!readonly && !writing && !editingNote && !selected && !view)
-  useEffect(() => {
-    if (activeNoteId === undefined) return
-    const frame = requestAnimationFrame(() => {
-      const mark = root.current?.querySelector<HTMLElement>('mark[data-notes].active, mark[data-notes]')
-      if (mark) mark.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+  function revealReaderNote(id: number, cardHeight?: number, forceCenter = false) {
+    requestAnimationFrame(() => {
+      const stageEl = scrollRef.current
+      const rootEl = root.current
+      if (!stageEl || !rootEl) return
+      const token = String(id)
+      const mark = Array.from(rootEl.querySelectorAll<HTMLElement>('mark[data-notes]')).find((el) =>
+        (el.dataset.notes || '').split(' ').includes(token),
+      )
+      if (!mark) return
+      if (forceCenter) {
+        mark.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+        return
+      }
+      const railItems = contentRef.current?.querySelector<HTMLElement>('.noteSidebar .noteListItems') ?? null
+      revealStageElementIfNeeded(stageEl, mark, railItems, cardHeight)
     })
-    return () => cancelAnimationFrame(frame)
-  }, [activeNoteId, raw, messageNotes])
+  }
   function openComment(id: number, focusY?: number) {
     setActiveNoteId(id)
     setSidebarFocusY(focusY)
@@ -1936,10 +2070,11 @@ export function Reader({
       setView([])
     }
   }
-  function selectSidebarNote(note: Note) {
+  function selectSidebarNote(note: Note, cardHeight?: number) {
     setActiveNoteId(note.id)
     setSidebarFocusY(undefined)
     quickTarget.dismissNow()
+    revealReaderNote(note.id, cardHeight, false)
   }
   const hoveredNote = useMemo(
     () =>
@@ -2282,7 +2417,10 @@ export function Reader({
           title={t('message_comments')}
           notes={notes}
           activeId={activeNoteId}
-          onSelect={(note) => setActiveNoteId(note.id)}
+          onSelect={(note) => {
+            setActiveNoteId(note.id)
+            revealReaderNote(note.id, undefined, true)
+          }}
           close={() => setView(undefined)}
           remove={readonly ? undefined : remove}
           edit={readonly ? undefined : editComment}

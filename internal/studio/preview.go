@@ -1515,6 +1515,17 @@ html.sw-region .sw-pin{cursor:pointer!important}
       updateRegionMode();
     }else if(d.type==='sw-clear-selection'){
       try{var ss=window.getSelection();if(ss)ss.removeAllRanges();}catch(_){}
+    }else if(d.type==='sw-wheel'){
+      var dx=Number(d.deltaX)||0,dy=Number(d.deltaY)||0,by=window.scrollY;
+      window.scrollBy(dx,dy);
+      if(dy&&window.scrollY===by&&document.elementFromPoint){
+        var el=document.elementFromPoint(Math.round(window.innerWidth/2),Math.round(window.innerHeight/2));
+        while(el&&el!==document.body&&el!==document.documentElement){
+          var cs=window.getComputedStyle(el);
+          if((cs.overflowY==='auto'||cs.overflowY==='scroll')&&el.scrollHeight>el.clientHeight+1){el.scrollTop+=dy;break;}
+          el=el.parentElement;
+        }
+      }
     }else if(d.type==='sw-focus-note'){
       var fid=d.id===null||d.id===undefined?null:Number(d.id);
       state.activeNoteId=fid!==null&&isFinite(fid)?fid:null;
@@ -1522,7 +1533,18 @@ html.sw-region .sw-pin{cursor:pointer!important}
       renderMarks();
       if(state.activeNoteId!==null&&overlayRoot){
         var focused=overlayRoot().querySelector('[data-note-id="'+state.activeNoteId+'"]');
-        if(focused&&focused.scrollIntoView){try{focused.scrollIntoView({behavior:'smooth',block:'center',inline:'nearest'});}catch(_){}}
+        if(focused){
+          if(d.onlyIfNeeded){
+            var rc=focused.getBoundingClientRect();
+            var topPad=Math.max(12,Number(d.topPad)||20),bottomPad=Math.max(12,Number(d.bottomPad)||20);
+            var cardH=Math.min(Math.max(36,Number(d.cardHeight)||110),Math.max(60,(window.innerHeight-topPad-bottomPad)*0.78));
+            var minY=topPad,maxY=Math.max(minY+12,window.innerHeight-bottomPad-cardH);
+            if(rc.top<minY)window.scrollBy({top:rc.top-(minY+12),behavior:'smooth'});
+            else if(rc.top>maxY)window.scrollBy({top:rc.top-maxY,behavior:'smooth'});
+          }else if(focused.scrollIntoView){
+            try{focused.scrollIntoView({behavior:'smooth',block:'center',inline:'nearest'});}catch(_){}
+          }
+        }
       }
     }else if(d.type==='sw-ping'){
       post('ready',{url:currentPageUrl(),suffix:currentPreviewSuffix(),title:currentDocTitle()});

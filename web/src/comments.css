@@ -842,6 +842,7 @@ dialog .noteSidebar {
   position: relative;
   display: block;
   padding: 0;
+  overflow: hidden;
 }
 .noteSpatialTrack {
   position: relative;
@@ -853,11 +854,21 @@ dialog .noteSidebar {
 }
 .noteSidebar .noteListItems.spatial > .noteSpatialTrack {
   display: block;
+  height: 100%;
 }
 .noteSidebar .noteListItems.spatial .noteCard {
   position: absolute;
   left: 0;
   right: 0;
+  top: 0;
+  will-change: transform;
+}
+.noteSidebar .noteListItems.spatial > .noteSpatialTrack.animating .noteCard {
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 .noteSidebar .noteCard {
   position: relative;
