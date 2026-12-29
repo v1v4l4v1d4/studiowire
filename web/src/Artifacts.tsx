@@ -54,6 +54,7 @@ import {
   measureSelectionAnchor,
   NoteList,
   useCommentQuickTarget,
+  useWideComments,
   useSettledSelection,
   type InspectorMenuItem,
   type SelectionAnchor,
@@ -102,6 +103,65 @@ function parseMeta(raw?: string): any {
   } catch {
     return undefined
   }
+}
+
+function isArtifactRegionNote(note: Note, kind?: string) {
+  const meta = parseMeta(note.target_meta) || {}
+  if (meta.mode === 'whole' || meta.mode === 'preview') return false
+  if (kind === 'image') {
+    const whole = meta.x === 0 && meta.y === 0 && meta.w >= 0.999 && meta.h >= 0.999
+    return typeof meta.x === 'number' && typeof meta.w === 'number' && meta.w > 0 && !whole
+  }
+  return kind === 'html' || kind === 'url' ? meta.mode === 'region' || meta.element === true : false
+}
+
+function sortedArtifactNotes(
+  artifact: Artifact | undefined,
+  frameOrder: { id: number; y: number; x: number }[],
+) {
+  if (!artifact) return []
+  const orderMap = new Map(frameOrder.map((item, index) => [item.id, index]))
+  const rank = (note: Note) => {
+    const meta = parseMeta(note.target_meta) || {}
+    const whole = meta.mode === 'whole' || meta.mode === 'preview' ? 1 : 0
+    return {
+      whole,
+      order: orderMap.get(note.id),
+      y: typeof meta.y === 'number' && Number.isFinite(meta.y) ? meta.y : Number.MAX_SAFE_INTEGER,
+      x: typeof meta.x === 'number' && Number.isFinite(meta.x) ? meta.x : Number.MAX_SAFE_INTEGER,
+      time: typeof meta.time === 'number' && Number.isFinite(meta.time) ? meta.time : Number.MAX_SAFE_INTEGER,
+      start: note.start,
+      id: note.id,
+    }
+  }
+  return [...artifact.comments].sort((a, b) => {
+    const ra = rank(a),
+      rb = rank(b)
+    if (ra.whole !== rb.whole) return ra.whole - rb.whole
+    if (
+      (artifact.kind === 'html' || artifact.kind === 'url') &&
+      (ra.order !== undefined || rb.order !== undefined)
+    ) {
+      return (ra.order ?? Number.MAX_SAFE_INTEGER) - (rb.order ?? Number.MAX_SAFE_INTEGER)
+    }
+    if (artifact.kind === 'image' && (ra.y !== rb.y || ra.x !== rb.x)) {
+      return ra.y - rb.y || ra.x - rb.x
+    }
+    if (artifact.kind === 'video' && ra.time !== rb.time) return ra.time - rb.time
+    if (ra.start !== rb.start) return ra.start - rb.start
+    if (ra.y !== rb.y) return ra.y - rb.y
+    if (ra.x !== rb.x) return ra.x - rb.x
+    return ra.id - rb.id
+  })
+}
+
+function artifactRegionNumbers(artifact: Artifact | undefined, frameOrder: { id: number; y: number; x: number }[]) {
+  const map: Record<number, number> = {}
+  let next = 0
+  for (const note of sortedArtifactNotes(artifact, frameOrder)) {
+    if (isArtifactRegionNote(note, artifact?.kind)) map[note.id] = ++next
+  }
+  return map
 }
 
 function extractHtmlTitle(raw?: string): string {
@@ -178,7 +238,7 @@ function formatTimestamp(seconds: number) {
   return String(minutes).padStart(2, '0') + ':' + String(secs).padStart(2, '0')
 }
 
-function sourcePieces(text: string, offset: number, marks: SourceRange[]) {
+function sourcePieces(text: string, offset: number, marks: SourceRange[], activeNoteId?: number) {
   if (!text.length) return null
   const stops = new Set([offset, offset + text.length])
   const relevant = marks.filter((c) => c.start < offset + text.length && c.end > offset)
@@ -198,7 +258,7 @@ function sourcePieces(text: string, offset: number, marks: SourceRange[]) {
         key={start}
         data-artifact-source={start}
         data-artifact-notes={ids.join(' ')}
-        className="artifactMark"
+        className={'artifactMark' + (activeNoteId !== undefined && ids.includes(activeNoteId) ? ' active' : '')}
       >
         {value}
       </mark>
@@ -223,6 +283,7 @@ function ArtifactSource({
   onLeaveMark,
   onClickMark,
   onScrollClear,
+  activeNoteId,
 }: {
   content: string
   kind: string
@@ -236,6 +297,7 @@ function ArtifactSource({
   onLeaveMark?: () => void
   onClickMark?: (noteId: number, anchor: SelectionAnchor) => void
   onScrollClear?: () => void
+  activeNoteId?: number
 }) {
   const lines = useMemo(() => {
     const out: { text: string; offset: number; no: number }[] = []
@@ -311,7 +373,7 @@ function ArtifactSource({
           .filter((id) => id > 0)
         if (mark && ids?.length && window.getSelection()?.isCollapsed) {
           event.preventDefault()
-          if (readonly || ids.length > 1 || !onClickMark) {
+          if (!onClickMark) {
             onOpenNotes(ids)
           } else {
             onClickMark(
@@ -337,7 +399,9 @@ function ArtifactSource({
             <span className="artifactLineNo" aria-hidden="true">
               {line.no}
             </span>
-            <span className="artifactLineText">{sourcePieces(line.text, line.offset, marks)}</span>
+            <span className="artifactLineText">
+              {sourcePieces(line.text, line.offset, marks, activeNoteId)}
+            </span>
           </div>
         ))}
       </div>
@@ -452,6 +516,11 @@ export function ArtifactViewer({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [view, setView] = useState<number[]>()
+  const [activeNoteId, setActiveNoteId] = useState<number>()
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarFocusY, setSidebarFocusY] = useState<number>()
+  const [editRequest, setEditRequest] = useState<{ id: number; token: number }>()
+  const [frameOrder, setFrameOrder] = useState<{ id: number; y: number; x: number }[]>([])
   const [frameEpoch, setFrameEpoch] = useState(0)
   const [frameReload, setFrameReload] = useState(0)
   const [frameBootSrc, setFrameBootSrc] = useState('')
@@ -480,6 +549,8 @@ export function ArtifactViewer({
   const [videoSrc, setVideoSrc] = useState('')
   const [videoFailed, setVideoFailed] = useState(false)
   const shellRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const wide = useWideComments(contentRef)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const sourceRef = useRef<HTMLDivElement>(null)
   const markdownScrollRef = useRef<HTMLDivElement>(null)
@@ -532,6 +603,7 @@ export function ArtifactViewer({
   const quickTarget = useCommentQuickTarget(
     !readonly && !draft && !editingNote && !pick && !view && !imageDragging && !imagePanning,
   )
+  const activeMarkId = draft ? 0 : (editingNote?.note.id ?? activeNoteId)
   const hoveredNote = useMemo(
     () =>
       quickTarget.target && artifact
@@ -539,6 +611,49 @@ export function ArtifactViewer({
         : undefined,
     [artifact, quickTarget.target],
   )
+  function openArtifactComments() {
+    if (wide && artifact && artifact.comments.length > 0) {
+      setSidebarOpen(true)
+      setView(undefined)
+    } else {
+      setView([])
+    }
+  }
+  function focusArtifactNote(id: number, focusY?: number) {
+    setActiveNoteId(id)
+    setSidebarFocusY(focusY)
+    quickTarget.dismissNow()
+    if (wide && artifact && artifact.comments.length > 0) {
+      setSidebarOpen(true)
+      setView(undefined)
+    } else {
+      setView([])
+    }
+  }
+  function selectArtifactSidebarNote(note: Note) {
+    setActiveNoteId(note.id)
+    setSidebarFocusY(undefined)
+    quickTarget.dismissNow()
+  }
+  useEffect(() => {
+    if (activeNoteId === undefined || !artifact) return
+    const frame = requestAnimationFrame(() => {
+      if (artifact.kind === 'html' || artifact.kind === 'url') {
+        iframeRef.current?.contentWindow?.postMessage({ type: 'sw-focus-note', id: activeNoteId }, '*')
+        return
+      }
+      const sourceMode =
+        artifact.kind === 'text' || (artifact.kind === 'markdown' && mode === 'source')
+      const target =
+        artifact.kind === 'image'
+          ? shellRef.current?.querySelector<HTMLElement>('.artifactImageMark.active')
+          : sourceMode
+            ? sourceRef.current?.querySelector<HTMLElement>('mark.artifactMark.active')
+            : markdownRef.current?.querySelector<HTMLElement>('mark.artifactMark.active')
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeNoteId, artifact?.kind, artifact?.comments, mode])
 
   useEffect(() => {
     let active = true
@@ -559,6 +674,10 @@ export function ArtifactViewer({
     setValue('')
     setError('')
     setView(undefined)
+    setActiveNoteId(undefined)
+    setSidebarOpen(true)
+    setSidebarFocusY(undefined)
+    setFrameOrder([])
     setRegionMode(false)
     setFrameEpoch(0)
     setFrameReload(0)
@@ -703,12 +822,41 @@ export function ArtifactViewer({
     }
   }, [presentation])
 
+  const regionNumbers = useMemo(
+    () => artifactRegionNumbers(artifact, frameOrder),
+    [artifact, frameOrder],
+  )
   const htmlMarks = useMemo(
     () =>
       artifact?.kind === 'html' || artifact?.kind === 'url'
-        ? artifact.comments.map((c) => ({ id: c.id, quote: c.quote, meta: parseMeta(c.target_meta) }))
+        ? [
+            ...artifact.comments.map((c) => ({
+              id: c.id,
+              quote: c.quote,
+              meta: parseMeta(c.target_meta),
+              number: regionNumbers[c.id],
+            })),
+            ...(draft
+              ? [
+                  {
+                    id: 0,
+                    quote: draft.quote,
+                    meta: parseMeta(draft.meta),
+                    number: isArtifactRegionNote(
+                      {
+                        target_meta: draft.meta,
+                        target_kind: draft.kind,
+                      } as Note,
+                      artifact.kind,
+                    )
+                      ? Object.keys(regionNumbers).length + 1
+                      : undefined,
+                  },
+                ]
+              : []),
+          ]
         : [],
-    [artifact?.kind, artifact?.comments],
+    [artifact?.kind, artifact?.comments, draft, regionNumbers],
   )
 
   useEffect(() => {
@@ -718,12 +866,13 @@ export function ArtifactViewer({
         type: 'sw-render',
         html: artifact.content || '',
         marks: htmlMarks,
+        activeNoteId: activeMarkId ?? null,
         regionMode,
         clearDraft: !pick && !draft,
       },
       '*',
     )
-  }, [artifact?.kind, artifact?.content, htmlMarks, regionMode, mode, frameEpoch, Boolean(pick || draft)])
+  }, [artifact?.kind, artifact?.content, htmlMarks, activeMarkId, regionMode, mode, frameEpoch, Boolean(pick || draft)])
 
   useEffect(() => {
     if (!artifact || artifact.kind !== 'url' || frameEpoch === 0) return
@@ -731,12 +880,13 @@ export function ArtifactViewer({
       {
         type: 'sw-sync',
         marks: htmlMarks,
+        activeNoteId: activeMarkId ?? null,
         regionMode,
         clearDraft: !pick && !draft,
       },
       '*',
     )
-  }, [artifact?.kind, htmlMarks, regionMode, frameEpoch, frameReload, Boolean(pick || draft)])
+  }, [artifact?.kind, htmlMarks, activeMarkId, regionMode, frameEpoch, frameReload, Boolean(pick || draft)])
 
   useEffect(() => {
     if (!artifact || (artifact.kind !== 'html' && artifact.kind !== 'url')) return
@@ -845,17 +995,26 @@ export function ArtifactViewer({
       } else if (data.type === 'select-text') {
         const quote = String(data.quote || '').trim()
         if (!quote) return
+        const meta: Record<string, unknown> = {
+          mode: 'text',
+          selector: String(data.selector || '').slice(0, 240),
+        }
+        if (data.tag) meta.tag = String(data.tag).slice(0, 180)
+        if (typeof data.textOffset === 'number' && Number.isFinite(data.textOffset)) {
+          meta.textOffset = Math.max(0, Math.round(data.textOffset))
+        }
+        for (const key of ['x', 'y', 'w', 'h'] as const) {
+          if (typeof data[key] === 'number' && Number.isFinite(data[key])) {
+            meta[key] = Math.round(data[key])
+          }
+        }
         setPick({
           kind: frameKind,
           start: 0,
           end: 0,
           quote,
           visible: quote,
-          meta: JSON.stringify({
-            mode: 'text',
-            selector: String(data.selector || '').slice(0, 240),
-            ...(data.tag ? { tag: String(data.tag).slice(0, 180) } : {}),
-          }),
+          meta: JSON.stringify(meta),
           anchor: frameAnchor(data.anchor || data.rect),
         })
       } else if (data.type === 'select-region') {
@@ -878,20 +1037,38 @@ export function ArtifactViewer({
       } else if (data.type === 'leave-note') {
         quickTarget.leaveSource()
       } else if (data.type === 'click-note' && typeof data.id === 'number') {
-        if (readonly) setView([Number(data.id)])
-        else
-          quickTarget.clickSource(
-            Number(data.id),
-            frameAnchor(data.anchor || data.rect, data.pin ? 'beside' : undefined),
-          )
+        const id = Number(data.id)
+        const y =
+          typeof data.y === 'number'
+            ? (iframeRef.current?.getBoundingClientRect().top ?? 0) + Number(data.y)
+            : undefined
+        focusArtifactNote(id, y)
       } else if (data.type === 'open-notes' && Array.isArray(data.ids)) {
         const ids = data.ids.map(Number).filter(Number.isFinite)
-        if (ids.length) setView(ids)
+        if (ids.length) {
+          if (wide && (artifactRef.current?.comments.length ?? 0) > 0) {
+            setActiveNoteId(ids[0])
+            setSidebarOpen(true)
+            setView(undefined)
+          } else {
+            setView(ids)
+          }
+        }
+      } else if (data.type === 'note-order' && Array.isArray(data.orders)) {
+        setFrameOrder(
+          data.orders
+            .map((item: any) => ({
+              id: Number(item.id),
+              y: Number(item.y) || 0,
+              x: Number(item.x) || 0,
+            }))
+            .filter((item: any) => Number.isFinite(item.id) && item.id > 0),
+        )
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [artifact?.kind, readonly, room.id, request.sender, backend.id, backend.url, backend.key])
+  }, [artifact?.kind, readonly, wide, room.id, request.sender, backend.id, backend.url, backend.key])
 
   const sourceKind = artifact?.kind === 'text' || artifact?.kind === 'markdown' || artifact?.kind === 'html'
   const sourceVisible = !!artifact && sourceKind && (artifact.kind === 'text' || mode === 'source')
@@ -972,6 +1149,12 @@ export function ArtifactViewer({
     setValue('')
     setError('')
     quickTarget.dismissNow()
+    if (wide) {
+      setSidebarOpen(true)
+      setView(undefined)
+      setActiveNoteId(undefined)
+      setSidebarFocusY(pick.anchor.top)
+    }
     window.getSelection()?.removeAllRanges()
   }
 
@@ -1290,6 +1473,7 @@ export function ArtifactViewer({
       quote,
       visible: quote,
       meta: JSON.stringify({
+        mode: whole ? 'whole' : 'region',
         x: round5(region.x),
         y: round5(region.y),
         w: round5(region.w),
@@ -1377,6 +1561,11 @@ export function ArtifactViewer({
     setPick(undefined)
     setValue('')
     setError('')
+    if (wide) {
+      setSidebarOpen(true)
+      setView(undefined)
+      setActiveNoteId(undefined)
+    }
   }
 
   function beginVideoDraft() {
@@ -1395,6 +1584,11 @@ export function ArtifactViewer({
     setPick(undefined)
     setValue('')
     setError('')
+    if (wide) {
+      setSidebarOpen(true)
+      setView(undefined)
+      setActiveNoteId(undefined)
+    }
   }
 
   function cancelDraft() {
@@ -1459,6 +1653,7 @@ export function ArtifactViewer({
       setValue('')
       setImageRegion(undefined)
       onChanged()
+      iframeRef.current?.contentWindow?.postMessage({ type: 'sw-clear-selection' }, '*')
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -1499,7 +1694,7 @@ export function ArtifactViewer({
     let meta = JSON.stringify({ mode: 'whole' })
     if (artifact.kind === 'image') {
       quote = t('artifact_whole_image')
-      meta = JSON.stringify({ x: 0, y: 0, w: 1, h: 1 })
+      meta = JSON.stringify({ mode: 'whole', x: 0, y: 0, w: 1, h: 1 })
     } else if (artifact.kind === 'video' || artifact.kind === 'audio') {
       const mediaEl = artifact.kind === 'audio' ? audioRef.current : videoRef.current
       const seconds = Math.round((mediaEl?.currentTime || 0) * 1000) / 1000
@@ -1637,6 +1832,27 @@ export function ArtifactViewer({
   const shownNotes = artifact
     ? artifact.comments.filter((note) => !view?.length || view.includes(note.id))
     : []
+  const orderedArtifactNotes = useMemo(
+    () => sortedArtifactNotes(artifact, frameOrder),
+    [artifact, frameOrder],
+  )
+  const showSidebar =
+    wide && Boolean(artifact && (artifact.comments.length > 0 || draft)) && sidebarOpen
+  const draftIndex = useMemo(() => {
+    if (!draft) return orderedArtifactNotes.length
+    const draftMeta = parseMeta(draft.meta) || {}
+    const idx = orderedArtifactNotes.findIndex((note) => {
+      const meta = parseMeta(note.target_meta) || {}
+      if (artifact?.kind === 'html' || artifact?.kind === 'url' || artifact?.kind === 'image') {
+        if (typeof draftMeta.y === 'number' && typeof meta.y === 'number') {
+          return meta.y > draftMeta.y || (meta.y === draftMeta.y && (meta.x || 0) > (draftMeta.x || 0))
+        }
+      }
+      if (draft.start > 0 && note.start > 0) return note.start > draft.start
+      return false
+    })
+    return idx < 0 ? orderedArtifactNotes.length : idx
+  }, [draft, orderedArtifactNotes, artifact?.kind])
   const imageMarks =
     artifact?.kind === 'image'
       ? artifact.comments
@@ -1782,7 +1998,8 @@ export function ArtifactViewer({
 
   const body = (
     <>
-      <div className="artifactShell" ref={shellRef}>
+      <div className={'inspectorContent' + (showSidebar ? ' withSidebar' : '')} ref={contentRef}>
+        <div className="artifactShell" ref={shellRef}>
         {loading && !thumbSrc ? (
           <div className="artifactState">{t('artifact_loading')}</div>
         ) : loadError ? (
@@ -1827,10 +2044,13 @@ export function ArtifactViewer({
                 targetEndLine={request.endLine}
                 rootRef={sourceRef}
                 readonly={readonly}
-                onOpenNotes={setView}
+                activeNoteId={activeMarkId}
+                onOpenNotes={(ids) => {
+                  if (ids.length) focusArtifactNote(ids[0])
+                }}
                 onHoverMark={quickTarget.enterSource}
                 onLeaveMark={quickTarget.leaveSource}
-                onClickMark={quickTarget.clickSource}
+                onClickMark={(noteId, anchor) => focusArtifactNote(noteId, anchor.top)}
                 onScrollClear={() => {
                   quickTarget.dismissNow()
                   setPick((old) => (old?.kind === artifact.kind ? undefined : old))
@@ -1891,19 +2111,13 @@ export function ArtifactViewer({
                       window.getSelection()?.isCollapsed
                     ) {
                       event.preventDefault()
-                      if (readonly || ids.length > 1) {
-                        setView(ids)
-                      } else {
-                        quickTarget.clickSource(
-                          ids[0],
-                          measureNoteMarksAnchor(
-                            markdownRef.current,
-                            'data-artifact-notes',
-                            ids[0],
-                            mark,
-                          ),
-                        )
-                      }
+                      const anchor = measureNoteMarksAnchor(
+                        markdownRef.current,
+                        'data-artifact-notes',
+                        ids[0],
+                        mark,
+                      )
+                      focusArtifactNote(ids[0], anchor.top)
                     }
                   }}
                 >
@@ -1921,6 +2135,7 @@ export function ArtifactViewer({
                           notesAttr: 'data-artifact-notes',
                           markClass: 'artifactMark',
                           quoteMarks: markdownQuoteMarks,
+                          activeNoteId: activeMarkId,
                         },
                       ),
                     ]}
@@ -2108,6 +2323,7 @@ export function ArtifactViewer({
                         />
                       )}
                       {imageMarks.map(({ note, index, meta }) => {
+                        const regionNo = regionNumbers[note.id]
                         const x = clamp01(meta.x)
                         const y = clamp01(meta.y)
                         const w = Math.min(1 - x, clamp01(meta.w))
@@ -2116,7 +2332,10 @@ export function ArtifactViewer({
                           <button
                             key={note.id}
                             type="button"
-                            className="artifactImageMark"
+                            className={
+                              'artifactImageMark' + (activeMarkId === note.id ? ' active' : '')
+                            }
+                            data-note-id={note.id}
                             style={{
                               left: x * 100 + '%',
                               top: y * 100 + '%',
@@ -2139,19 +2358,12 @@ export function ArtifactViewer({
                             onPointerLeave={() => quickTarget.leaveSource()}
                             onClick={(event) => {
                               event.stopPropagation()
-                              if (readonly) {
-                                setView([note.id])
-                              } else {
-                                const badge =
-                                  event.currentTarget.querySelector('span') || event.currentTarget
-                                quickTarget.clickSource(note.id, {
-                                  ...measureElementAnchor(badge),
-                                  placement: 'beside',
-                                })
-                              }
+                              const badge =
+                                event.currentTarget.querySelector('span') || event.currentTarget
+                              focusArtifactNote(note.id, measureElementAnchor(badge).top)
                             }}
                           >
-                            <span>{index + 1}</span>
+                            {regionNo !== undefined && <span>{regionNo}</span>}
                           </button>
                         )
                       })}
@@ -2217,7 +2429,7 @@ export function ArtifactViewer({
               onOpenComments={() => {
                 if (artifact?.kind === 'video') videoRef.current?.pause()
                 if (artifact?.kind === 'audio') audioRef.current?.pause()
-                setView([])
+                openArtifactComments()
               }}
             />
           </div>
@@ -2235,6 +2447,17 @@ export function ArtifactViewer({
               rememberStageScroll()
               const anchor = quickTarget.target!.anchor
               quickTarget.dismissNow()
+              if (wide) {
+                setActiveNoteId(hoveredNote.id)
+                setSidebarOpen(true)
+                setView(undefined)
+                setSidebarFocusY(anchor.top)
+                setEditRequest((previous) => ({
+                  id: hoveredNote.id,
+                  token: (previous?.token ?? 0) + 1,
+                }))
+                return
+              }
               setPick(undefined)
               setDraft(undefined)
               setEditingNote({ note: hoveredNote, anchor })
@@ -2249,7 +2472,7 @@ export function ArtifactViewer({
           />
         )}
 
-        {artifact && (editingNote || draft || (!readonly && pick)) && (
+        {artifact && !(wide && draft) && (editingNote || draft || (!readonly && pick)) && (
           <FloatingSelectionPopover
             anchor={editingNote ? editingNote.anchor : (draft ?? pick)!.anchor}
             writingQuote={
@@ -2286,11 +2509,54 @@ export function ArtifactViewer({
             {error}
           </p>
         )}
+        </div>
+        {showSidebar && artifact && (
+          <NoteList
+            inline
+            title={t('comments_panel')}
+            notes={orderedArtifactNotes}
+            activeId={activeNoteId}
+            onSelect={selectArtifactSidebarNote}
+            focusY={sidebarFocusY}
+            close={() => setSidebarOpen(false)}
+            remove={readonly ? undefined : remove}
+            edit={readonly ? undefined : editComment}
+            attach={readonly ? undefined : queue}
+            pending={queued}
+            regionNumbers={regionNumbers}
+            editRequest={editRequest}
+            draft={
+              wide && draft
+                ? {
+                    quote: draft.visible || draft.quote,
+                    value,
+                    busy,
+                    error,
+                    onChange: setValue,
+                    onSave: () => void save(),
+                    onCancel: cancelDraft,
+                  }
+                : undefined
+            }
+            draftIndex={draftIndex}
+            directComment={
+              !readonly && request.messageId
+                ? {
+                    placeholder: directPlaceholder,
+                    onSubmit: submitDirectArtifactComment,
+                  }
+                : undefined
+            }
+          />
+        )}
       </div>
-      {view && artifact && (
+      {view && !showSidebar && artifact && (
         <NoteList
           title={t('artifact_comments')}
           notes={shownNotes}
+          activeId={activeNoteId}
+          onSelect={(note) => setActiveNoteId(note.id)}
+          regionNumbers={regionNumbers}
           close={() => setView(undefined)}
           remove={readonly ? undefined : remove}
           edit={readonly ? undefined : editComment}

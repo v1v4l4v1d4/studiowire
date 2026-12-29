@@ -378,12 +378,20 @@ export function rehypeMarkdownMarks(
     notesAttr?: string
     markClass?: string
     quoteMarks?: QuoteMark[]
+    activeNoteId?: number
   },
 ) {
   const sourceAttr = opts?.sourceAttr || 'data-source'
   const notesAttr = opts?.notesAttr || 'data-notes'
   const markClass = opts?.markClass
   const quoteMarks = opts?.quoteMarks
+  const activeNoteId = opts?.activeNoteId
+  const classFor = (ids: string | number[]) => {
+    const list = Array.isArray(ids) ? ids : String(ids).split(' ').map(Number)
+    return [markClass, activeNoteId !== undefined && list.includes(activeNoteId) ? 'active' : '']
+      .filter(Boolean)
+      .join(' ')
+  }
   return () => (tree: any) => {
     const positions: number[] = []
     let original = 0
@@ -441,7 +449,7 @@ export function rehypeMarkdownMarks(
             ...(ids
               ? {
                   [notesAttr]: ids,
-                  ...(markClass ? { className: markClass } : {}),
+                  ...(classFor(ids) ? { className: classFor(ids) } : {}),
                 }
               : {}),
           },
@@ -578,7 +586,7 @@ export function rehypeMarkdownMarks(
             ...(idsStr
               ? {
                   [notesAttr]: idsStr,
-                  ...(markClass ? { className: markClass } : {}),
+                  ...(classFor(idsStr) ? { className: classFor(idsStr) } : {}),
                 }
               : {}),
           },
@@ -598,6 +606,7 @@ type MessageBodyProps = {
   artifactRoomId?: string
   artifactSender?: Actor
   onOpenArtifact?: (target: LocalArtifactHref) => void
+  activeNoteId?: number
 }
 
 function sameMarks(a?: MarkRange[], b?: MarkRange[]) {
@@ -623,6 +632,7 @@ export const MessageBody = memo(
     artifactRoomId,
     artifactSender,
     onOpenArtifact,
+    activeNoteId,
   }: MessageBodyProps) {
     const latestRef = useRef({
       artifactBackend,
@@ -698,7 +708,16 @@ export const MessageBody = memo(
         <div className="sourceText">
           {segments(text, 0, marks ?? []).map(({ start, ids, value }) =>
             ids ? (
-              <mark key={start} data-source={start} data-notes={ids}>
+              <mark
+                key={start}
+                data-source={start}
+                data-notes={ids}
+                className={
+                  activeNoteId !== undefined && ids.split(' ').map(Number).includes(activeNoteId)
+                    ? 'active'
+                    : undefined
+                }
+              >
                 {value}
               </mark>
             ) : (
@@ -716,7 +735,7 @@ export const MessageBody = memo(
         remarkPlugins={[gfm, remarkAutoLinks, math, remarkMentions]}
         rehypePlugins={[
           [katex, { trust: false, maxSize: 20, maxExpand: 1000, strict: 'ignore' }],
-          ...(marks ? [rehypeMarkdownMarks(text, prepared, marks)] : []),
+          ...(marks ? [rehypeMarkdownMarks(text, prepared, marks, { activeNoteId })] : []),
         ]}
         skipHtml
         components={components}
@@ -734,5 +753,6 @@ export const MessageBody = memo(
     prev.artifactBackend?.url === next.artifactBackend?.url &&
     prev.artifactBackend?.key === next.artifactBackend?.key &&
     Boolean(prev.onOpenArtifact) === Boolean(next.onOpenArtifact) &&
+    prev.activeNoteId === next.activeNoteId &&
     sameMarks(prev.marks, next.marks),
 )

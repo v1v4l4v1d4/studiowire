@@ -242,17 +242,24 @@ section.artifactPane.artifactViewer {
   -webkit-user-select: text;
 }
 .artifactMark {
-  background: #ffe38a;
+  background: transparent;
   color: inherit;
-  border-bottom: 2px solid #e9a400;
+  border-bottom: 2px solid #f0c040;
   border-radius: 2px;
   padding: 0;
   cursor: pointer;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
 }
 .artifactMark:hover {
-  background: var(--sun);
+  background: rgba(255, 220, 98, 0.24);
+}
+.artifactMark.active {
+  background: rgba(255, 220, 98, 0.52);
+  border-bottom-color: #d49600;
 }
 
 /* Markdown preview */
@@ -357,7 +364,7 @@ iframe.artifactFrame {
 }
 .artifactImageMark {
   border: calc(2px / var(--img-zoom, 1)) solid #e59400;
-  background: rgba(255, 220, 98, 0.24);
+  background: rgba(255, 220, 98, 0.12);
   box-shadow: 0 0 0 calc(1px / var(--img-zoom, 1)) rgba(255, 255, 255, 0.55) inset;
   cursor: pointer;
   pointer-events: auto;
@@ -384,7 +391,11 @@ iframe.artifactFrame {
   font: 700 10.5px/1 ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
 }
 .artifactImageMark:hover {
-  background: rgba(255, 220, 98, 0.4);
+  background: rgba(255, 220, 98, 0.3);
+}
+.artifactImageMark.active {
+  background: rgba(255, 220, 98, 0.52);
+  border-color: #d49600;
 }
 .artifactImageDraft {
   border: calc(2px / var(--img-zoom, 1)) dashed #d18c00;

@@ -1,7 +1,7 @@
 import { test, expect, chromium } from '@playwright/test'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -4725,4 +4725,212 @@ test('真实文字行测量：五短段落完整、六短段落按第五行底�
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(responsive.locator('.markdown')).toHaveClass(/short/)
   await expect(responsive.getByRole('button', { name: '展开全文', exact: true })).toBeVisible()
+})
+
+test('HTML 跨标签文字评论刷新原位恢复、两态高亮与宽屏飞书式评论栏双向联动', async ({
+  page,
+}) => {
+  const now = Date.now()
+  const room = {
+    id: 'r',
+    name: 'HTML 评论联动工作室',
+    archived: false,
+    revision: 1,
+    last_incoming_id: 1,
+    last_seen_id: 1,
+    members: { codex: { id: 'c', project: 'p', path: '/work', title: 'Codex', state: 'idle' } },
+  }
+  const messages: any[] = [
+    {
+      id: 1,
+      from: 'codex',
+      to: 'user',
+      body: '请查看 [演示页面](file:///tmp/demo.html) 的评论。',
+      status: 'posted',
+      time: now - 1000,
+      comments: [],
+    },
+  ]
+  const comments: any[] = []
+  let nextCommentId = 1
+  const html = `<!doctype html><html><head><style>
+    body{font-family:system-ui,sans-serif;padding:18px;font-size:16px;line-height:1.75;color:#24222c}
+    .gap{height:1000px}
+    code{background:#eef0ff;padding:1px 4px;border-radius:4px}
+  </style></head><body>
+    <p id="top">顶部说明：跨节点 <code>inline code</code>
+      与 <strong>加粗文字用于验证跨标签与空白归一化还原并会在较窄的预览区域里换到多行显示继续增加文字直到确定至少两行。</strong>
+      结尾标记。</p>
+    <div class="gap">中间留白</div>
+    <p id="bottom">底部评论目标：刷新后仍能定位第二条评论。</p>
+  </body></html>`
+  await page.setViewportSize({ width: 1680, height: 1000 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'Mac Studio', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'r' }))
+  })
+  await page.route('**/api/rooms', (route) =>
+    route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/r/messages**', (route) => route.fulfill({ json: messages }))
+  await page.route('**/api/rooms/r/artifact**', (route) =>
+    route.fulfill({
+      json: {
+        path: '/tmp/demo.html',
+        name: 'demo.html',
+        kind: 'html',
+        size: html.length,
+        mime: 'text/html',
+        content: html,
+        comments,
+      },
+    }),
+  )
+  await page.route('**/api/rooms/r/comments**', (route) => {
+    if (route.request().method() !== 'POST' || !route.request().url().endsWith('/comments'))
+      return route.fulfill({ json: {} })
+    const body = route.request().postDataJSON()
+    const note = {
+      id: nextCommentId++,
+      message_id: body.message_id,
+      from: 'user',
+      start: 0,
+      end: 0,
+      quote: body.quote,
+      line: 0,
+      last_line: 0,
+      text: body.text,
+      time: now + noteId(),
+      target_path: body.target_path,
+      target_kind: body.target_kind,
+      target_meta: body.target_meta,
+    }
+    comments.push(note)
+    messages[0].comments = [...comments]
+    return route.fulfill({ json: note })
+  })
+  function noteId() {
+    return comments.length * 100
+  }
+  async function openWideViewer() {
+    await expect(page.getByRole('heading', { name: room.name })).toBeVisible()
+    await page.waitForTimeout(350)
+    if ((await page.locator('iframe.artifactFrame').count()) === 0) {
+      await page.locator('article.line .artifactLink').click()
+    }
+    await expect(page.locator('iframe.artifactFrame')).toBeVisible()
+    if ((await page.locator('dialog.artifactViewer[open] iframe.artifactFrame').count()) === 0) {
+      const expand = page.getByRole('button', { name: '弹窗展开', exact: true })
+      if (await expand.count()) await expand.click()
+    }
+    await expect(page.locator('dialog.artifactViewer[open] iframe.artifactFrame')).toBeVisible()
+    return page.frameLocator('iframe.artifactFrame')
+  }
+  async function activeContentFrame() {
+    const handle = await page.locator('iframe.artifactFrame').last().elementHandle()
+    return (await handle!.contentFrame())!
+  }
+  async function selectParagraph(_frame: ReturnType<typeof page.frameLocator>, selector: string) {
+    const child = await activeContentFrame()
+    await child.waitForSelector(selector)
+    await child.evaluate((sel) => {
+      const p = document.querySelector(sel)!
+      p.scrollIntoView({ block: 'center' })
+      const range = document.createRange()
+      range.selectNodeContents(p)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+    }, selector)
+    await expect(page.locator('.notePopover')).toBeVisible()
+  }
+  async function saveComment(frame: ReturnType<typeof page.frameLocator>, selector: string, text: string) {
+    await selectParagraph(frame, selector)
+    await page.locator('.notePopover').getByRole('button', { name: '评论', exact: true }).click()
+    const draftCard = page.locator('.noteSidebar .noteDraftCard')
+    await expect(draftCard).toBeVisible()
+    const textarea = draftCard.getByLabel('输入评论')
+    await expect(textarea).toBeFocused()
+    await textarea.fill(text)
+    await textarea.press('Enter')
+    await expect(draftCard).toHaveCount(0)
+  }
+
+  await page.goto('/')
+  let frame = await openWideViewer()
+  // Save bottom first (id 1), then top (id 2); sidebar must still follow document order.
+  await saveComment(frame, '#bottom', '底部评论卡片内容')
+  await expect(page.locator('.noteSidebar')).toBeVisible()
+  await saveComment(frame, '#top', '顶部评论卡片内容')
+  const cards = page.locator('.noteSidebar .noteCard')
+  await expect(cards).toHaveCount(2)
+  await expect
+    .poll(async () => (await cards.locator('blockquote').allTextContents()).map((s) => s.trim()))
+    .toEqual([expect.stringContaining('顶部说明'), expect.stringContaining('底部评论目标')])
+  let child = await activeContentFrame()
+  const markInfo = () =>
+    child.evaluate(() => {
+      const marks = [...document.querySelectorAll<HTMLElement>('.sw-text-mark[data-note-id]')]
+      return {
+        count: marks.length,
+        pins: document.querySelectorAll('.sw-pin').length,
+        topRects: marks.filter((m) => m.dataset.noteId === '2').map((m) => m.getBoundingClientRect().toJSON()),
+        background: marks[0] ? getComputedStyle(marks[0]).backgroundColor : '',
+        border: marks[0] ? getComputedStyle(marks[0]).borderBottomColor : '',
+        activeBackground: (() => {
+          const active = document.querySelector<HTMLElement>('.sw-text-mark.active')
+          return active ? getComputedStyle(active).backgroundColor : ''
+        })(),
+        activeId: document.querySelector<HTMLElement>('.sw-text-mark.active')?.dataset.noteId ?? '',
+        scrollY: Math.round(window.scrollY),
+      }
+    })
+  await expect.poll(async () => (await markInfo()).topRects?.length ?? 0).toBeGreaterThanOrEqual(2)
+  let info = await markInfo()
+  expect(info.pins).toBe(0)
+  expect(info.background).toBe('rgba(0, 0, 0, 0)')
+  expect(info.border).toBe('rgb(240, 192, 64)')
+
+  // Clicking the highlighted text inside the iframe activates the linked card and turns the text yellow.
+  const iframeBox = (await page.locator('iframe.artifactFrame').boundingBox())!
+  const topRect = info.topRects[0]
+  await page.mouse.click(iframeBox.x + topRect.x + topRect.width / 2, iframeBox.y + topRect.y + topRect.height / 2)
+  await expect(cards.first()).toHaveClass(/active/)
+  await expect(cards.first().locator('blockquote')).toContainText('顶部说明')
+  await expect(cards.first()).toHaveCSS('border-top-color', 'rgb(245, 184, 0)')
+  await expect.poll(async () => (await markInfo()).activeBackground).toBe('rgba(255, 220, 98, 0.52)')
+  expect((await markInfo()).activeId).toBe('2')
+
+  // Clicking the bottom card scrolls the iframe to the bottom comment and highlights it.
+  await cards.nth(1).click()
+  await expect.poll(async () => (await markInfo()).scrollY).toBeGreaterThan(300)
+  await expect(cards.nth(1)).toHaveClass(/active/)
+  await expect.poll(async () => (await markInfo()).activeId).toBe('1')
+  await cards.first().click()
+  await expect.poll(async () => (await markInfo()).scrollY).toBeLessThan(200)
+  await expect(cards.first()).toHaveClass(/active/)
+  mkdirSync(join(process.cwd(), '..', '.tmp'), { recursive: true })
+  await page.screenshot({ path: join(process.cwd(), '..', '.tmp', 'wide-html-comments-sidebar.png') })
+
+  // Full page reload: comments are fetched from backend and restored by normalized cross-node Range lookup.
+  await page.reload()
+  frame = await openWideViewer()
+  child = await activeContentFrame()
+  await expect(page.locator('.noteSidebar .noteCard')).toHaveCount(2)
+  await expect.poll(async () => (await markInfo()).count).toBeGreaterThanOrEqual(3)
+  info = await markInfo()
+  expect(info.pins).toBe(0)
+  expect(info.topRects.length).toBeGreaterThanOrEqual(2)
+  const frameWidth = await child.evaluate(() => window.innerWidth)
+  for (const rect of info.topRects) {
+    expect(rect.left).toBeGreaterThanOrEqual(0)
+    expect(rect.right).toBeLessThanOrEqual(frameWidth)
+    expect(rect.width).toBeGreaterThan(8)
+  }
+  expect(info.topRects[0].top).not.toBe(info.topRects[info.topRects.length - 1].top)
 })

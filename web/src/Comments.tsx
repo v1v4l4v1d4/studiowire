@@ -1,5 +1,5 @@
 import { t, commentsLabel, locale } from './i18n'
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
+import { Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import {
   ArrowLeft,
   Check,
@@ -453,6 +453,14 @@ export function NoteList({
   attach,
   pending = [],
   directComment,
+  inline = false,
+  activeId,
+  onSelect,
+  focusY,
+  draft,
+  draftIndex,
+  editRequest,
+  regionNumbers,
 }: {
   title: string
   notes: Note[]
@@ -466,6 +474,22 @@ export function NoteList({
     placeholder: string
     onSubmit: (text: string) => Promise<void>
   }
+  inline?: boolean
+  activeId?: number
+  onSelect?: (c: Note) => void
+  focusY?: number
+  draft?: {
+    quote: string
+    value: string
+    busy: boolean
+    error?: string
+    onChange: (value: string) => void
+    onSave: () => void
+    onCancel: () => void
+  }
+  draftIndex?: number
+  editRequest?: { id: number; token: number }
+  regionNumbers?: Record<number, number>
 }) {
   const [confirm, setConfirm] = useState(0)
   const [editingId, setEditingId] = useState(0)
@@ -476,6 +500,9 @@ export function NoteList({
   const [directText, setDirectText] = useState('')
   const [directBusy, setDirectBusy] = useState(false)
   const editAreaRef = useRef<HTMLTextAreaElement>(null)
+  const draftAreaRef = useRef<HTMLTextAreaElement>(null)
+  const itemsRef = useRef<HTMLDivElement>(null)
+  const cardRefs = useRef<Record<number, HTMLElement | null>>({})
   useLayoutEffect(() => {
     if (!editingId) return
     const el = editAreaRef.current
@@ -485,6 +512,44 @@ export function NoteList({
     el.setSelectionRange(end, end)
     el.scrollTop = el.scrollHeight
   }, [editingId])
+  useLayoutEffect(() => {
+    if (!draft) return
+    const el = draftAreaRef.current
+    if (!el) return
+    el.focus({ preventScroll: true })
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+    el.scrollTop = el.scrollHeight
+  }, [Boolean(draft)])
+  useEffect(() => {
+    if (!editRequest) return
+    const target = notes.find((n) => n.id === editRequest.id)
+    if (!target) return
+    setConfirm(0)
+    setEditingId(target.id)
+    setEditText(target.text)
+  }, [editRequest?.token])
+  useEffect(() => {
+    if (!activeId) return
+    const card = cardRefs.current[activeId]
+    if (!card) return
+    if (inline && typeof focusY === 'number') {
+      const scroller = itemsRef.current
+      if (!scroller) return
+      const s = scroller.getBoundingClientRect()
+      const r = card.getBoundingClientRect()
+      const next = Math.max(
+        0,
+        Math.min(
+          scroller.scrollHeight - scroller.clientHeight,
+          scroller.scrollTop + (r.top - s.top) - (focusY - s.top),
+        ),
+      )
+      scroller.scrollTo({ top: next, behavior: 'smooth' })
+    } else {
+      card.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [activeId, inline, focusY, notes.length])
   async function erase(c: Note) {
     setBusy(true)
     try {
@@ -527,8 +592,50 @@ export function NoteList({
   const shown = notes.filter((c) =>
     (c.quote + ' ' + c.text).toLowerCase().includes(query.trim().toLowerCase()),
   )
-  return (
-    <Modal title={title} close={close} className="noteList">
+  const draftCard = draft ? (
+    <section className="noteCard noteDraftCard active" key="draft">
+      <blockquote>{draft.quote}</blockquote>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          draft.onSave()
+        }}
+      >
+        <textarea
+          ref={draftAreaRef}
+          value={draft.value}
+          disabled={draft.busy}
+          maxLength={4000}
+          placeholder={t('write_comment')}
+          aria-label={t('write_comment')}
+          onChange={(e) => draft.onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (isCommentSubmitEnter(e)) {
+              e.preventDefault()
+              draft.onSave()
+              return
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              draft.onCancel()
+            }
+          }}
+        />
+        {draft.error && <p role="alert">{draft.error}</p>}
+        <div className="noteActions">
+          <button type="button" disabled={draft.busy} onClick={draft.onCancel}>
+            {t('cancel')}
+          </button>
+          <button className="primary" disabled={draft.busy || !draft.value.trim()}>
+            {draft.busy ? t('saving') : t('save_comment')}
+          </button>
+        </div>
+      </form>
+    </section>
+  ) : null
+  const content = (
+    <>
       {(notes.length > 3 || query) && (
         <input
           placeholder={t('search_comments')}
@@ -537,10 +644,23 @@ export function NoteList({
         />
       )}
       {error && <p role="alert">{error}</p>}
-      <div className="noteListItems">
+      <div className="noteListItems" ref={itemsRef}>
         {!shown.length && <p className="noteEmpty">{query.trim() ? t('no_comments') : t('no_comments_yet')}</p>}
-        {shown.map((c) => (
-        <section key={c.id}>
+        {shown.map((c, index) => (
+        <Fragment key={c.id}>
+        {inline && draftCard && index === (draftIndex ?? shown.length) && draftCard}
+        <section
+          key={c.id}
+          ref={(el) => {
+            cardRefs.current[c.id] = el
+          }}
+          className={'noteCard' + (activeId === c.id || editingId === c.id ? ' active' : '')}
+          onClick={(e) => {
+            if (!onSelect) return
+            if ((e.target as Element).closest('button,textarea,input,a,form')) return
+            onSelect(c)
+          }}
+        >
           <div className="noteMeta">
             {c.target_path ? (
               <>
@@ -571,7 +691,14 @@ export function NoteList({
               </>
             )}
           </div>
-          <blockquote>{c.quote}</blockquote>
+          <div className="noteQuoteRow">
+            {regionNumbers?.[c.id] !== undefined && (
+              <span className="noteRegionBadge" aria-hidden="true">
+                {regionNumbers[c.id]}
+              </span>
+            )}
+            <blockquote>{c.quote}</blockquote>
+          </div>
           {editingId === c.id ? (
             <form
               onSubmit={(e) => {
@@ -665,7 +792,9 @@ export function NoteList({
             </>
           )}
         </section>
+        </Fragment>
       ))}
+        {inline && draftCard && (draftIndex ?? shown.length) >= shown.length && draftCard}
       </div>
       {directComment && (
         <form
@@ -697,6 +826,31 @@ export function NoteList({
           </div>
         </form>
       )}
+    </>
+  )
+  if (inline)
+    return (
+      <aside className="noteList noteSidebar" aria-label={title}>
+        <header className="noteSidebarHead">
+          <h3>
+            {title} ({notes.length})
+          </h3>
+          <button
+            type="button"
+            className="icon noteSidebarCollapse"
+            aria-label={t('collapse')}
+            title={t('collapse')}
+            onClick={close}
+          >
+            <span aria-hidden="true">»</span>
+          </button>
+        </header>
+        {content}
+      </aside>
+    )
+  return (
+    <Modal title={title} close={close} className="noteList">
+      {content}
     </Modal>
   )
 }
@@ -1012,6 +1166,24 @@ export function measureSelectionAnchor(s: Selection, r: Range): SelectionAnchor 
     bottom: target.bottom || box.bottom,
     backward,
   }
+}
+
+export function useWideComments(container: { current: HTMLElement | null }, threshold = 660) {
+  const [wide, setWide] = useState(false)
+  useLayoutEffect(() => {
+    const el = container.current
+    if (!el) return
+    const update = () => setWide(el.getBoundingClientRect().width >= threshold)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    window.addEventListener('resize', update)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [threshold, container.current])
+  return wide
 }
 
 export function useSettledSelection<T>(
@@ -1375,6 +1547,8 @@ export function Reader({
 }) {
   const root = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const wide = useWideComments(contentRef)
   const keepScrollRef = useRef<number | null>(null)
   const [raw, setRaw] = useState(initialMode === 'source')
   const [infoOpen, setInfoOpen] = useState(false)
@@ -1382,8 +1556,15 @@ export function Reader({
   const [writing, setWriting] = useState<PickRange>()
   const [editingNote, setEditingNote] = useState<{ note: Note; anchor: SelectionAnchor }>()
   const [view, setView] = useState<number[]>()
+  const [activeNoteId, setActiveNoteId] = useState<number>()
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarFocusY, setSidebarFocusY] = useState<number>()
+  const [editRequest, setEditRequest] = useState<{ id: number; token: number }>()
   // Open the child dialog only after the reader has entered the top layer.
-  useEffect(() => setView(initial), [initial])
+  useEffect(() => {
+    setView(initial)
+    if (initial?.length) setActiveNoteId(initial[0])
+  }, [initial])
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1391,11 +1572,45 @@ export function Reader({
     () => (m.comments ?? []).filter((note) => !note.target_path),
     [m.comments],
   )
+  const orderedMessageNotes = useMemo(
+    () => [...messageNotes].sort((a, b) => a.start - b.start || a.end - b.end || a.id - b.id),
+    [messageNotes],
+  )
+  const showSidebar = wide && (messageNotes.length > 0 || Boolean(writing)) && sidebarOpen
+  const activeMarkId = writing ? 0 : editingNote ? editingNote.note.id : activeNoteId
+  const writingIndex = writing
+    ? orderedMessageNotes.findIndex((note) => note.start > writing.start)
+    : -1
+  const draftIndex = writingIndex < 0 ? orderedMessageNotes.length : writingIndex
   const marks = useMemo(
     () => (writing ? [...messageNotes, { ...writing, id: 0 }] : messageNotes),
     [messageNotes, writing],
   )
   const quickTarget = useCommentQuickTarget(!readonly && !writing && !editingNote && !selected && !view)
+  useEffect(() => {
+    if (activeNoteId === undefined) return
+    const frame = requestAnimationFrame(() => {
+      const mark = root.current?.querySelector<HTMLElement>('mark[data-notes].active, mark[data-notes]')
+      if (mark) mark.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeNoteId, raw, messageNotes])
+  function openComment(id: number, focusY?: number) {
+    setActiveNoteId(id)
+    setSidebarFocusY(focusY)
+    quickTarget.dismissNow()
+    if (wide && messageNotes.length > 0) {
+      setSidebarOpen(true)
+      setView(undefined)
+    } else {
+      setView([])
+    }
+  }
+  function selectSidebarNote(note: Note) {
+    setActiveNoteId(note.id)
+    setSidebarFocusY(undefined)
+    quickTarget.dismissNow()
+  }
   const hoveredNote = useMemo(
     () =>
       quickTarget.target
@@ -1473,6 +1688,7 @@ export function Reader({
     await api(backend, endpoint + '/comments/delete', { id: note.id })
     rememberScroll()
     update((m.comments ?? []).filter((n) => n.id !== note.id))
+    if (activeNoteId === note.id) setActiveNoteId(undefined)
     detach(note)
   }
   async function quickRemove(note: Note) {
@@ -1568,7 +1784,8 @@ export function Reader({
   )
   const content = (
     <>
-      <div className="readerStage">
+      <div className={'inspectorContent' + (showSidebar ? ' withSidebar' : '')} ref={contentRef}>
+        <div className="readerStage">
         <div
           className="readerScroll"
           ref={scrollRef}
@@ -1601,20 +1818,14 @@ export function Reader({
               const ids = mark ? notesAt(mark) : undefined
               if (mark && ids?.length && !writing && !editingNote && window.getSelection()?.isCollapsed) {
                 e.preventDefault()
-                if (readonly || ids.length > 1) {
-                  setView(ids)
-                } else {
-                  quickTarget.clickSource(
-                    ids[0],
-                    measureNoteMarksAnchor(root.current, 'data-notes', ids[0], mark),
-                  )
-                }
+                openComment(ids[0], e.clientY)
               }
             }}
           >
             <MessageBody
               text={m.body}
               marks={marks}
+              activeNoteId={activeMarkId}
               raw={raw}
               artifactBackend={backend}
               artifactRoomId={artifactRoomId}
@@ -1626,8 +1837,46 @@ export function Reader({
         <InspectorFloatDock
           showComment={messageNotes.length > 0}
           commentCount={messageNotes.length}
-          onOpenComments={() => setView([])}
+          onOpenComments={() => {
+            if (wide && messageNotes.length > 0) {
+              setSidebarOpen(true)
+              setView(undefined)
+            } else {
+              setView([])
+            }
+          }}
         />
+      </div>
+        {showSidebar && (
+          <NoteList
+            inline
+            title={t('comments_panel')}
+            notes={orderedMessageNotes}
+            activeId={activeNoteId}
+            onSelect={selectSidebarNote}
+            focusY={sidebarFocusY}
+            close={() => setSidebarOpen(false)}
+            remove={readonly ? undefined : remove}
+            edit={readonly ? undefined : editComment}
+            attach={readonly ? undefined : queue}
+            pending={queued}
+            editRequest={editRequest}
+            draft={
+              wide && writing
+                ? {
+                    quote: writing.visible || writing.quote,
+                    value,
+                    busy,
+                    error,
+                    onChange: setValue,
+                    onSave: () => void save(),
+                    onCancel: cancel,
+                  }
+                : undefined
+            }
+            draftIndex={draftIndex}
+          />
+        )}
       </div>
       {hoveredNote && quickTarget.target && !activePick && (
         <CommentQuickActions
@@ -1641,6 +1890,17 @@ export function Reader({
             rememberScroll()
             const anchor = quickTarget.target!.anchor
             quickTarget.dismissNow()
+            if (wide) {
+              setActiveNoteId(hoveredNote.id)
+              setSidebarOpen(true)
+              setView(undefined)
+              setSidebarFocusY(anchor.top)
+              setEditRequest((previous) => ({
+                id: hoveredNote.id,
+                token: (previous?.token ?? 0) + 1,
+              }))
+              return
+            }
             setSelected(undefined)
             setWriting(undefined)
             setEditingNote({ note: hoveredNote, anchor })
@@ -1655,7 +1915,7 @@ export function Reader({
         />
       )}
       {error && !activePick && <p role="alert">{error}</p>}
-      {activePick && (
+      {activePick && !(wide && writing) && (
         <FloatingSelectionPopover
           anchor={activePick.anchor}
           writingQuote={editingNote ? editingNote.note.quote : writing?.visible}
@@ -1671,6 +1931,11 @@ export function Reader({
               rememberScroll()
               setWriting(selected)
               setValue('')
+              if (wide) {
+                setSidebarOpen(true)
+                setView(undefined)
+                setSidebarFocusY(selected.anchor.top)
+              }
               window.getSelection()?.removeAllRanges()
             }
           }}
@@ -1678,10 +1943,12 @@ export function Reader({
           onSaveWrite={() => void save()}
         />
       )}
-      {view && (
+      {view && !showSidebar && (
         <NoteList
           title={t('message_comments')}
           notes={notes}
+          activeId={activeNoteId}
+          onSelect={(note) => setActiveNoteId(note.id)}
           close={() => setView(undefined)}
           remove={readonly ? undefined : remove}
           edit={readonly ? undefined : editComment}
