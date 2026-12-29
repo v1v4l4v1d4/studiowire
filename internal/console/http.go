@@ -3,7 +3,9 @@ package console
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -201,10 +203,40 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 	})
 	api.GET("/rooms", func(_ context.Context, c *app.RequestContext) {
 		rooms, e := s.Rooms()
-		for i := range rooms {
-			localRoom(&rooms[i], language(c))
+		if e != nil {
+			reply(c, nil, e)
+			return
 		}
-		reply(c, map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready(), "binary_upload": true}, e)
+		lang := language(c)
+		for i := range rooms {
+			localRoom(&rooms[i], lang)
+		}
+		// encoding/json sorts map keys, including member IDs.
+		snapshot := map[string]any{"rooms": rooms, "sidecar": s.Desktop.Ready(), "binary_upload": true}
+		hash := sha256.New()
+		hash.Write(c.GetHeader("Accept-Language"))
+		hash.Write([]byte{0})
+		if err := json.NewEncoder(hash).Encode(snapshot); err != nil {
+			reply(c, nil, err)
+			return
+		}
+		digest := hex.EncodeToString(hash.Sum(nil)[:12])
+		if digest == c.Query("digest") {
+			c.JSON(200, map[string]any{"unchanged": true, "digest": digest})
+			return
+		}
+		snapshot["digest"] = digest
+		c.JSON(200, snapshot)
+	})
+	api.POST("/rooms/:id/seen", func(_ context.Context, c *app.RequestContext) {
+		var req struct {
+			ID int64 `json:"id"`
+		}
+		if !body(c, &req) {
+			return
+		}
+		seen, err := s.MarkSeen(c.Param("id"), req.ID)
+		reply(c, map[string]int64{"last_seen_id": seen}, err)
 	})
 	api.POST("/rooms", func(_ context.Context, c *app.RequestContext) {
 		var q struct {
@@ -264,6 +296,50 @@ func registerAPI(api *route.RouterGroup, s *studio.Service) {
 		room, e := s.Rename(c.Param("id"), q.Name)
 		localRoom(&room, language(c))
 		reply(c, room, e)
+	})
+	api.POST("/rooms/:id/pins", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			TargetType string `json:"target_type"`
+			MessageID  int64  `json:"message_id"`
+			Path       string `json:"path"`
+			Kind       string `json:"kind"`
+			Sender     string `json:"sender"`
+			MediaID    string `json:"media_id"`
+			Line       int    `json:"line"`
+			EndLine    int    `json:"end_line"`
+			Title      string `json:"title"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		room, err := s.AddPin(c.Param("id"), studio.Pin{
+			TargetType: q.TargetType, MessageID: q.MessageID, Path: q.Path, Kind: q.Kind,
+			Sender: q.Sender, MediaID: q.MediaID, Line: q.Line, EndLine: q.EndLine, Title: q.Title,
+		})
+		localRoom(&room, language(c))
+		reply(c, room, err)
+	})
+	api.POST("/rooms/:id/pins/delete", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			ID int64 `json:"id"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		room, err := s.DeletePin(c.Param("id"), q.ID)
+		localRoom(&room, language(c))
+		reply(c, room, err)
+	})
+	api.POST("/rooms/:id/pins/reorder", func(_ context.Context, c *app.RequestContext) {
+		var q struct {
+			IDs []int64 `json:"ids"`
+		}
+		if !body(c, &q) {
+			return
+		}
+		room, err := s.ReorderPins(c.Param("id"), q.IDs)
+		localRoom(&room, language(c))
+		reply(c, room, err)
 	})
 	api.POST("/rooms/:id/archive", func(_ context.Context, c *app.RequestContext) {
 		reply(c, map[string]bool{"archived": true}, s.Archive(c.Param("id")))

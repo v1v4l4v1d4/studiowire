@@ -82,5 +82,9 @@ func (s *Service) Answer(room string, a Answer) error {
  WHERE m.room_id=? AND m.provider=? AND m.active=1 AND r.archived=0`, room, Codex).Scan(&thread); err != nil {
 		return ErrMissing
 	}
-	return d.AnswerCodex(thread, a)
+	if err := d.AnswerCodex(thread, a); err != nil {
+		return err
+	}
+	_, err := s.MarkSeen(room, 0)
+	return err
 }

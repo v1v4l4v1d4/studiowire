@@ -18,6 +18,8 @@ func (l *Local) CodexPrompts(ids []string) map[string][]studio.Prompt {
 }
 
 func (l *Local) AnswerCodex(thread string, a studio.Answer) error {
+	l.invalidateSessions()
+	defer l.invalidateSessions()
 	r := sessionRPC(l.CodexHome, relayRequest{Op: "answer", steerRequest: steerRequest{Thread: thread}, Answer: &a})
 	switch r.Status {
 	case "submitted":

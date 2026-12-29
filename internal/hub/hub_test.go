@@ -155,6 +155,20 @@ func TestRegistrationRoutingRevocation(t *testing.T) {
 	if got, _ := call(t, owner, update, edit, 409); got != edit {
 		t.Fatal("comment changed in transit")
 	}
+	for action, body := range map[string]string{
+		"seen":         `{"id":27}`,
+		"pins":         `{"target_type":"message","message_id":17}`,
+		"pins/reorder": `{"ids":[3,1]}`,
+		"pins/delete":  `{"id":3}`,
+	} {
+		endpoint := root + "rooms/xx/" + action
+		call(t, other, endpoint, body, 404)
+		call(t, browser(), endpoint, body, 401)
+		call(t, owner, endpoint, "", 404)
+		if got, _ := call(t, owner, endpoint, body, 409); got != body {
+			t.Fatalf("%s changed in transit", action)
+		}
+	}
 	large := strings.Repeat("payload\x00", 180000)
 	if got, _ := call(t, owner, root+"rooms/xx/messages", large, 409); got != large {
 		t.Fatal("large binary body changed")
@@ -166,6 +180,9 @@ func TestRegistrationRoutingRevocation(t *testing.T) {
 	call(t, owner, root+"rooms", "", 200)
 	<-h.uploads
 	<-h.uploads
+	if got, _ := call(t, owner, root+"rooms?digest=deafbeef", "", 200); got != "/api/rooms?digest=deafbeef" {
+		t.Fatal(got)
+	}
 	b, _ = call(t, owner, root+"rooms/xx/messages?after=45", "", 200)
 	if b != "/api/rooms/xx/messages?after=45" {
 		t.Fatal(b)

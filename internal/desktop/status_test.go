@@ -81,6 +81,7 @@ INSERT INTO conversation_summaries VALUES
 	if err := os.Remove(alive); err != nil {
 		t.Fatal(err)
 	}
+	local.invalidateSessions()
 	byID = map[string]studio.Session{}
 	for _, sess := range agent().Sessions {
 		byID[sess.ID] = sess

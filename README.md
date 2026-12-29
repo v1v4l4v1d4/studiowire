@@ -63,7 +63,8 @@ A session can belong to one active studio at a time. Removing it or archiving th
 - On desktop, press Enter to send or Shift+Enter for a new line. On mobile, Enter inserts a new line. Expand the composer for long drafts. The toolbar keeps mentions, images and Send within reach. Supported mobile browsers also offer a full-screen button.
 - Paste, drop or select up to **9 images** per message. Uploads use binary multipart data, with a 10 MiB limit per image and 25 MiB for the whole request. Older nodes use JSON uploads.
 - The node keeps originals under `~/.local/share/studiowire/media/` and sends local paths to agents. It generates thumbnails on demand under `media/.thumbs/`. Open an image to fetch the original. Web and Android keep a 24 MiB in-memory cache per signed-in account, with separate entries for each node. Reloading the page or leaving the signed-in session clears the cache.
-- Select the progress ring to see each recipient's delivery status. Filter the timeline to show all messages or just those you sent or received. The sidebar sorts studios by recent activity and marks unread replies with a green dot.
+- Select the progress ring to see each recipient's delivery status. Filter the timeline to show all messages or just those you sent or received.
+- Each active studio shows one indicator, in priority order. A yellow question mark means a question is pending, a red exclamation mark flags a delivery issue, an orange spinner shows work in progress, and a red exclamation mark also flags an unavailable or failed agent when nobody is working. A green dot marks unread messages. Opening a studio, sending a message, or answering or dismissing a question updates the read position on the node for all devices.
 - Messages support Markdown and LaTeX. Write inline math as `$x^2$` or `\(x^2\)`, and display math as `$$x^2$$` or `\[x^2\]`. Long equations scroll horizontally. Copying preserves the source.
 
 ### Comment on messages and files

@@ -26,6 +26,8 @@ func unknown() studio.Receipt {
 }
 
 func (l *Local) CreateSession(provider, projectID, path string) (studio.Session, error) {
+	l.invalidateSessions()
+	defer l.invalidateSessions()
 	switch provider {
 	case studio.Agy:
 		id, err := l.createAntigravity(projectID, 25*time.Second)
@@ -101,6 +103,8 @@ func (l *Local) DeliverInitial(to, id, body string) studio.Receipt {
 }
 
 func (l *Local) deliver(to, id, from, body string, initial bool) studio.Receipt {
+	l.invalidateSessions()
+	defer l.invalidateSessions()
 	if _, ok := studio.AgentTypeOf(to); !ok {
 		return failed("无效的桌面消息路由")
 	}

@@ -71,6 +71,7 @@ func TestCatalog(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "00000000-0000-4000-8000-000000000012.json"), []byte(`{"id":"00000000-0000-4000-8000-000000000012","name":"EmptyAgy","projectResources":{"resources":[{"gitFolder":{"folderUri":"file:///work/empty"}}]}}`), 0600)
 	// Internal sidecar pseudo-project without workspace folders must be excluded.
 	_ = os.WriteFile(filepath.Join(dir, "00000000-0000-4000-8000-000000000013.json"), []byte(`{"id":"00000000-0000-4000-8000-000000000013","name":"swarm/swarm_board","projectResources":{},"sidecar":{"sidecarId":"swarm/swarm_board"}}`), 0600)
+	local.invalidateSessions()
 	c := local.Sessions()
 	codex, agy, dsh := agent(c, studio.Codex), agent(c, studio.Agy), agent(c, studio.Dsh)
 	if codex.Error != "" || !codex.Available || codex.CanCreate ||

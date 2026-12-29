@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/v1v4l4v1d4/studiowire/internal/studio"
@@ -17,6 +20,11 @@ import (
 
 type Local struct {
 	Home, CodexHome, CodexBin, Inbox, DshSocket string
+	scanMu                                      sync.Mutex
+	generation                                  atomic.Uint64
+	cachedGeneration                            uint64
+	validUntil                                  time.Time
+	cached                                      studio.Catalog
 }
 
 func New(home, codexHome, bin string) *Local {
@@ -33,8 +41,24 @@ func NewWithDsh(home, codexHome, bin, dshSocket string) *Local {
 	}
 }
 
-// Sessions assembles every registered agent provider in AgentTypes order.
+// Sessions shares a read-only snapshot across concurrent room polls. Localized
+// catalogs clone their slices before changing them. Mutations invalidate even
+// a scan already in progress without waiting for any desktop socket.
 func (l *Local) Sessions() studio.Catalog {
+	l.scanMu.Lock()
+	defer l.scanMu.Unlock()
+	gen := l.generation.Load()
+	if gen != l.cachedGeneration || !time.Now().Before(l.validUntil) {
+		l.cached = l.scanSessions()
+		l.cachedGeneration = gen
+		l.validUntil = time.Now().Add(time.Second)
+	}
+	return l.cached
+}
+
+func (l *Local) invalidateSessions() { l.generation.Add(1) }
+
+func (l *Local) scanSessions() studio.Catalog {
 	out := studio.Catalog{Agents: make([]studio.AgentCatalog, 0, len(studio.AgentTypes))}
 	for _, at := range studio.AgentTypes {
 		canCreate := at.CanCreate

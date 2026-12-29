@@ -72,13 +72,15 @@ func agentRank(id string) int {
 }
 
 type Session struct {
-	ID          string `json:"id"`
-	ProjectID   string `json:"project_id,omitempty"`
-	Project     string `json:"project"`
-	Path        string `json:"path"`
-	Title       string `json:"title"`
-	State       string `json:"state,omitempty"`
-	StateDetail string `json:"state_detail,omitempty"`
+	ID             string `json:"id"`
+	ProjectID      string `json:"project_id,omitempty"`
+	Project        string `json:"project"`
+	Path           string `json:"path"`
+	Title          string `json:"title"`
+	State          string `json:"state,omitempty"`
+	StateDetail    string `json:"state_detail,omitempty"`
+	DeliveryError  bool   `json:"delivery_error,omitempty"`
+	DeliveryDetail string `json:"delivery_detail,omitempty"`
 }
 
 type Project struct {
@@ -127,6 +129,7 @@ func (m MemberSpec) Empty() bool {
 type Members map[string]Session
 
 type Room struct {
+	Pins           []Pin    `json:"pins,omitempty"`
 	Prompts        []Prompt `json:"prompts,omitempty"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -135,6 +138,7 @@ type Room struct {
 	Revision       int64    `json:"revision"`
 	LastTime       int64    `json:"last_time"`
 	LastIncomingID int64    `json:"last_incoming_id"`
+	LastSeenID     int64    `json:"last_seen_id"`
 }
 
 type Delivery struct {
@@ -215,6 +219,7 @@ var (
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0,
+  last_seen_id INTEGER NOT NULL DEFAULT 0,
   revision INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS room_members (
@@ -397,7 +402,11 @@ func Open(path string, d Desktop) (*Service, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err := db.Exec(schemaSQL + commentSchema); err != nil {
+	if _, err := db.Exec(schemaSQL + commentSchema + pinSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateSeen(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -851,14 +860,14 @@ func (s *Service) dispatchOnboarding(room Room, targets []string, initialPrompt 
 
 const roomSQL = `SELECT r.id,r.name,r.archived,r.revision,
  COALESCE((SELECT MAX(m.sent) FROM messages m WHERE m.room=r.id), r.created) AS last_time,
- COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.room=r.id AND m.sender<>'user'), 0) AS last_incoming_id
+ COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.room=r.id AND m.sender<>'user'), 0) AS last_incoming_id, r.last_seen_id
  FROM rooms r`
 
 type scanner interface{ Scan(...any) error }
 
 func scanRoomBase(r scanner) (Room, error) {
 	var room Room
-	err := r.Scan(&room.ID, &room.Name, &room.Archived, &room.Revision, &room.LastTime, &room.LastIncomingID)
+	err := r.Scan(&room.ID, &room.Name, &room.Archived, &room.Revision, &room.LastTime, &room.LastIncomingID, &room.LastSeenID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Room{}, ErrMissing
 	}
@@ -898,6 +907,9 @@ func (s *Service) readRoom(r scanner) (Room, error) {
 	if err := s.attachMembers(&room); err != nil {
 		return Room{}, err
 	}
+	if err := s.attachPins(map[string]*Room{room.ID: &room}, room.ID); err != nil {
+		return Room{}, err
+	}
 	return room, nil
 }
 
@@ -915,6 +927,7 @@ func freshTitle(current, latest string) (string, bool) {
 // member snapshots are durable metadata only; runtime states are always live.
 func snapshotSession(sess Session) []byte {
 	sess.State, sess.StateDetail = "", ""
+	sess.DeliveryError, sess.DeliveryDetail = false, ""
 	raw, _ := json.Marshal(sess)
 	return raw
 }
@@ -941,10 +954,15 @@ func (s *Service) Rooms() ([]Room, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	byID := make(map[string]*Room, len(rooms))
 	for i := range rooms {
 		if err := s.attachMembers(&rooms[i]); err != nil {
 			return nil, err
 		}
+		byID[rooms[i].ID] = &rooms[i]
+	}
+	if err := s.attachPins(byID, ""); err != nil {
+		return nil, err
 	}
 	if hasActive && s.Desktop != nil {
 		catalog := s.Desktop.Sessions()
@@ -993,8 +1011,8 @@ func (s *Service) Rooms() ([]Room, error) {
 					state = StateError
 					detail = "Antigravity 未就绪"
 				}
-				state, detail = s.roomDeliveryStatus(rooms[i].ID, provider, state, detail)
-				sess.State, sess.StateDetail = state, detail
+				sess.State, sess.StateDetail, sess.DeliveryDetail = s.roomDeliveryStatus(rooms[i].ID, provider, state, detail)
+				sess.DeliveryError = sess.DeliveryDetail != ""
 				rooms[i].Members[provider] = sess
 			}
 		}
@@ -1555,6 +1573,12 @@ func (s *Service) dispatch(room Room, from, to string, targets []string, key, bo
 	if err != nil {
 		_ = tx.Rollback()
 		return Message{}, err
+	}
+	if from == User && !initial {
+		if _, err = advanceSeen(tx, room.ID, 0); err != nil {
+			_ = tx.Rollback()
+			return Message{}, err
+		}
 	}
 	attached, err := s.snapshotComments(tx, room.ID, msgID, ids, s.lang)
 	if err != nil {

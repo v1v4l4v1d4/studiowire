@@ -33,7 +33,7 @@ type Packet struct {
 }
 
 var readPath = regexp.MustCompile(`^/api/(rooms|sessions|rooms/[a-zA-Z0-9-]+/(messages|artifact)|media/[0-9-]+/[a-zA-Z0-9-]+\.[a-z0-9]{1,12})$`)
-var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|members|messages|answers|comments(/(delete|update))?|name|preview/revoke))?$`)
+var writePath = regexp.MustCompile(`^/api/rooms(/[a-zA-Z0-9-]+/(archive|delete|members|messages|answers|seen|comments(/(delete|update))?|pins(/(delete|reorder))?|name|preview/revoke))?$`)
 var previewPath = regexp.MustCompile(`^/api/preview/[a-f0-9]{48}(?:/.*)?$`)
 
 func IsPreviewPath(path string) bool {

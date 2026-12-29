@@ -17,6 +17,7 @@ func localSession(s studio.Session, lang i18n.Language) studio.Session {
 		s.Project = lang.Text(s.Project)
 	}
 	s.StateDetail = lang.Text(s.StateDetail)
+	s.DeliveryDetail = lang.Text(s.DeliveryDetail)
 	return s
 }
 
