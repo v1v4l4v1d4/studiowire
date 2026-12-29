@@ -2,7 +2,8 @@
   min-height: var(--view-height);
   display: grid;
   place-items: center;
-  padding: 24px 16px;
+  padding: max(24px, calc(env(safe-area-inset-top) + 6px)) max(16px, env(safe-area-inset-right))
+    max(24px, calc(env(safe-area-inset-bottom) + 6px)) max(16px, env(safe-area-inset-left));
   overflow: auto;
   max-height: var(--view-height);
 }
@@ -316,7 +317,8 @@
 .hubDashboard {
   max-width: 640px;
   margin: auto;
-  padding: 16px 14px 26px;
+  padding: max(16px, calc(env(safe-area-inset-top) + 6px)) max(14px, env(safe-area-inset-right))
+    max(26px, calc(env(safe-area-inset-bottom) + 6px)) max(14px, env(safe-area-inset-left));
   display: grid;
   gap: 16px;
   grid-template-columns: minmax(0, 1fr);

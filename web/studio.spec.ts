@@ -245,7 +245,10 @@ test('单边创建、后续添加新会话成员、粘性 @、翻页、筛选与
   await expect(mark).toHaveAttribute('src', './assets/studiowire.svg')
   await expect(mark).toHaveJSProperty('complete', true)
   expect(await mark.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
-  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', './assets/studiowire.svg')
+  await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute(
+    'href',
+    './assets/studiowire.svg',
+  )
   const button = (name: string) => page.getByRole('button', { name, exact: true })
 
   // 1) Create a single-sided Codex room first (Codex only lists existing sessions; Antigravity supports creating new sessions)!
@@ -4424,4 +4427,63 @@ test('同一浏览器的标签页同步阅读进度，各自保留当前工作�
   } finally {
     await other.close()
   }
+})
+
+test('PWA 主屏图标、manifest 与 iOS WebClip 元信息完整', async ({ page, request }) => {
+  await page.goto('/')
+  await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute(
+    'href',
+    './assets/studiowire.svg',
+  )
+  const pngIcon = page.locator('link[rel="icon"][type="image/png"]')
+  await expect(pngIcon).toHaveAttribute('href', './assets/icon-192.png')
+  await expect(pngIcon).toHaveAttribute('sizes', '192x192')
+  const appleIcon = page.locator('link[rel="apple-touch-icon"]')
+  await expect(appleIcon).toHaveAttribute('href', '/apple-touch-icon.png')
+  await expect(appleIcon).toHaveAttribute('sizes', '180x180')
+  await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest')
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f7f5ed')
+  for (const [name, content] of [
+    ['mobile-web-app-capable', 'yes'],
+    ['apple-mobile-web-app-capable', 'yes'],
+    ['apple-mobile-web-app-status-bar-style', 'default'],
+    ['apple-mobile-web-app-title', 'StudioWire'],
+  ] as const) {
+    await expect(page.locator(`meta[name="${name}"]`)).toHaveAttribute('content', content)
+  }
+
+  for (const [name, width, height] of [
+    ['apple-touch-icon.png', 180, 180],
+    ['icon-192.png', 192, 192],
+    ['icon-512.png', 512, 512],
+  ] as const) {
+    const response = await request.get('/assets/' + name)
+    expect(response.status(), name).toBe(200)
+    expect(response.headers()['content-type'], name).toContain('image/png')
+    const png = await response.body()
+    expect(png.subarray(0, 8), name).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    )
+    expect(png.readUInt32BE(16), name + ' width').toBe(width)
+    expect(png.readUInt32BE(20), name + ' height').toBe(height)
+    expect(png[24], name + ' bit depth').toBe(8)
+    expect(png[25], name + ' RGB without alpha').toBe(2)
+  }
+
+  const manifestResponse = await request.get('/assets/manifest.webmanifest')
+  expect(manifestResponse.status()).toBe(200)
+  expect(await manifestResponse.json()).toEqual({
+    name: 'StudioWire',
+    short_name: 'StudioWire',
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    background_color: '#f7f5ed',
+    theme_color: '#f7f5ed',
+    icons: [
+      { src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/assets/studiowire.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
+    ],
+  })
 })

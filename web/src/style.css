@@ -136,7 +136,8 @@ pre {
   max-width: 1760px;
   margin: auto;
   height: var(--view-height);
-  padding: 18px;
+  padding: max(18px, calc(env(safe-area-inset-top) + 6px)) max(18px, env(safe-area-inset-right))
+    max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
   gap: 16px;
@@ -2451,7 +2452,8 @@ footer .closeOnly {
   .desk {
     grid-template-columns: 225px minmax(0, 1fr);
     gap: 12px;
-    padding: 12px;
+    padding: max(12px, calc(env(safe-area-inset-top) + 6px)) max(12px, env(safe-area-inset-right))
+      max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   }
   .title,
   .feed,
