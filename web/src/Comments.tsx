@@ -1193,18 +1193,28 @@ export function NoteList({
         className="noteList noteSidebar"
         aria-label={title}
         onWheel={(e) => {
-          if (!useSpatial || !spatialLayout) return
+          if (!spatialLayout) return
           const area = (e.target as Element | null)?.closest('textarea') as HTMLTextAreaElement | null
           if (area && area.scrollHeight > area.clientHeight + 1) {
             const canUp = e.deltaY < 0 && area.scrollTop > 0
             const canDown = e.deltaY > 0 && area.scrollTop + area.clientHeight < area.scrollHeight - 1
             if (canUp || canDown) return
           }
+          if (!useSpatial) {
+            const itemsEl = itemsRef.current
+            if (itemsEl && itemsEl.scrollHeight > itemsEl.clientHeight + 1) {
+              const canUp = e.deltaY < 0 && itemsEl.scrollTop > 0
+              const canDown =
+                e.deltaY > 0 && itemsEl.scrollTop + itemsEl.clientHeight < itemsEl.scrollHeight - 1
+              if (canUp || canDown) return
+            }
+          }
           const { dx, dy } = normalizeWheelPixels(e, itemsRef.current?.clientHeight || 600)
           if (!dx && !dy) return
           if (spatialLayout.onWheelStage) {
             spatialLayout.onWheelStage(dx, dy)
           }
+          if (!useSpatial) return
           const { minPan, maxPan } = overflowBoundsRef.current
           if ((dy < 0 && minPan < 0) || (dy > 0 && maxPan > 0)) {
             const nextPan = Math.max(minPan, Math.min(maxPan, overflowPanRef.current + dy))

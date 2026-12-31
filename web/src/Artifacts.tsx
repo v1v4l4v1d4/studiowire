@@ -533,7 +533,7 @@ export function ArtifactViewer({
   const [error, setError] = useState('')
   const [view, setView] = useState<number[]>()
   const [activeNoteId, setActiveNoteId] = useState<number>()
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarMode, setSidebarMode] = useState<'auto' | 'open' | 'closed'>('auto')
   const [sidebarFocusY, setSidebarFocusY] = useState<number>()
   const [editRequest, setEditRequest] = useState<{ id: number; token: number }>()
   const [frameOrder, setFrameOrder] = useState<FrameOrderItem[]>([])
@@ -632,9 +632,16 @@ export function ArtifactViewer({
   const title = useHtmlPageTitle ? pageTitle.trim() : fallbackTitle
   const activeMarkId = draft ? 0 : (editingNote?.note.id ?? activeNoteId)
   function openArtifactComments() {
-    if (wide && artifact && (artifact.comments.length > 0 || Boolean(draft))) {
-      setSidebarOpen(true)
+    if (wide && artifact && artifact.kind !== 'unsupported') {
+      setSidebarMode('open')
       setView(undefined)
+      if (!draft && !editingNote) {
+        requestAnimationFrame(() => {
+          contentRef.current
+            ?.querySelector<HTMLTextAreaElement>('.noteSidebar .noteDirectComposer textarea')
+            ?.focus()
+        })
+      }
     } else {
       setView([])
     }
@@ -701,7 +708,7 @@ export function ArtifactViewer({
     setSidebarFocusY(focusY)
     const currentArtifact = artifactRef.current ?? artifact
     if (wide && currentArtifact && currentArtifact.comments.length > 0) {
-      setSidebarOpen(true)
+      setSidebarMode((prev) => (prev === 'closed' ? 'auto' : prev))
       setView(undefined)
     } else {
       setView([])
@@ -733,7 +740,7 @@ export function ArtifactViewer({
     setError('')
     setView(undefined)
     setActiveNoteId(undefined)
-    setSidebarOpen(true)
+    setSidebarMode('auto')
     setSidebarFocusY(undefined)
     setEditRequest(undefined)
     knownFrameOrderRef.current.clear()
@@ -1113,7 +1120,7 @@ export function ArtifactViewer({
         if (ids.length) {
           if (wide && (artifactRef.current?.comments.length ?? 0) > 0) {
             setActiveNoteId(ids[0])
-            setSidebarOpen(true)
+            setSidebarMode((prev) => (prev === 'closed' ? 'auto' : prev))
             setView(undefined)
           } else {
             setView(ids)
@@ -1250,7 +1257,7 @@ export function ArtifactViewer({
     setValue('')
     setError('')
     if (wide) {
-      setSidebarOpen(true)
+      setSidebarMode((prev) => (prev === 'closed' ? 'auto' : prev))
       setView(undefined)
       setActiveNoteId(undefined)
       setSidebarFocusY(pick.anchor.top)
@@ -1657,7 +1664,7 @@ export function ArtifactViewer({
     setValue('')
     setError('')
     if (wide) {
-      setSidebarOpen(true)
+      setSidebarMode((prev) => (prev === 'closed' ? 'auto' : prev))
       setView(undefined)
       setActiveNoteId(undefined)
     }
@@ -1680,7 +1687,7 @@ export function ArtifactViewer({
     setValue('')
     setError('')
     if (wide) {
-      setSidebarOpen(true)
+      setSidebarMode((prev) => (prev === 'closed' ? 'auto' : prev))
       setView(undefined)
       setActiveNoteId(undefined)
     }
@@ -1818,7 +1825,7 @@ export function ArtifactViewer({
       old ? { ...old, comments: [...old.comments.filter((item) => item.id !== note.id), note] } : old,
     )
     if (wide) {
-      setSidebarOpen(true)
+      setSidebarMode((prev) => (prev === 'closed' ? 'auto' : prev))
       setView(undefined)
     }
     queue(note)
@@ -1959,8 +1966,11 @@ export function ArtifactViewer({
     }
     return hasAny ? out : undefined
   }, [artifact, frameVisibleState, mode])
+  const hasSidebarItems = Boolean(artifact && (artifact.comments.length > 0 || draft))
   const showSidebar =
-    wide && Boolean(artifact && (artifact.comments.length > 0 || draft)) && sidebarOpen
+    wide &&
+    Boolean(artifact && artifact.kind !== 'unsupported') &&
+    (sidebarMode === 'open' || (sidebarMode === 'auto' && hasSidebarItems))
 
   const isHtmlPreview =
     Boolean(artifact) &&
@@ -2806,7 +2816,7 @@ export function ArtifactViewer({
             activeId={draft ? undefined : activeNoteId}
             onSelect={selectArtifactSidebarNote}
             focusY={sidebarFocusY}
-            close={() => setSidebarOpen(false)}
+            close={() => setSidebarMode('closed')}
             remove={readonly ? undefined : remove}
             edit={readonly ? undefined : editComment}
             attach={readonly ? undefined : queue}

@@ -5888,3 +5888,135 @@ test('Markdown 标题内含行内 code 时保持正常块级流式折行，不�
   await expect(readerH3).toBeVisible()
   expect(await readerH3.evaluate((el) => getComputedStyle(el).display)).toBe('block')
 })
+
+test('宽屏下打开零评论 HTML 点击右下角评论按钮直接展开右侧评论栏，不弹模态框', async ({ page }) => {
+  const now = Date.now()
+  const room = {
+    id: 'r-wide-empty-comments',
+    name: '工具调研',
+    active: true,
+    updated_at: now,
+    members: {
+      codex: { id: 'c', project: 'demo-tools', path: '/work', title: 'Codex', state: 'idle' },
+    },
+  }
+  const htmlContent = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Mac 音频修复工具指南</title>
+    <style>
+      body { margin: 0; padding: 32px 36px 220px; font: 15px/1.75 system-ui, sans-serif; color: #1d2521; background: #faf9f5; }
+      h1 { font-size: 32px; margin: 0 0 12px; }
+      .card { margin: 18px 0; padding: 18px 20px; border-radius: 12px; background: #fff; border: 1px solid #e4e2da; }
+    </style></head><body>
+    <h1>能替代 RX 11 吗？</h1>
+    <p>围绕免费可商用与本地推理实测整理的对比页。</p>
+    ${Array.from({ length: 12 }, (_, i) => `<div class="card">工具条目 #${i + 1}：本地离线音频降噪与人声增强对比项。</div>`).join('')}
+  </body></html>`
+  const artifactComments: any[] = []
+  const messages: any[] = [
+    {
+      id: 3001,
+      from: 'codex',
+      to: 'user',
+      body: '整理好了对比页面：[audio-tools.html](/tmp/audio-tools.html)',
+      status: 'posted',
+      time: now - 300,
+      comments: artifactComments,
+    },
+  ]
+
+  await page.setViewportSize({ width: 1680, height: 960 })
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'studiowire.backends',
+      JSON.stringify([{ id: 'local', name: 'local-node', url: location.origin, key: '' }]),
+    )
+    localStorage.setItem('studiowire.activeBackend', 'local')
+    localStorage.setItem('studiowire.rooms', JSON.stringify({ local: 'r-wide-empty-comments' }))
+    localStorage.setItem('studiowire.layout.v1', JSON.stringify({ sidebarCollapsed: true }))
+  })
+  await page.route(
+    (url) => url.pathname === '/api/rooms',
+    (route) => route.fulfill({ json: { rooms: [room], sidecar: true, binary_upload: true } }),
+  )
+  await page.route('**/api/rooms/r-wide-empty-comments/seen', (route) =>
+    route.fulfill({ json: { ok: true } }),
+  )
+  await page.route('**/api/rooms/r-wide-empty-comments/messages**', (route) =>
+    route.fulfill({ json: messages }),
+  )
+  await page.route('**/api/rooms/r-wide-empty-comments/artifact**', (route) =>
+    route.fulfill({
+      json: {
+        path: '/tmp/audio-tools.html',
+        name: 'audio-tools.html',
+        kind: 'html',
+        size: htmlContent.length,
+        mime: 'text/html',
+        content: htmlContent,
+        comments: artifactComments,
+      },
+    }),
+  )
+  await page.route('**/api/rooms/r-wide-empty-comments/comments', (route) => {
+    if (route.request().method() !== 'POST') return route.fulfill({ json: {} })
+    const body = route.request().postDataJSON()
+    const created = {
+      id: 951,
+      message_id: body.message_id,
+      from: 'user',
+      start: 0,
+      end: 0,
+      quote: body.quote,
+      line: 0,
+      last_line: 0,
+      text: body.text,
+      time: now,
+      target_path: body.target_path,
+      target_kind: body.target_kind,
+      target_meta: body.target_meta,
+    }
+    artifactComments.push(created)
+    messages[0] = { ...messages[0], comments: [...artifactComments] }
+    return route.fulfill({ json: created })
+  })
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '工具调研' })).toBeVisible()
+  await page.locator('article.line').first().locator('.artifactLink').click()
+
+  const viewer = page.locator('section.artifactPane.artifactViewer')
+  await expect(viewer).toBeVisible()
+  // Initially 0 comments -> right comment sidebar is NOT auto-expanded.
+  await expect(viewer.locator('.noteSidebar')).toHaveCount(0)
+  await expect(page.locator('dialog.noteList[open]')).toHaveCount(0)
+
+  // Click the bottom-right comment button on wide screen -> directly expands right comment rail, NO modal!
+  await viewer.getByRole('button', { name: '评论', exact: true }).click()
+  await expect(page.locator('dialog.noteList[open]')).toHaveCount(0)
+  const sidebar = viewer.locator('.noteSidebar')
+  await expect(sidebar).toBeVisible()
+  await expect(sidebar.locator('.noteSidebarHead h3')).toHaveText('评论 (0)')
+  await expect(sidebar.locator('.noteEmpty')).toHaveText('暂无评论')
+
+  // No phantom scrollbar overflow on empty comment list, and direct composer is auto-focused.
+  const emptyListOverflow = await sidebar
+    .locator('.noteListItems')
+    .evaluate((el) => el.scrollHeight - el.clientHeight)
+  expect(emptyListOverflow).toBeLessThanOrEqual(1)
+  const directInput = sidebar.getByPlaceholder('直接评论当前页面…')
+  await expect(directInput).toBeFocused()
+
+  // Submit a whole-page comment directly in the right rail -> stays in right rail with count (1).
+  await directInput.fill('整体排版很清晰，表格里再加一列系统版本要求')
+  await directInput.press('Enter')
+  await expect(page.locator('dialog.noteList[open]')).toHaveCount(0)
+  await expect(sidebar.locator('.noteSidebarHead h3')).toHaveText('评论 (1)')
+  await expect(sidebar.locator('.noteCard')).toContainText('整体排版很清晰，表格里再加一列系统版本要求')
+  await expect(viewer.locator('.dockCountBadge')).toHaveText('1')
+
+  // Clicking » collapses the right rail cleanly, and clicking the bottom-right button re-expands it.
+  await sidebar.locator('.noteSidebarCollapse').click()
+  await expect(viewer.locator('.noteSidebar')).toHaveCount(0)
+  await viewer.getByRole('button', { name: '1 条评论', exact: true }).click()
+  await expect(page.locator('dialog.noteList[open]')).toHaveCount(0)
+  await expect(viewer.locator('.noteSidebar')).toBeVisible()
+})
